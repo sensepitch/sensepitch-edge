@@ -163,11 +163,12 @@ done or merged. Items after item 3 build on its deployment check on a local kind
     the start; unset, the embedded lists stay in use with a `WARNING`. `DetectCrawler` checks the
     address before the User-Agent (`crawler-ip-match` when both match); the best match that is
     not admitted (tier level, excluded tags) is reported as the `crawler-not-admitted` trait
-    without a bypass; full-pipeline scenarios from the fixture in `KnownCrawlersBDDTest`.
+    without a bypass; full-pipeline scenarios from the fixture in `KnownCrawlersBDDTest`. A zip
+    added, removed or renamed into the directory reloads through `ConfigFileWatcher`, a rejected
+    read counts in `sensepitch_known_crawlers_rejected_total`.
   - Open steps, each leaves the edge working:
     - [ ] the list of matches in `IpTraits`, the request log and the headers, replacing the
       `crawler` and `crawler-not-admitted` traits; README sections and a migration note
-    - [ ] reload by `ConfigFileWatcher`, a counter for rejected zips
     - [ ] `sensepitch_crawler_requests_total{ingress,vendor,tier,tag,admitted}`, after recording
       the number of vendors, tiers and tags of the current release
     - [ ] remove `src/main/resources/crawler-ips/`, `readCrawlerIpLists`,

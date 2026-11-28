@@ -325,11 +325,12 @@ public class Proxy implements ProxyContext {
     return state.upstreams().networkTargets();
   }
 
-  /// The files the active configuration read: TLS keys and certificates, secrets, response pages
-  /// and IP databases, with their fingerprints when they were read. [ConfigFileWatcher] reloads
-  /// when one of them changes. After a rejected reload also the files the rejected configuration
-  /// tried to read, missing ones included, with the fingerprints it saw, so fixing such a file
-  /// retries the reload.
+  /// The files the active configuration read: TLS keys and certificates, secrets, response pages,
+  /// IP databases and the listing of the known crawler zips, see [ConfigFiles#list(Path, String)],
+  /// with their fingerprints when they were read. [ConfigFileWatcher] reloads when one of them
+  /// changes. After a rejected reload also the files the rejected configuration tried to read,
+  /// missing ones included, with the fingerprints it saw, so fixing such a file retries the
+  /// reload.
   public Map<Path, ConfigFiles.Fingerprint> referencedFiles() {
     synchronized (lock) {
       if (candidateFiles.isEmpty()) {

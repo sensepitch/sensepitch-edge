@@ -11,13 +11,17 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Stream;
 
 /// The files a configuration references, read while the configuration is applied: TLS keys and
-/// certificates, secrets, response pages and the IP databases. All reads of such files go through
-/// here, a file a library opens itself, e.g. an IP database, is announced with [#record(Path)].
+/// certificates, secrets, response pages, the IP databases and the known crawler zips. All reads of
+/// such files go through here, a file a library opens itself, e.g. an IP database, is announced
+/// with [#record(Path)], the files of a directory are listed with [#list(Path, String)].
 ///
 /// Each file is recorded with its [Fingerprint] taken before it is read, so a change during or
 /// after the read is visible later. [ConfigFileWatcher] watches the recorded files and reloads
@@ -33,6 +37,9 @@ public final class ConfigFiles {
 
   /// Prefix of a location inside the jar
   static final String CLASSPATH_PREFIX = "classpath:";
+
+  /// File name prefix of a recorded listing, `<directory>/*<suffix>`, see [#list(Path, String)]
+  static final String LISTING_PREFIX = "*";
 
   /// Line breaks removed once from the end of a secret file
   private static final String LF = "\n";
@@ -90,6 +97,9 @@ public final class ConfigFiles {
   /// link, the time and size when a file is rewritten in place. Cheaper than hashing the content,
   /// an IP database has tens of megabytes.
   ///
+  /// A listing, see [ConfigFiles#list(Path, String)], has no time, the number of listed files as
+  /// size and their names with their fingerprints as file key.
+  ///
   /// @param fileKey `null` if the file system has none
   public record Fingerprint(FileTime lastModified, long size, Object fileKey) {
 
@@ -99,11 +109,30 @@ public final class ConfigFiles {
 
     /// @return the fingerprint, or [#ABSENT]
     static Fingerprint of(Path path) {
+      String name = String.valueOf(path.getFileName());
+      if (name.startsWith(LISTING_PREFIX)) {
+        return ofListing(path.getParent(), name.substring(LISTING_PREFIX.length()));
+      }
       try {
         BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
         return new Fingerprint(
             attributes.lastModifiedTime(), attributes.size(), attributes.fileKey());
       } catch (IOException e) {
+        return ABSENT;
+      }
+    }
+
+    /// The fingerprint of a listing, a helper of [#of(Path)]
+    ///
+    /// @return [#ABSENT] if the directory cannot be listed
+    private static Fingerprint ofListing(Path directory, String suffix) {
+      try {
+        Map<String, Fingerprint> listed = new HashMap<>();
+        for (Path file : matchingFiles(directory, suffix)) {
+          listed.put(file.getFileName().toString(), of(file));
+        }
+        return new Fingerprint(null, listed.size(), listed);
+      } catch (IOException | UncheckedIOException e) {
         return ABSENT;
       }
     }
@@ -175,6 +204,32 @@ public final class ConfigFiles {
     Path absolute = path.toAbsolutePath();
     if (recordAbsolute(absolute) == Fingerprint.ABSENT) {
       throw new NoSuchFileException(absolute.toString());
+    }
+  }
+
+  /// Lists the regular files in a directory whose names end with `suffix`, following symbolic
+  /// links, in the order of the names, and records the listing as `<directory>/*<suffix>`. Its
+  /// fingerprint covers the listed files and theirs, so a file added, removed or replaced changes
+  /// it, other files do not, e.g. one downloaded under a temporary name. [ConfigFileWatcher]
+  /// watches the directory, the parent of the listing.
+  ///
+  /// @return the absolute paths of the files
+  /// @throws IOException if the directory cannot be listed. It is recorded as
+  ///   [Fingerprint#ABSENT] nevertheless.
+  List<Path> list(Path directory, String suffix) throws IOException {
+    Path absolute = directory.toAbsolutePath();
+    recordAbsolute(absolute.resolve(LISTING_PREFIX + suffix));
+    return matchingFiles(absolute, suffix);
+  }
+
+  /// The files of [#list(Path, String)], also for the fingerprint of the listing
+  private static List<Path> matchingFiles(Path directory, String suffix) throws IOException {
+    try (Stream<Path> entries = Files.list(directory)) {
+      return entries
+          .filter(Files::isRegularFile)
+          .filter(path -> path.getFileName().toString().endsWith(suffix))
+          .sorted()
+          .toList();
     }
   }
 

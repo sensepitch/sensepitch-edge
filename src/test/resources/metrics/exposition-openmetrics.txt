@@ -187,6 +187,9 @@ sensepitch_ingress_response_size_bytes_count{ingress="example.com"} 2
 sensepitch_ingress_response_size_bytes_sum{ingress="example.com"} 200.0
 # TYPE sensepitch_ip_lookup_errors counter
 sensepitch_ip_lookup_errors_total 0.0
+# TYPE sensepitch_known_crawlers_rejected counter
+# HELP sensepitch_known_crawlers_rejected Failed reads of the known crawler zips, the active lists stay
+sensepitch_known_crawlers_rejected_total 0.0
 # TYPE sensepitch_netty_allocator_used_memory_bytes gauge
 # UNIT sensepitch_netty_allocator_used_memory_bytes bytes
 # HELP sensepitch_netty_allocator_used_memory_bytes Memory used by the netty byte buffer allocators

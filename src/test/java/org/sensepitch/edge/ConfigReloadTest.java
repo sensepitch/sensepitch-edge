@@ -1,7 +1,10 @@
 package org.sensepitch.edge;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
+import static org.sensepitch.edge.TestingParameters.EVENT_TIMEOUT;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.handler.codec.http.HttpResponseStatus;
@@ -14,6 +17,8 @@ import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import net.serenitybdd.junit5.SerenityJUnit5Extension;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -289,12 +294,75 @@ class ConfigReloadTest {
     assertThat(rejected.applied()).isFalse();
     assertThat(rejected.message()).contains("No known crawler lists in " + empty);
     assertThat(steps.proxy.state().ipTraitsLookup()).isSameAs(known);
+    assertThat(steps.proxy.metrics().knownCrawlersRejectedCounter.get()).isEqualTo(1);
     assertThat(reload(CONFIG.toBuilder().ipLookup(IpLookupConfig.builder().build()).build()))
         .isTrue();
     assertThat(((CombinedIpTraitsLookup) steps.proxy.state().ipTraitsLookup()).crawlerIpLists())
         .isInstanceOf(CombinedIpTraitsLookup.EmbeddedCrawlerIpLists.class);
     assertThat(logs.messages(EdgeState.class))
         .containsExactly(EdgeState.EMBEDDED_CRAWLER_LISTS_WARNING);
+  }
+
+  /// The configuration watcher reloads the known crawler lists when a zip is renamed into their
+  /// directory. A broken zip is rejected and counted, the active lists stay; removing it reloads
+  /// again.
+  @Test
+  void knownCrawlerZipsAreReloadedByTheWatcher(@TempDir Path dir) throws Exception {
+    Path fixture = KnownCrawlerListsTest.fixtureDirectory();
+    Path crawlers = Files.createDirectory(dir.resolve("crawlers"));
+    Files.copy(
+        fixture.resolve("sensepitch-known-crawlers-tier1.zip"), crawlers.resolve("tier1.zip"));
+    ProxyConfig withKnownCrawlers =
+        CONFIG.toBuilder()
+            .ipLookup(
+                IpLookupConfig.builder()
+                    .knownCrawlers(
+                        KnownCrawlersConfig.builder()
+                            .directory(crawlers.toString())
+                            .admittedTierLevel(2)
+                            .build())
+                    .build())
+            .build();
+    assertThat(reload(withKnownCrawlers)).isTrue();
+    InetAddress tier2Crawler = InetAddress.ofLiteral("198.51.100.1");
+    assertThat(steps.proxy.state().ipTraitsLookup().lookup(tier2Crawler).crawlerName()).isNull();
+    Path configFile = Files.writeString(dir.resolve("config.yaml"), ConfigFileWatcher.END_MARKER);
+    BlockingQueue<ReloadResult> results = new LinkedBlockingQueue<>();
+    try (ConfigFileWatcher watcher = new ConfigFileWatcher(configFile)) {
+      watcher.start(
+          content -> {
+            ReloadResult result = steps.proxy.reload(withKnownCrawlers);
+            results.add(result);
+            return result;
+          },
+          steps.proxy::referencedFiles);
+      renameInto(
+          crawlers,
+          "tier2.zip",
+          Files.readAllBytes(fixture.resolve("sensepitch-known-crawlers-tier2.zip")));
+      assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
+          .isEqualTo(ReloadResult.APPLIED);
+      IpTraitsLookup withTier2 = steps.proxy.state().ipTraitsLookup();
+      assertThat(withTier2.lookup(tier2Crawler).crawlerName()).isEqualTo("example-seo:audit");
+      Path broken = renameInto(crawlers, "tier3.zip", "not a zip".getBytes(UTF_8));
+      ReloadResult rejected = results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS);
+      assertThat(rejected).isNotNull();
+      assertThat(rejected.applied()).isFalse();
+      assertThat(rejected.message()).contains("Cannot read known crawler zip " + broken);
+      assertThat(steps.proxy.state().ipTraitsLookup()).isSameAs(withTier2);
+      assertThat(steps.proxy.metrics().knownCrawlersRejectedCounter.get()).isEqualTo(1);
+      Files.delete(broken);
+      assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
+          .isEqualTo(ReloadResult.APPLIED);
+      assertThat(steps.proxy.state().ipTraitsLookup().lookup(tier2Crawler).crawlerName())
+          .isEqualTo("example-seo:audit");
+    }
+  }
+
+  /// Writes a file under a temporary name and renames it into place, as a downloader does
+  static Path renameInto(Path directory, String name, byte[] content) throws IOException {
+    Path tmp = Files.write(directory.resolve(name + ".tmp"), content);
+    return Files.move(tmp, directory.resolve(name), StandardCopyOption.ATOMIC_MOVE);
   }
 
   /// A reload rejected for a missing IP database records the file, so the watcher retries the

@@ -256,6 +256,13 @@ log, see [encrypted transport](doc/design/encrypted-transport.md). `outcome` is 
 served host, `unknown_host` for a host the edge does not serve, and `bad_request` for a missing,
 repeated or malformed host or an undecodable request; both are answered with `400`.
 
+### `sensepitch_known_crawlers_rejected_total`
+
+Failed reads of the known crawler zips (`ipLookup.knownCrawlers`, see
+[Crawler IP lists](#crawler-ip-lists)): a missing directory, one without zip files, a broken zip
+or one of an unknown format version. The reload is rejected and the active lists stay; the error
+is in the log. Worth an alert: the lists go stale until the directory is fixed.
+
 ### Request level errors
 
 A failure that can happen per request or connection is never logged as an error, an outage or an
@@ -426,9 +433,11 @@ ipLookup:
 ```
 
 - `directory`: the release's zip files; other files, e.g. a zip being written under a
-  temporary name, are ignored. A missing directory, one without zip files, a broken zip or one of
-  an unknown format version refuses the start; a reload with it is rejected and the active lists
-  stay.
+  temporary name, are ignored. A zip added, removed or renamed into place reloads the
+  configuration, see [Configuration reload](#configuration-reload). A missing directory, one
+  without zip files, a broken zip or one of an unknown format version refuses the start; a reload
+  with it is rejected, counted in `sensepitch_known_crawlers_rejected_total`, and the active
+  lists stay.
 - `admittedTierLevel`: lists of tier 1, the most trustworthy, up to this tier are admitted;
   default 1.
 - `excludeTypes`: tags of the release; a list with one of them is not admitted; default none.
@@ -749,15 +758,15 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
 - **Triggers:** a change of the file content, detected right away by watching the file's
   directory, a change of a file the configuration read, and `POST /reload` on the admin endpoint
   (see below). The files the configuration read are the TLS keys and certificates, secret files
-  (see Secrets), response and fallback pages and the IP databases; their directories are watched
-  as well, so a certificate renewed by cert-manager or Let's Encrypt, or a rotated Kubernetes
-  Secret, is picked up without touching the configuration file. A missing file does not trigger
-  a reload, it may be in the middle of a replacement. The admin endpoint also reloads when
-  nothing changed.
+  (see Secrets), response and fallback pages, the IP databases and the known crawler zips; their
+  directories are watched as well, so a certificate renewed by cert-manager or Let's Encrypt, a
+  rotated Kubernetes Secret or a new crawler zip is picked up without touching the configuration
+  file. A missing file does not trigger a reload, it may be in the middle of a replacement; a
+  removed crawler zip does. The admin endpoint also reloads when nothing changed.
 - **What is reloaded:** sites, upstreams, protection, fallback, `unservicedHost`, `listen.hosts`,
   certificates (`listen.ssl`, `snis`, Let's Encrypt), `ipLookup` and `requestLog`. The IP lookup
-  databases are only read again if `ipLookup` or a database file changed, the known crawler lists
-  (`ipLookup.knownCrawlers`) with them; a changed crawler zip alone does not reload yet.
+  databases are only read again if `ipLookup`, a database file or a known crawler zip changed;
+  the known crawler lists (`ipLookup.knownCrawlers`) are read again with them.
   Upstreams with unchanged configuration are kept. Request log destinations with unchanged name,
   settings and secret files are kept, with their buffered records. A changed or removed OTLP
   destination keeps sending what it buffered to its own endpoint in the background, without delaying the reload. Each event loop writes an end marker

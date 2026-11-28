@@ -112,7 +112,8 @@ record EdgeState(
   }
 
   /// Builds the IP lookup of a new state. Configured lists of the Sensepitch Known Crawlers
-  /// release are read again, they may have changed. The embedded crawler IP lists are shipped and
+  /// release are read again, they may have changed; a failed read is counted in
+  /// [ProxyMetrics#knownCrawlersRejectedCounter]. The embedded crawler IP lists are shipped and
   /// immutable, so they are parsed only when `previous` has none, which saves the parse on a
   /// reload; parsing them logs that they are used, a warning, as they go stale.
   ///
@@ -126,7 +127,7 @@ record EdgeState(
     try {
       CrawlerIpLists crawlerIpLists;
       if (cfg.knownCrawlers() != null) {
-        crawlerIpLists = KnownCrawlerLists.readAdmitted(cfg.knownCrawlers());
+        crawlerIpLists = readKnownCrawlers(cfg.knownCrawlers(), metrics, files);
       } else if (previous instanceof CombinedIpTraitsLookup combined
           && combined.crawlerIpLists()
               instanceof CombinedIpTraitsLookup.EmbeddedCrawlerIpLists embedded) {
@@ -138,6 +139,17 @@ record EdgeState(
       return CombinedIpTraitsLookup.create(cfg, metrics, files, crawlerIpLists);
     } catch (IOException e) {
       throw new RuntimeException(e);
+    }
+  }
+
+  /// Reads the configured known crawler lists for [#buildIpTraitsLookup] and counts a failure
+  private static CrawlerIpLists readKnownCrawlers(
+      KnownCrawlersConfig cfg, ProxyMetrics metrics, ConfigFiles files) throws IOException {
+    try {
+      return KnownCrawlerLists.readAdmitted(cfg, files);
+    } catch (IOException e) {
+      metrics.knownCrawlersRejectedCounter.inc();
+      throw e;
     }
   }
 

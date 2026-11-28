@@ -4,8 +4,8 @@ import java.net.InetAddress;
 
 /// The crawler IP lists [CombinedIpTraitsLookup] takes the `crawler` trait from: the lists of the
 /// Sensepitch Known Crawlers release, see
-/// [KnownCrawlerLists#readAdmitted(KnownCrawlersConfig)], or the lists embedded in the edge, see
-/// [CombinedIpTraitsLookup#readCrawlerIpLists()]. Immutable.
+/// [KnownCrawlerLists#readAdmitted(KnownCrawlersConfig, ConfigFiles)], or the lists embedded in
+/// the edge, see [CombinedIpTraitsLookup#readCrawlerIpLists()]. Immutable.
 ///
 /// @author Jens Wilke
 @FunctionalInterface

@@ -51,3 +51,8 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   outside. A separate public HTTPS port for the redirect, or the chart setting it, would fix it.
   Operators, high importance once item 9 ships. From the `acme-http01-solver-route-research`
   turn, 2026-11-28.
+- Watch the nearest existing ancestor of a referenced file whose directory is missing
+  (`ConfigFileWatcher#takeReferencedFiles`), so a known crawler directory or certificate
+  directory created after a rejected reload retries it without `POST /reload`. Operators, low
+  importance, the directory usually exists before the edge starts. From the
+  `reload-known-crawler-zips` turn, 2026-11-28.

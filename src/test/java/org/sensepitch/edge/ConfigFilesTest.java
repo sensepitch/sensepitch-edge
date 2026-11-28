@@ -14,6 +14,8 @@ import java.nio.file.StandardCopyOption;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /// Reading and recording the files a configuration references, see [ConfigFiles]
 ///
@@ -141,6 +143,54 @@ class ConfigFilesTest {
     assertThat(files.snapshot().files())
         .containsOnlyKeys(own.toAbsolutePath(), read.toAbsolutePath(), missing.toAbsolutePath())
         .containsEntry(missing.toAbsolutePath(), ConfigFiles.Fingerprint.ABSENT);
+  }
+
+  /// A listing returns the regular files with the suffix in name order and records the
+  /// directory's listing, not the files: other files, e.g. a download under a temporary name, and
+  /// a directory with the suffix leave its fingerprint unchanged
+  @Test
+  void listingRecordsTheMatchingFiles() throws IOException {
+    Path b = Files.writeString(dir.resolve("b.zip"), "b");
+    Path a = Files.writeString(dir.resolve("a.zip"), "a");
+    Files.createDirectory(dir.resolve("old.zip"));
+    assertThat(files.list(dir, ".zip")).containsExactly(a.toAbsolutePath(), b.toAbsolutePath());
+    Path listing = dir.toAbsolutePath().resolve("*.zip");
+    assertThat(files.snapshot().files()).containsOnlyKeys(listing);
+    assertThat(files.snapshot().files().get(listing).size()).isEqualTo(2);
+    Files.writeString(dir.resolve("c.zip.tmp"), "partial");
+    assertThat(files.snapshot().unchanged()).isTrue();
+  }
+
+  /// A matching file added, replaced by a rename or removed changes the listing
+  @ParameterizedTest
+  @ValueSource(strings = {"added", "replaced", "removed"})
+  void changedMatchingFileChangesTheListing(String change) throws IOException {
+    Path zip = Files.writeString(dir.resolve("a.zip"), "a");
+    files.list(dir, ".zip");
+    switch (change) {
+      case "added" -> Files.writeString(dir.resolve("b.zip"), "b");
+      case "replaced" -> replace(zip, "a");
+      default -> Files.delete(zip);
+    }
+    assertThat(files.snapshot().unchanged()).isFalse();
+  }
+
+  /// An empty directory is a listing without files, a file appearing changes it. A missing
+  /// directory is rejected and recorded as absent, so its listing changes when it appears.
+  @Test
+  void emptyAndMissingDirectoryListings() throws IOException {
+    Path listing = dir.toAbsolutePath().resolve("*.zip");
+    assertThat(files.list(dir, ".zip")).isEmpty();
+    assertThat(files.snapshot().files().get(listing))
+        .isEqualTo(new ConfigFiles.Fingerprint(null, 0, Map.of()));
+    Path missing = dir.resolve("missing");
+    ConfigFiles other = new ConfigFiles();
+    assertThatThrownBy(() -> other.list(missing, ".zip")).isInstanceOf(NoSuchFileException.class);
+    assertThat(other.snapshot().files())
+        .containsExactly(
+            Map.entry(missing.toAbsolutePath().resolve("*.zip"), ConfigFiles.Fingerprint.ABSENT));
+    Files.createDirectory(missing);
+    assertThat(other.snapshot().unchanged()).isFalse();
   }
 
   /// Files of a component taken over from the previous build are added, a file this build read

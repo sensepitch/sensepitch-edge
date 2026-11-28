@@ -89,6 +89,14 @@ The directory is watched by
 [`ConfigFileWatcher`](../../src/main/java/org/sensepitch/edge/ConfigFileWatcher.java): a zip
 renamed into place reloads the lists. The tier is taken from `meta.json`.
 
+Implemented: `ConfigFiles.list` records the zips as one listing, `<directory>/*.zip`, whose
+fingerprint covers the names of the zips and the fingerprint of each. A zip added, removed or
+replaced changes it, a download under a temporary name does not, so the watcher reloads once per
+rename, and the IP lookup is rebuilt because its files changed. A rejected read counts in
+`sensepitch_known_crawlers_rejected_total`; the reload is tried again when the directory changes
+again. A directory created after a rejected reload is not noticed, as for other files in a
+missing directory; `POST /reload` picks it up.
+
 ### Delivery as for the IP database
 
 The zips reach the edge the way the IP database does, see "Decision" in
@@ -118,6 +126,8 @@ release before the counter is added.
 - The bypass reason of a request that matches by User-Agent and address changes from
   `crawler-agent-match` to `crawler-ip-match`.
 - The new counter `sensepitch_crawler_requests_total`.
+- A zip added, removed or renamed into the directory reloads the configuration; the new counter
+  `sensepitch_known_crawlers_rejected_total` counts rejected reads.
 
 ## Limitations
 

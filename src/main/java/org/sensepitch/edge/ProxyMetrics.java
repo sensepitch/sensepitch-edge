@@ -267,6 +267,16 @@ public class ProxyMetrics implements HasMultipleMetrics {
   public final Counter ipLookupErrorCounter =
       metricSet.add(Counter.builder().name("sensepitch_ip_lookup_errors").build());
 
+  /// Reads of the configured known crawler zips that failed, see [EdgeState]: a missing directory,
+  /// one without zips, a broken zip or one of an unknown format. At startup the edge does not
+  /// start, a reload is rejected and the active lists stay.
+  public final Counter knownCrawlersRejectedCounter =
+      metricSet.add(
+          Counter.builder()
+              .name("sensepitch_known_crawlers_rejected")
+              .help("Failed reads of the known crawler zips, the active lists stay")
+              .build());
+
   /// Read timeouts by ingress and phase, `first_request`, `keep_alive`, `after_response` or
   /// `request_total` (the total time to receive a request body), see [IngressTimeoutHandler]
   public final Counter ingressReceiveTimeoutCounter =

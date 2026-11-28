@@ -49,7 +49,7 @@ public class KnownCrawlerListsTest {
 
   @BeforeAll
   static void readFixture() throws IOException {
-    fixture = KnownCrawlerLists.read(fixtureDirectory());
+    fixture = KnownCrawlerLists.read(fixtureDirectory(), new ConfigFiles());
   }
 
   static Path fixtureDirectory() {
@@ -126,7 +126,7 @@ public class KnownCrawlerListsTest {
             "not a list",
             "other.json",
             "{}"));
-    var lists = KnownCrawlerLists.read(dir);
+    var lists = KnownCrawlerLists.read(dir, new ConfigFiles());
     var feed = new KnownCrawlerLists.Feed("example-v", "bot", 2, List.of("t1", "t2"));
     assertThat(lists.lookup(InetAddress.ofLiteral("192.0.2.7"))).containsExactly(feed);
     assertThat(lists.lookup(InetAddress.ofLiteral("192.0.2.8"))).isEmpty();
@@ -145,7 +145,9 @@ public class KnownCrawlerListsTest {
     var entries = validZip(prefixes("{\"ipv4Prefix\": \"192.0.2.7\"}"));
     entries.put("info/example-v/bot.json", info);
     writeZip("tier.zip", entries);
-    assertThat(KnownCrawlerLists.read(dir).lookup(InetAddress.ofLiteral("192.0.2.7")))
+    assertThat(
+            KnownCrawlerLists.read(dir, new ConfigFiles())
+                .lookup(InetAddress.ofLiteral("192.0.2.7")))
         .containsExactly(new KnownCrawlerLists.Feed("v", "bot", 2, List.of()));
   }
 
@@ -154,7 +156,10 @@ public class KnownCrawlerListsTest {
   void sameFeedInTwoZipsIsOneFeed() throws IOException {
     writeZip("a.zip", validZip(prefixes("{\"ipv4Prefix\": \"192.0.2.0/24\"}")));
     writeZip("b.zip", validZip(prefixes("{\"ipv4Prefix\": \"192.0.2.0/25\"}")));
-    assertThat(names(KnownCrawlerLists.read(dir).lookup(InetAddress.ofLiteral("192.0.2.1"))))
+    assertThat(
+            names(
+                KnownCrawlerLists.read(dir, new ConfigFiles())
+                    .lookup(InetAddress.ofLiteral("192.0.2.1"))))
         .containsExactly("2 example-v/bot");
   }
 
@@ -162,15 +167,21 @@ public class KnownCrawlerListsTest {
   /// a directory are ignored. An empty directory has no lists.
   @Test
   void emptyDirectoryAndOtherFilesMatchNothing() throws IOException {
-    assertThat(KnownCrawlerLists.read(dir).lookup(InetAddress.ofLiteral("192.0.2.1"))).isEmpty();
+    assertThat(
+            KnownCrawlerLists.read(dir, new ConfigFiles())
+                .lookup(InetAddress.ofLiteral("192.0.2.1")))
+        .isEmpty();
     Files.writeString(dir.resolve("next.zip.tmp"), "partial");
     Files.createDirectory(dir.resolve("old.zip"));
-    assertThat(KnownCrawlerLists.read(dir).lookup(InetAddress.ofLiteral("192.0.2.1"))).isEmpty();
+    assertThat(
+            KnownCrawlerLists.read(dir, new ConfigFiles())
+                .lookup(InetAddress.ofLiteral("192.0.2.1")))
+        .isEmpty();
   }
 
   @Test
   void missingDirectoryIsRejected() {
-    assertThatThrownBy(() -> KnownCrawlerLists.read(dir.resolve("missing")))
+    assertThatThrownBy(() -> KnownCrawlerLists.read(dir.resolve("missing"), new ConfigFiles()))
         .isInstanceOf(IOException.class);
   }
 
@@ -178,7 +189,7 @@ public class KnownCrawlerListsTest {
   void corruptZipIsRejected() throws IOException {
     Path zip = dir.resolve("tier1.zip");
     Files.writeString(zip, "this is not a zip file");
-    assertThatThrownBy(() -> KnownCrawlerLists.read(dir))
+    assertThatThrownBy(() -> KnownCrawlerLists.read(dir, new ConfigFiles()))
         .isInstanceOf(IOException.class)
         .hasMessageStartingWith("Cannot read known crawler zip " + zip + ": ");
   }
@@ -230,15 +241,19 @@ public class KnownCrawlerListsTest {
     assertThat(traits.notAdmittedCrawlerName()).isEqualTo(expectedNotAdmitted);
   }
 
-  /// The configured directory, with the defaults: tier 1, no tag excluded
+  /// The configured directory, with the defaults: tier 1, no tag excluded. The zips are recorded
+  /// as a listing of the directory, which the configuration watcher watches.
   @Test
   void readAdmittedFromTheConfiguredDirectory() throws IOException {
+    ConfigFiles files = new ConfigFiles();
     CrawlerIpLists lists =
         KnownCrawlerLists.readAdmitted(
-            KnownCrawlersConfig.builder().directory(fixtureDirectory().toString()).build());
+            KnownCrawlersConfig.builder().directory(fixtureDirectory().toString()).build(), files);
     assertThat(lists.crawlerName(InetAddress.ofLiteral("192.0.2.1")))
         .isEqualTo("example-search:crawler");
     assertThat(lists.crawlerName(InetAddress.ofLiteral("198.51.100.1"))).isNull();
+    assertThat(files.snapshot().files())
+        .containsOnlyKeys(fixtureDirectory().toAbsolutePath().resolve("*.zip"));
   }
 
   /// A configured directory without lists is an error, not a configuration that detects no
@@ -249,7 +264,8 @@ public class KnownCrawlerListsTest {
     assertThatThrownBy(
             () ->
                 KnownCrawlerLists.readAdmitted(
-                    KnownCrawlersConfig.builder().directory(dir.toString()).build()))
+                    KnownCrawlersConfig.builder().directory(dir.toString()).build(),
+                    new ConfigFiles()))
         .isInstanceOf(IOException.class)
         .hasMessage("No known crawler lists in " + dir + ", expected *.zip");
   }
@@ -338,7 +354,7 @@ public class KnownCrawlerListsTest {
       entries.put(entry, content);
     }
     Path zip = writeZip("tier.zip", entries);
-    assertThatThrownBy(() -> KnownCrawlerLists.read(dir))
+    assertThatThrownBy(() -> KnownCrawlerLists.read(dir, new ConfigFiles()))
         .isInstanceOf(IOException.class)
         .hasMessageStartingWith("Cannot read known crawler zip " + zip + ": ")
         .hasMessageContaining(expectedProblem);

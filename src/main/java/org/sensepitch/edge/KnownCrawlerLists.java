@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -16,21 +15,22 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /// The crawler IP lists of the Sensepitch Known Crawlers release, read from the tier zips in a
-/// directory, see [#read(Path)]. [#lookup(InetAddress)] returns every feed an address matches.
-/// The format is described in the README of
+/// directory, see [#read(Path, ConfigFiles)]. [#lookup(InetAddress)] returns every feed an
+/// address matches. The format is described in the README of
 /// [sensepitch-known-crawlers](https://github.com/sensepitch/sensepitch-known-crawlers): each zip
 /// has a `meta.json` with the format `version` and the `tier`, a list per feed in
 /// `lists/<vendor>/<listname>.json` and its description in `info/<vendor>/<listname>.json`.
 /// The optional `tags` field in the description must be an array of strings.
 ///
-/// Configured with [KnownCrawlersConfig], [#readAdmitted(KnownCrawlersConfig)] gives the lists
-/// the IP lookup takes the `crawler` trait from. Immutable once read; a rebuilt IP lookup reads
-/// the directory again, and a reload whose read fails is rejected, so the previous lists stay.
+/// Configured with [KnownCrawlersConfig], [#readAdmitted(KnownCrawlersConfig, ConfigFiles)] gives
+/// the lists the IP lookup takes the `crawler` trait from. Immutable once read. The zips are
+/// recorded as a listing of the directory, so [ConfigFileWatcher] reloads when a zip is added,
+/// removed or replaced; the rebuilt IP lookup reads the directory again, and a reload whose read
+/// fails is rejected, so the previous lists stay, and counted, see [EdgeState].
 ///
 /// @author Jens Wilke
 public final class KnownCrawlerLists {
@@ -89,14 +89,16 @@ public final class KnownCrawlerLists {
     }
   }
 
-  /// Reads the configured directory, see [#read(Path)], and keeps the admitted feeds, see
-  /// [#admitted(int, Collection)].
+  /// Reads the configured directory, see [#read(Path, ConfigFiles)], and keeps the admitted
+  /// feeds, see [#admitted(int, Collection)].
   ///
-  /// @throws IOException if [#read(Path)] fails, or the directory holds no feed, so a configured
-  ///   directory that is empty or wrong refuses the start instead of detecting no crawler
-  public static CrawlerIpLists readAdmitted(KnownCrawlersConfig config) throws IOException {
+  /// @throws IOException if [#read(Path, ConfigFiles)] fails, or the directory holds no feed, so a
+  ///   configured directory that is empty or wrong refuses the start instead of detecting no
+  ///   crawler
+  public static CrawlerIpLists readAdmitted(KnownCrawlersConfig config, ConfigFiles files)
+      throws IOException {
     Path directory = Path.of(config.directory());
-    KnownCrawlerLists lists = read(directory);
+    KnownCrawlerLists lists = read(directory, files);
     if (lists.feeds.isEmpty()) {
       throw new IOException("No known crawler lists in " + directory + ", expected *" + ZIP_SUFFIX);
     }
@@ -107,19 +109,12 @@ public final class KnownCrawlerLists {
   /// zip being written under a temporary name, are ignored, and an empty directory gives no
   /// lists. A feed contained in several zips with the same tier and tags is one feed.
   ///
+  /// @param files records the listing of the zips, see [ConfigFiles#list(Path, String)]
   /// @throws IOException if the directory cannot be listed, or a zip is broken, has no
   ///   `meta.json`, an unknown `version`, a list without `info` or an invalid prefix. The message
   ///   names the zip, so the operator can fix it.
-  public static KnownCrawlerLists read(Path directory) throws IOException {
-    List<Path> zips;
-    try (Stream<Path> files = Files.list(directory)) {
-      zips =
-          files
-              .filter(Files::isRegularFile)
-              .filter(path -> path.getFileName().toString().endsWith(ZIP_SUFFIX))
-              .sorted()
-              .toList();
-    }
+  public static KnownCrawlerLists read(Path directory, ConfigFiles files) throws IOException {
+    List<Path> zips = files.list(directory, ZIP_SUFFIX);
     ObjectMapper mapper = new ObjectMapper();
     Map<Feed, List<String>> prefixesByFeed = new LinkedHashMap<>();
     for (Path zip : zips) {
@@ -132,7 +127,7 @@ public final class KnownCrawlerLists {
     return new KnownCrawlerLists(new ArrayList<>(prefixesByFeed.keySet()), prefixesByFeed);
   }
 
-  /// Adds the feeds of one zip, a helper of [#read(Path)]
+  /// Adds the feeds of one zip, a helper of [#read(Path, ConfigFiles)]
   private static void readZip(
       ObjectMapper mapper, ZipFile zipFile, Map<Feed, List<String>> prefixesByFeed)
       throws IOException {
@@ -225,8 +220,8 @@ public final class KnownCrawlerLists {
   /// drop a length out of range, an IPv6 address in an IPv4 list, and a `/0`, which would match
   /// every address.
   ///
-  /// @throws IllegalArgumentException if the prefix is invalid, [#read(Path)] reports it with the
-  ///   zip
+  /// @throws IllegalArgumentException if the prefix is invalid, [#read(Path, ConfigFiles)] reports
+  ///   it with the zip
   static String withLength(String prefix, boolean ipv6) {
     int slash = prefix.indexOf('/');
     String literal = slash < 0 ? prefix : prefix.substring(0, slash);
