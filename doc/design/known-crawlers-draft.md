@@ -6,19 +6,21 @@ by their address. The IP lists embedded in the JAR (`src/main/resources/crawler-
 removed on 2026-11-28. This document records how the release of
 [sensepitch-known-crawlers](https://github.com/sensepitch/sensepitch-known-crawlers), read from a
 directory, replaces them.
-[`KnownCrawlerLists`](../../src/main/java/org/sensepitch/edge/KnownCrawlerLists.java) reads that
-release; configured with `ipLookup.knownCrawlers`
-([`KnownCrawlersConfig`](../../src/main/java/org/sensepitch/edge/KnownCrawlersConfig.java)) it
-names the crawler of an address, the first admitted match, in today's single `crawler` trait,
-and reports the first match that is not admitted in the `crawler-not-admitted` trait.
-[`DetectCrawler`](../../src/main/java/org/sensepitch/edge/DetectCrawler.java) checks the address
-before the User-Agent.
+[`ReleasedListsKnownCrawlerIpLookup`](../../src/main/java/org/sensepitch/edge/ReleasedListsKnownCrawlerIpLookup.java),
+an implementation of
+[`KnownCrawlerIpLookup`](../../src/main/java/org/sensepitch/edge/KnownCrawlerIpLookup.java),
+reads that release; configured with `ipLookup.knownCrawlers`
+([`KnownCrawlersConfig`](../../src/main/java/org/sensepitch/edge/KnownCrawlersConfig.java)) the
+IP lookup reports the most relevant matching list.
+[`DetectCrawler`](../../src/main/java/org/sensepitch/edge/DetectCrawler.java), configured with
+[`DetectCrawlerConfig`](../../src/main/java/org/sensepitch/edge/DetectCrawlerConfig.java), decides
+whether it is admitted, and checks the address before the User-Agent.
 The work is tracked in [`TODO.md`](../../TODO.md) under "Protection, admission".
 
 ## Purpose and scope
 
 The embedded lists go stale between edge releases, and only a few vendors are in them. The
-release has many vendors, a tier per feed (how trustworthy the list is, 1 the most) and tags
+release has many vendors, a tier per list (how trustworthy the list is, 1 the most) and tags
 (e.g. `search-engine-crawler`, `ai-training-crawler`), updated independently of the edge.
 
 - Only the IP lists are replaced. The User-Agent list (`crawlers.tsv`, `DetectCrawlerConfig`)
@@ -33,16 +35,20 @@ release has many vendors, a tier per feed (how trustworthy the list is, 1 the mo
 
 Decided on 2026-11-27, completed on 2026-11-28.
 
-### Configuration: a directory, a tier level and excluded tags
+### Configuration: the directory with the lookup, the admission with the crawler detection
 
-- The directory of the zip files in the local file system. Not set: no IP crawler detection,
-  one `WARNING` at startup; the User-Agent list still applies. Implemented: without the key the
-  IP lookup uses `CrawlerIpLists.NONE`; the warning is not repeated on a reload that stays
-  without the key.
-- The keys are in `ipLookup.knownCrawlers`, because the IP traits, the crawler trait among them,
-  are only looked up with `ipLookup` configured.
-- `admittedTierLevel`, default `1`: feeds of tier 1 up to this level are admitted as crawlers.
-- `excludeTypes`: tags; a feed with any excluded tag is not admitted.
+- The directory of the zip files in the local file system, `ipLookup.knownCrawlers.directory`,
+  because the IP traits, the known crawler among them, are only looked up with `ipLookup`
+  configured. Not set: no IP crawler detection, one `WARNING` at startup; the User-Agent list
+  still applies. Implemented: without the key the IP lookup uses `KnownCrawlerIpLookup.EMPTY`; the
+  warning is not repeated on a reload that stays without the key.
+- The admission is configured in `detectCrawler` of the protection (decided 2026-11-29), where
+  it is applied, see "The lookup reports, the crawler detection admits":
+  - `admittedTierLevel`, default `1`: lists of tier 1 up to this level are admitted as crawlers.
+  - `excludeTypes`: types (the `tags` of the release); a list with any of them is not admitted.
+
+  Before, both keys were in `ipLookup.knownCrawlers`. A change of the admission no longer reads
+  the zips again: `EdgeState` keeps the IP lookup while `ipLookup` is unchanged.
 
 ### A configured but unusable directory refuses the start
 
@@ -54,20 +60,41 @@ previous lists and counts the rejection, as a reload does for other files.
 
 ### Not admitted is not invisible
 
-A match of a higher tier or of an excluded feed is still recognised and reported (traits, request
-log, counter); it only does not bypass the challenge.
+The headers and the request log name the most relevant list whether it is admitted or not. The
+planned counter will also distinguish admitted and excluded lists.
 
-Implemented as a step: the best match that is not admitted is the IP trait
-`crawler-not-admitted=<vendor>:<list name>` in `Sp-Ip-Traits` and `sensepitch.ip_traits`, beside
-the `crawler` trait of the best admitted match. Only `crawler` grants a bypass. The list of
-matches below replaces both traits; the counter is a later step.
+### Several matches: the most relevant list alone decides
 
-### Several matches: the best admitted match decides, all are reported
+Lists overlap. The lookup returns each list once in fixture order (tier, vendor, list name),
+[`IpTraits`](../../src/main/java/org/sensepitch/edge/IpTraits.java) keeps only the first, the
+most relevant one (decided 2026-11-29). If it is not admitted, the address gets no IP bypass,
+even if a less relevant list would be admitted. What is reported is what was decided on, one
+list, so an operator reading the log needs no rule to find the deciding list among several.
 
-Feeds overlap. The best admitted match decides, ordered by tier, then vendor and list name, as in
-`expectations.json`. The request log and the headers list every match in that order, each with
-vendor, list name, tier and tags; `IpTraits` carries a list of matches instead of one
-`crawlerName`.
+The previous step reported every match, each with its admission decision, in one nested,
+form-encoded `crawler` value of `Sp-Ip-Traits`, and let the first admitted one decide: hard to
+read and to query, and the lookup result carried a decision of the protection.
+
+### The lookup reports, the crawler detection admits
+
+`IpTraits` is only the result of the lookup. The admission, tier and types against the
+configuration, is decided after it, in
+[`DetectCrawler`](../../src/main/java/org/sensepitch/edge/DetectCrawler.java), which owns the
+bypass anyway. It reads the traits from the connection (`IpTraitsHandler.ipTraits(Channel)`),
+never from a request header, so a client cannot fake them, and needs no second lookup.
+
+### Separate headers and log fields instead of a traits header
+
+Each property of the list is its own upstream header (`Sp-Crawler-Vendor`, `-List`, `-Tier`,
+`-Types`) and its own request log field (`sensepitch.crawler.*`), decided 2026-11-29. A query
+selects on `sensepitch.crawler.vendor` directly, an upstream reads a header without a parser,
+and no escaping is needed: the names are checked when the release is read (visible ASCII without
+whitespace, `,` or `:`), so a bad release is refused at load. The types use the list syntax of
+HTTP headers, comma separated. `Sp-Ip-Traits` and `sensepitch.ip_traits` are removed; country
+and ASN had their own headers and fields already. Custom IP labels, which only that header
+carried, are removed with it: no collector set one. A client sending `Sp-Ip-Traits` is still
+stripped of it, like of every `Sp-` header, so an upstream that was not migrated cannot be
+fooled.
 
 ### An IP match wins over a User-Agent match
 
@@ -118,12 +145,10 @@ release before the counter is added.
 
 - The embedded lists are gone: without a configured directory there is no IP crawler detection
   (implemented, with a migration note in the README section "Crawler IP lists").
-- The new `crawler-not-admitted=` trait in `Sp-Ip-Traits` and `sensepitch.ip_traits` names the
-  best match that is not admitted, until the list of matches replaces it.
-- The `crawler=` trait in `Sp-Ip-Traits` and `sensepitch.ip_traits` changes from one name, e.g.
-  `google:googlebot`, to the list of matches with vendor and list name.
-- The request log and the headers get the matches with tier and tags; the README sections on the
-  traits, `Sp-Traffic-Type` and the bypass reasons change, with a migration note.
+- `Sp-Ip-Traits` and `sensepitch.ip_traits` are replaced by the `Sp-Crawler-*` headers and the
+  `sensepitch.crawler.*` fields, which name the most relevant list, admitted or not.
+- `admittedTierLevel` and `excludeTypes` move from `ipLookup.knownCrawlers` to `detectCrawler`;
+  only the most relevant list is admitted or not, a less relevant one no longer counts.
 - The bypass reason of a request that matches by User-Agent and address changes from
   `crawler-agent-match` to `crawler-ip-match`.
 - The new counter `sensepitch_crawler_requests_total`.

@@ -17,6 +17,7 @@ import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.LastHttpContent;
@@ -113,8 +114,10 @@ class CompleteTest {
             Map.of(
                 HttpHeaderNames.USER_AGENT.toString(),
                 "Mozilla/5.0",
-                IpTraitsHandler.TRAITS_HEADER,
-                "crawler=google:googlebot"))
+                IpTraitsHandler.CRAWLER_VENDOR_HEADER,
+                "google",
+                IpTraitsHandler.CRAWLER_TIER_HEADER,
+                "1"))
         .then_the_response_status_is(HttpResponseStatus.FORBIDDEN);
   }
 
@@ -429,6 +432,7 @@ class CompleteTest {
 
     EmbeddedChannel ingressChannel;
     HttpResponse response;
+    HttpRequest lastRequest;
 
     /// The client address of the next connection, `null` for none, as an embedded channel has
     InetSocketAddress clientAddress;
@@ -512,6 +516,7 @@ class CompleteTest {
       referenceCounted.add(emptyChunk);
       LastHttpContent emptyLastContent = new DefaultLastHttpContent(Unpooled.buffer(1));
       referenceCounted.add(emptyLastContent);
+      lastRequest = req;
       ingressChannel.writeInbound(req, emptyChunk, emptyLastContent);
       Object msg = ingressChannel.readOutbound();
       assertThat(msg).isNotNull();
@@ -528,17 +533,28 @@ class CompleteTest {
       return this;
     }
 
-    /// The IP traits and the bypass reason in the request log line of the last request, `null`
-    /// for an absent field
+    /// The known crawler the upstream got for the last request, `vendor:list`, `null` for none
     @Step
-    Steps then_the_request_log_has_traits_and_bypass(String traits, String bypass) {
+    Steps then_the_request_crawler_is(String crawler) {
+      String vendor = lastRequest.headers().get(IpTraitsHandler.CRAWLER_VENDOR_HEADER);
+      String list = lastRequest.headers().get(IpTraitsHandler.CRAWLER_LIST_HEADER);
+      assertThat(vendor == null ? null : vendor + ":" + list).isEqualTo(crawler);
+      return this;
+    }
+
+    /// The known crawler, `vendor:list`, and the bypass reason in the request log line of the last
+    /// request, `null` for an absent field
+    @Step
+    Steps then_the_request_log_has_crawler_and_bypass(String crawler, String bypass) {
       JsonNode line;
       try {
         line = new ObjectMapper().readTree(requestLog.lines().getLast());
       } catch (IOException e) {
         throw new UncheckedIOException(e);
       }
-      assertThat(logField(line, SensepitchLogFields.IP_TRAITS)).isEqualTo(traits);
+      String vendor = logField(line, SensepitchLogFields.CRAWLER_VENDOR);
+      String list = logField(line, SensepitchLogFields.CRAWLER_LIST);
+      assertThat(vendor == null ? null : vendor + ":" + list).isEqualTo(crawler);
       assertThat(logField(line, SensepitchLogFields.BYPASS)).isEqualTo(bypass);
       return this;
     }

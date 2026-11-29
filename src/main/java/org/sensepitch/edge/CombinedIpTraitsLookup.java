@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 
-/// Combines the IP databases and the crawler IP lists, see [CrawlerIpLists]. A database that
+/// Combines the IP databases and the crawler IP lists, see [KnownCrawlerIpLookup]. A database that
 /// throws on a lookup is a request level event: it is counted in
 /// [ProxyMetrics#ipLookupErrorCounter] and logged at debug, the first one at warning, see
 /// [ProxyLogger] for the levels, and the other databases are still queried. The database readers
@@ -20,18 +20,21 @@ public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
   private static final ProxyLogger LOG = ProxyLogger.get(CombinedIpTraitsLookup.class);
 
   private final List<IpTraitsCollector> collectors;
-  private final CrawlerIpLists crawlerIpLists;
+  private final KnownCrawlerIpLookup knownCrawlerIpLookup;
   private final ProxyMetrics metrics;
 
   /// Opens the configured databases. If construction fails, closes the readers opened so far and
   /// suppresses cleanup failures on the original.
   ///
   /// @param files records the database files, which the database readers open themselves
-  /// @param crawlerIpLists the parsed crawler IP lists, see [EdgeState#build]
+  /// @param knownCrawlerIpLookup the parsed crawler IP lists, see [EdgeState#build]
   public static CombinedIpTraitsLookup create(
-      IpLookupConfig cfg, ProxyMetrics metrics, ConfigFiles files, CrawlerIpLists crawlerIpLists)
+      IpLookupConfig cfg,
+      ProxyMetrics metrics,
+      ConfigFiles files,
+      KnownCrawlerIpLookup knownCrawlerIpLookup)
       throws IOException {
-    return create(cfg, metrics, files, crawlerIpLists, new ArrayList<>());
+    return create(cfg, metrics, files, knownCrawlerIpLookup, new ArrayList<>());
   }
 
   /// Accumulates the readers owned by this attempt until the completed lookup takes ownership.
@@ -39,7 +42,7 @@ public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
       IpLookupConfig cfg,
       ProxyMetrics metrics,
       ConfigFiles files,
-      CrawlerIpLists crawlerIpLists,
+      KnownCrawlerIpLookup knownCrawlerIpLookup,
       List<IpTraitsCollector> collectors)
       throws IOException {
     try {
@@ -57,7 +60,7 @@ public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
         files.record(Path.of(cfg.ipInfoPath()));
         collectors.add(new IpInfoCountryAndAsnLookup(cfg.ipInfoPath()));
       }
-      return new CombinedIpTraitsLookup(collectors, metrics, crawlerIpLists);
+      return new CombinedIpTraitsLookup(collectors, metrics, knownCrawlerIpLookup);
     } catch (Throwable failure) {
       closeAfterFailure(collectors.iterator(), failure);
       throw failure;
@@ -66,18 +69,20 @@ public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
 
   /// @param collectors queried in order for each address, a later one overwrites what an earlier
   ///   one found, and closed by [#close()]. Tests pass fakes here instead of databases.
-  /// @param crawlerIpLists the crawler IP lists, tests pass their own
+  /// @param knownCrawlerIpLookup the crawler IP lists, tests pass their own
   CombinedIpTraitsLookup(
-      List<IpTraitsCollector> collectors, ProxyMetrics metrics, CrawlerIpLists crawlerIpLists) {
+      List<IpTraitsCollector> collectors,
+      ProxyMetrics metrics,
+      KnownCrawlerIpLookup knownCrawlerIpLookup) {
     this.collectors = List.copyOf(collectors);
     this.metrics = metrics;
-    this.crawlerIpLists = crawlerIpLists;
+    this.knownCrawlerIpLookup = knownCrawlerIpLookup;
   }
 
-  /// The crawler IP lists, [CrawlerIpLists#NONE] without `ipLookup.knownCrawlers`, see
+  /// The crawler IP lists, [KnownCrawlerIpLookup#EMPTY] without `ipLookup.knownCrawlers`, see
   /// [EdgeState#build]. They are immutable and not released by [#close()].
-  CrawlerIpLists crawlerIpLists() {
-    return crawlerIpLists;
+  KnownCrawlerIpLookup knownCrawlerIpLookup() {
+    return knownCrawlerIpLookup;
   }
 
   @Override
@@ -90,7 +95,7 @@ public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
         lookupException(e);
       }
     }
-    crawlerIpLists.collect(builder, address);
+    builder.crawler(knownCrawlerIpLookup.lookup(address));
     return builder.build();
   }
 

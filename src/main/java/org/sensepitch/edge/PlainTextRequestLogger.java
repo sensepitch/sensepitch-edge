@@ -46,7 +46,10 @@ public class PlainTextRequestLogger implements RequestLogger {
             + formatDeltaTime(info.responseTimeNanos())
             + "="
             + formatDeltaTime(info.totalDurationNanos());
-    String ipTraits = sanitize(info.ipTraits());
+    String crawler =
+        info.crawlerVendor() == null
+            ? sanitize(null)
+            : sanitize(info.crawlerVendor() + ":" + info.crawlerList());
     String error = null;
     if (info.error() != null) {
       error = sanitize(info.error().getMessage());
@@ -74,7 +77,7 @@ public class PlainTextRequestLogger implements RequestLogger {
             + " "
             + remoteHost
             + " \""
-            + ipTraits
+            + crawler
             + "\" "
             + admissionToken
             + " ["

@@ -274,13 +274,14 @@ class ConfigReloadTest {
                 IpLookupConfig.builder()
                     .knownCrawlers(
                         KnownCrawlersConfig.builder()
-                            .directory(KnownCrawlerListsTest.fixtureDirectory().toString())
+                            .directory(
+                                ReleasedListsKnownCrawlerIpLookupTest.fixtureDirectory().toString())
                             .build())
                     .build())
             .build();
     assertThat(reload(withKnownCrawlers)).isTrue();
     IpTraitsLookup known = steps.proxy.state().ipTraitsLookup();
-    assertThat(known.lookup(crawler).crawlerName()).isEqualTo("example-search:crawler");
+    assertThat(known.lookup(crawler).crawler().name()).isEqualTo("example-search:crawler");
     assertThat(logs.messages(EdgeState.class)).isEmpty();
     ReloadResult rejected =
         steps.proxy.reload(
@@ -297,7 +298,7 @@ class ConfigReloadTest {
     assertThat(steps.proxy.metrics().knownCrawlersRejectedCounter.get()).isEqualTo(1);
     assertThat(reload(CONFIG.toBuilder().ipLookup(IpLookupConfig.builder().build()).build()))
         .isTrue();
-    assertThat(steps.proxy.state().ipTraitsLookup().lookup(crawler).crawlerName()).isNull();
+    assertThat(steps.proxy.state().ipTraitsLookup().lookup(crawler).crawler()).isNull();
     assertThat(logs.messages(EdgeState.class))
         .containsExactly(EdgeState.NO_CRAWLER_IP_LISTS_WARNING);
   }
@@ -307,7 +308,7 @@ class ConfigReloadTest {
   /// again.
   @Test
   void knownCrawlerZipsAreReloadedByTheWatcher(@TempDir Path dir) throws Exception {
-    Path fixture = KnownCrawlerListsTest.fixtureDirectory();
+    Path fixture = ReleasedListsKnownCrawlerIpLookupTest.fixtureDirectory();
     Path crawlers = Files.createDirectory(dir.resolve("crawlers"));
     Files.copy(
         fixture.resolve("sensepitch-known-crawlers-tier1.zip"), crawlers.resolve("tier1.zip"));
@@ -316,15 +317,12 @@ class ConfigReloadTest {
             .ipLookup(
                 IpLookupConfig.builder()
                     .knownCrawlers(
-                        KnownCrawlersConfig.builder()
-                            .directory(crawlers.toString())
-                            .admittedTierLevel(2)
-                            .build())
+                        KnownCrawlersConfig.builder().directory(crawlers.toString()).build())
                     .build())
             .build();
     assertThat(reload(withKnownCrawlers)).isTrue();
     InetAddress tier2Crawler = InetAddress.ofLiteral("198.51.100.1");
-    assertThat(steps.proxy.state().ipTraitsLookup().lookup(tier2Crawler).crawlerName()).isNull();
+    assertThat(steps.proxy.state().ipTraitsLookup().lookup(tier2Crawler).crawler()).isNull();
     Path configFile = Files.writeString(dir.resolve("config.yaml"), ConfigFileWatcher.END_MARKER);
     BlockingQueue<ReloadResult> results = new LinkedBlockingQueue<>();
     try (ConfigFileWatcher watcher = new ConfigFileWatcher(configFile)) {
@@ -342,7 +340,7 @@ class ConfigReloadTest {
       assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
           .isEqualTo(ReloadResult.APPLIED);
       IpTraitsLookup withTier2 = steps.proxy.state().ipTraitsLookup();
-      assertThat(withTier2.lookup(tier2Crawler).crawlerName()).isEqualTo("example-seo:audit");
+      assertThat(withTier2.lookup(tier2Crawler).crawler().name()).isEqualTo("example-seo:audit");
       Path broken = renameInto(crawlers, "tier3.zip", "not a zip".getBytes(UTF_8));
       ReloadResult rejected = results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS);
       assertThat(rejected).isNotNull();
@@ -353,7 +351,7 @@ class ConfigReloadTest {
       Files.delete(broken);
       assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
           .isEqualTo(ReloadResult.APPLIED);
-      assertThat(steps.proxy.state().ipTraitsLookup().lookup(tier2Crawler).crawlerName())
+      assertThat(steps.proxy.state().ipTraitsLookup().lookup(tier2Crawler).crawler().name())
           .isEqualTo("example-seo:audit");
     }
   }
@@ -444,7 +442,7 @@ class ConfigReloadTest {
             IpLookupConfig.builder().ipInfoPath(database.toString()).build(),
             metrics,
             new ConfigFiles(),
-            CombinedIpTraitsLookupTest.crawlerIpLists());
+            CombinedIpTraitsLookupTest.knownCrawlerIpLookup());
     InetAddress address = InetAddress.getByName("192.0.2.1");
     FakeTime time = new FakeTime();
     stateWithIpTraitsLookup(lookup)

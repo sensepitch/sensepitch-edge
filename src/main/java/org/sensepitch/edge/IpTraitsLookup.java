@@ -6,13 +6,7 @@ import java.net.InetAddress;
 @FunctionalInterface
 public interface IpTraitsLookup {
   /// Lookup used when no IP traits sources are configured.
-  IpTraitsLookup NONE = emptyLookup();
-
-  /// Creates the no-op lookup with one shared immutable result.
-  private static IpTraitsLookup emptyLookup() {
-    IpTraits empty = IpTraits.builder().build();
-    return address -> empty;
-  }
+  IpTraitsLookup NONE = address -> IpTraits.EMPTY;
 
   IpTraits lookup(InetAddress address) throws Exception;
 

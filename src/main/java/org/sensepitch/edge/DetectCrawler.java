@@ -10,19 +10,24 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 
-/// Lets known crawlers bypass the protection, by a crawler IP trait of the client address or by
+/// Lets known crawlers bypass the protection, by the known crawler of the client address or by
 /// their User-Agent. The address is checked first, so a request matching both is bypassed with
 /// [#REASON_CRAWLER_IP_MATCH]: the address is the stronger evidence, anyone can set a User-Agent.
-/// Only the built-in `crawler` trait counts, an address that matches only lists which are not
-/// admitted (`crawler-not-admitted`, see [KnownCrawlersConfig]) is not let through. A request
-/// without a `User-Agent` is never let through, also from a crawler address: real crawlers send
-/// one, a request without it is suspicious. See `doc/design/known-crawlers-draft.md`.
+/// The list is the most relevant one the address matches, [IpTraits#crawler()], taken from the
+/// connection, see [IpTraitsHandler#ipTraits(Channel)], never from a request header. It is
+/// admitted if its tier is at most `admittedTierLevel` and it has none of the `excludeTypes`, see
+/// [DetectCrawlerConfig]; a list that is not admitted grants no bypass, even if the address also
+/// matches a less relevant list that would be. A request without a `User-Agent` is never let
+/// through, also from a crawler address: real crawlers send one, a request without it is
+/// suspicious. See `doc/design/known-crawlers-draft.md`.
 ///
 /// @author Jens Wilke
 public class DetectCrawler implements BypassCheck {
@@ -30,6 +35,8 @@ public class DetectCrawler implements BypassCheck {
   private static final String FRAGMENT_SEQUENCE = "http";
   private final Map<String, BypassCheck> agentMatch = new HashMap<>();
   private final Map<String, BypassCheck> fragmentAgentMatch = new HashMap<>();
+  private final int admittedTierLevel;
+  private final Set<String> excludeTypes;
 
   static final BypassCheck AGENT_MATCH_BYPASS =
       (ctx, request) -> {
@@ -44,6 +51,8 @@ public class DetectCrawler implements BypassCheck {
       };
 
   public DetectCrawler(DetectCrawlerConfig cfg) {
+    admittedTierLevel = cfg.admittedTierLevel();
+    excludeTypes = Set.copyOf(cfg.excludeTypes());
     if (!cfg.disableBuiltinDatabase()) {
       try {
         readTsv(this.getClass().getResourceAsStream("/crawlers.tsv"));
@@ -97,7 +106,8 @@ public class DetectCrawler implements BypassCheck {
     if (agent == null) {
       return false;
     }
-    if (hasCrawlerTrait(IpTraitsHandler.extract(request))) {
+    KnownCrawler crawler = IpTraitsHandler.ipTraits(channel).crawler();
+    if (crawler != null && isAdmitted(crawler)) {
       BypassCheck.setBypassReason(request, REASON_CRAWLER_IP_MATCH);
       request.headers().set(Deflector.TRAFFIC_TYPE_HEADER, Deflector.TRAFFIC_BOT);
       return true;
@@ -121,10 +131,10 @@ public class DetectCrawler implements BypassCheck {
     return false;
   }
 
-  /// Whether `Sp-Ip-Traits` holds the built-in `crawler` trait. Matches the key exactly, so a
-  /// custom label mentioning "crawler" in its key or value, or `crawler-not-admitted`, does not
-  /// grant a bypass.
-  static boolean hasCrawlerTrait(String traits) {
-    return traits != null && (traits.startsWith("crawler=") || traits.contains(", crawler="));
+  /// Whether the known crawler of the address lets the request bypass, the IP check of
+  /// [#allowBypass]
+  private boolean isAdmitted(KnownCrawler crawler) {
+    return crawler.tier() <= admittedTierLevel
+        && Collections.disjoint(crawler.types(), excludeTypes);
   }
 }

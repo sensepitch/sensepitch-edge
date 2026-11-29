@@ -71,8 +71,23 @@ interface RequestBackedLogInfo extends RequestLogInfo {
   }
 
   @Override
-  default String ipTraits() {
-    return IpTraitsHandler.extract(request());
+  default String crawlerVendor() {
+    return request().headers().get(IpTraitsHandler.CRAWLER_VENDOR_HEADER);
+  }
+
+  @Override
+  default String crawlerList() {
+    return request().headers().get(IpTraitsHandler.CRAWLER_LIST_HEADER);
+  }
+
+  @Override
+  default String crawlerTier() {
+    return request().headers().get(IpTraitsHandler.CRAWLER_TIER_HEADER);
+  }
+
+  @Override
+  default String crawlerTypes() {
+    return request().headers().get(IpTraitsHandler.CRAWLER_TYPES_HEADER);
   }
 
   @Override

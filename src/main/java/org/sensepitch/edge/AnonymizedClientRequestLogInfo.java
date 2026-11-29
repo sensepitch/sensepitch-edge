@@ -229,8 +229,23 @@ public class AnonymizedClientRequestLogInfo implements RequestLogInfo {
   }
 
   @Override
-  public String ipTraits() {
-    return info.ipTraits();
+  public String crawlerVendor() {
+    return info.crawlerVendor();
+  }
+
+  @Override
+  public String crawlerList() {
+    return info.crawlerList();
+  }
+
+  @Override
+  public String crawlerTier() {
+    return info.crawlerTier();
+  }
+
+  @Override
+  public String crawlerTypes() {
+    return info.crawlerTypes();
   }
 
   @Override

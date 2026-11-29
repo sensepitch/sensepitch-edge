@@ -123,10 +123,11 @@ class ProxyConstructBDDTest {
 
   /// A configured directory of known crawler lists that cannot be used refuses the start, the
   /// message names the directory or the zip. The other problems of a zip are tested in
-  /// [KnownCrawlerListsTest].
+  /// [ReleasedListsKnownCrawlerIpLookupTest].
   @ParameterizedTest
   @ValueSource(strings = {"missing", "empty", "broken zip"})
-  void unusableKnownCrawlerListsFailStartup(String problem, @TempDir Path dir) throws IOException {
+  void unusableKnownCrawlerIpLookupFailStartup(String problem, @TempDir Path dir)
+      throws IOException {
     Path directory = dir.resolve("known-crawlers");
     String expectedMessage =
         switch (problem) {

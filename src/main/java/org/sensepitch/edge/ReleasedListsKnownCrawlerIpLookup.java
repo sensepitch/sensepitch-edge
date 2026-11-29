@@ -8,32 +8,32 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
-/// The crawler IP lists of the Sensepitch Known Crawlers release, read from the tier zips in a
-/// directory, see [#read(Path, ConfigFiles)]. [#lookup(InetAddress)] returns every feed an
-/// address matches. The format is described in the README of
+/// The [KnownCrawlerIpLookup] over the crawler IP lists of the Sensepitch Known Crawlers release,
+/// read from the tier zips in a directory, see [#read(Path, ConfigFiles)]. [#allMatches(InetAddress)] returns every
+/// [KnownCrawler] whose list holds an address. The format is described in the README of
 /// [sensepitch-known-crawlers](https://github.com/sensepitch/sensepitch-known-crawlers): each zip
-/// has a `meta.json` with the format `version` and the `tier`, a list per feed in
+/// has a `meta.json` with the format `version` and the `tier`, the prefixes of each list in
 /// `lists/<vendor>/<listname>.json` and its description in `info/<vendor>/<listname>.json`.
-/// The optional `tags` field in the description must be an array of strings.
+/// The optional `tags` field in the description, the types of the list, must be an array of
+/// strings.
 ///
-/// Configured with [KnownCrawlersConfig], [#readAdmitted(KnownCrawlersConfig, ConfigFiles)] gives
-/// the lists the IP lookup takes the `crawler` trait from. Immutable once read. The zips are
+/// Configured with [KnownCrawlersConfig], [#read(KnownCrawlersConfig, ConfigFiles)] gives the
+/// lookup [CombinedIpTraitsLookup] takes [IpTraits#crawler()] from, see
+/// [#lookup(InetAddress)]; without it, [KnownCrawlerIpLookup#EMPTY]. Whether the crawler is admitted is decided
+/// later, by [DetectCrawler]. Immutable once read. The zips are
 /// recorded as a listing of the directory, so [ConfigFileWatcher] reloads when a zip is added,
 /// removed or replaced; the rebuilt IP lookup reads the directory again, and a reload whose read
 /// fails is rejected, so the previous lists stay, and counted, see [EdgeState].
 ///
 /// @author Jens Wilke
-public final class KnownCrawlerLists {
+public final class ReleasedListsKnownCrawlerIpLookup implements KnownCrawlerIpLookup {
 
   /// The only archive format `version` of `meta.json` this reader understands
   static final int SUPPORTED_VERSION = 1;
@@ -44,42 +44,24 @@ public final class KnownCrawlerLists {
   static final String INFO_DIRECTORY = "info/";
   static final String JSON_SUFFIX = ".json";
 
+  /// A vendor, list name or type, see [#checkName]
+  private static final Pattern NAME = Pattern.compile("[!-~&&[^,:]]+");
+
   private static final int IPV4_BITS = 32;
   private static final int IPV6_BITS = 128;
 
-  /// One feed of the release. The `tier` is the one of the zip's `meta.json`, the tier in the
-  /// `info` file is not used.
-  ///
-  /// @param tags the feed's types, in registry order
-  public record Feed(String vendor, String listName, int tier, List<String> tags) {
-
-    /// The order of [KnownCrawlerLists#lookup(InetAddress)]: tier, then vendor, then list name
-    public static final Comparator<Feed> ORDER =
-        Comparator.comparingInt(Feed::tier)
-            .thenComparing(Feed::vendor)
-            .thenComparing(Feed::listName);
-
-    public Feed {
-      tags = List.copyOf(tags);
-    }
-
-    /// `<vendor>:<list name>`, the crawler name in [IpTraits#crawlerName()]
-    public String name() {
-      return vendor + ":" + listName;
-    }
-  }
-
-  /// The feeds, the index is the label in [#trie]
-  private final List<Feed> feeds;
+  /// The crawlers, the index is the label in [#trie]
+  private final List<KnownCrawler> crawlers;
 
   private final TrieIpLabelLookup trie = new TrieIpLabelLookup();
 
-  /// @param prefixesByFeed the CIDR prefixes of each feed, all with a length, see [#withLength]
-  private KnownCrawlerLists(List<Feed> feeds, Map<Feed, List<String>> prefixesByFeed) {
-    this.feeds = List.copyOf(feeds);
-    for (int i = 0; i < this.feeds.size(); i++) {
+  /// @param prefixesByCrawler the CIDR prefixes of each crawler, all with a length, see
+  ///   [#withLength]
+  private ReleasedListsKnownCrawlerIpLookup(Map<KnownCrawler, List<String>> prefixesByCrawler) {
+    crawlers = List.copyOf(prefixesByCrawler.keySet());
+    for (int i = 0; i < crawlers.size(); i++) {
       String label = Integer.toString(i);
-      for (String cidr : prefixesByFeed.get(this.feeds.get(i))) {
+      for (String cidr : prefixesByCrawler.get(crawlers.get(i))) {
         if (cidr.indexOf(':') < 0) {
           trie.insertIpv4(cidr, label);
         } else {
@@ -89,47 +71,47 @@ public final class KnownCrawlerLists {
     }
   }
 
-  /// Reads the configured directory, see [#read(Path, ConfigFiles)], and keeps the admitted
-  /// feeds, see [#admitted(int, Collection)].
+  /// Reads the configured directory, see [#read(Path, ConfigFiles)].
   ///
-  /// @throws IOException if [#read(Path, ConfigFiles)] fails, or the directory holds no feed, so a
+  /// @throws IOException if [#read(Path, ConfigFiles)] fails, or the directory holds no list, so a
   ///   configured directory that is empty or wrong refuses the start instead of detecting no
   ///   crawler
-  public static CrawlerIpLists readAdmitted(KnownCrawlersConfig config, ConfigFiles files)
-      throws IOException {
+  public static ReleasedListsKnownCrawlerIpLookup read(
+      KnownCrawlersConfig config, ConfigFiles files) throws IOException {
     Path directory = Path.of(config.directory());
-    KnownCrawlerLists lists = read(directory, files);
-    if (lists.feeds.isEmpty()) {
+    ReleasedListsKnownCrawlerIpLookup lists = read(directory, files);
+    if (lists.crawlers.isEmpty()) {
       throw new IOException("No known crawler lists in " + directory + ", expected *" + ZIP_SUFFIX);
     }
-    return lists.admitted(config.admittedTierLevel(), config.excludeTypes());
+    return lists;
   }
 
   /// Reads every `*.zip` file in `directory`, in the order of the file names. Other files, e.g. a
   /// zip being written under a temporary name, are ignored, and an empty directory gives no
-  /// lists. A feed contained in several zips with the same tier and tags is one feed.
+  /// lists. A list contained in several zips with the same tier and types is one crawler.
   ///
   /// @param files records the listing of the zips, see [ConfigFiles#list(Path, String)]
   /// @throws IOException if the directory cannot be listed, or a zip is broken, has no
   ///   `meta.json`, an unknown `version`, a list without `info` or an invalid prefix. The message
   ///   names the zip, so the operator can fix it.
-  public static KnownCrawlerLists read(Path directory, ConfigFiles files) throws IOException {
+  public static ReleasedListsKnownCrawlerIpLookup read(Path directory, ConfigFiles files)
+      throws IOException {
     List<Path> zips = files.list(directory, ZIP_SUFFIX);
     ObjectMapper mapper = new ObjectMapper();
-    Map<Feed, List<String>> prefixesByFeed = new LinkedHashMap<>();
+    Map<KnownCrawler, List<String>> prefixesByCrawler = new LinkedHashMap<>();
     for (Path zip : zips) {
       try (ZipFile zipFile = new ZipFile(zip.toFile())) {
-        readZip(mapper, zipFile, prefixesByFeed);
+        readZip(mapper, zipFile, prefixesByCrawler);
       } catch (IOException | RuntimeException e) {
         throw new IOException("Cannot read known crawler zip " + zip + ": " + e.getMessage(), e);
       }
     }
-    return new KnownCrawlerLists(new ArrayList<>(prefixesByFeed.keySet()), prefixesByFeed);
+    return new ReleasedListsKnownCrawlerIpLookup(prefixesByCrawler);
   }
 
-  /// Adds the feeds of one zip, a helper of [#read(Path, ConfigFiles)]
+  /// Adds the lists of one zip, a helper of [#read(Path, ConfigFiles)]
   private static void readZip(
-      ObjectMapper mapper, ZipFile zipFile, Map<Feed, List<String>> prefixesByFeed)
+      ObjectMapper mapper, ZipFile zipFile, Map<KnownCrawler, List<String>> prefixesByCrawler)
       throws IOException {
     JsonNode meta = readJson(mapper, zipFile, META_ENTRY);
     if (meta == null) {
@@ -156,13 +138,13 @@ public final class KnownCrawlerLists {
       if (info == null) {
         throw new IOException("no " + infoEntry + " for " + listEntry);
       }
-      Feed feed =
-          new Feed(
+      KnownCrawler crawler =
+          new KnownCrawler(
               requiredText(info, "vendor"),
               requiredText(info, "listname"),
               tier,
-              readTags(info, infoEntry));
-      List<String> prefixes = prefixesByFeed.computeIfAbsent(feed, _ -> new ArrayList<>());
+              readTypes(info, infoEntry));
+      List<String> prefixes = prefixesByCrawler.computeIfAbsent(crawler, _ -> new ArrayList<>());
       for (JsonNode prefix : readJson(mapper, zipFile, listEntry).path("prefixes")) {
         if (prefix.has("ipv4Prefix")) {
           prefixes.add(withLength(prefix.get("ipv4Prefix").asText(), false));
@@ -173,8 +155,8 @@ public final class KnownCrawlerLists {
     }
   }
 
-  /// Reads the optional feed types in registry order for [#readZip].
-  private static List<String> readTags(JsonNode info, String infoEntry) throws IOException {
+  /// Reads the optional types of a list, the `tags` field, in registry order for [#readZip].
+  private static List<String> readTypes(JsonNode info, String infoEntry) throws IOException {
     JsonNode tags = info.get("tags");
     if (tags == null) {
       return List.of();
@@ -187,7 +169,7 @@ public final class KnownCrawlerLists {
       if (!tag.isTextual()) {
         throw new IOException(infoEntry + ": tags contains a non-string element");
       }
-      result.add(tag.textValue());
+      result.add(checkName("tags", tag.textValue()));
     }
     return result;
   }
@@ -212,7 +194,19 @@ public final class KnownCrawlerLists {
     if (!value.isTextual() || value.asText().isEmpty()) {
       throw new IOException("info without " + field + ": " + info);
     }
-    return value.asText();
+    return checkName(field, value.asText());
+  }
+
+  /// Rejects a vendor, list name or type that cannot be sent as it is: they go into upstream
+  /// headers, a types header is comma separated and the plain text request log joins vendor and
+  /// list name with `:`, see [IpTraitsHandler]. Checked when the release is read, so a bad
+  /// release is refused at load and not sent malformed with each request.
+  private static String checkName(String field, String name) throws IOException {
+    if (!NAME.matcher(name).matches()) {
+      throw new IOException(
+          field + " '" + name + "' is not visible ASCII without whitespace, ',' or ':'");
+    }
+    return name;
   }
 
   /// Validates a prefix and adds the host length to a single address, as the lists use both. A
@@ -241,54 +235,18 @@ public final class KnownCrawlerLists {
     return prefix;
   }
 
-  /// The crawler name of an address is the one of its first admitted feed in [Feed#ORDER]: a
-  /// feed up to `admittedTierLevel` without a tag of `excludeTypes`, see [KnownCrawlersConfig].
-  /// The first feed that is not admitted is reported as [IpTraits#notAdmittedCrawlerName()].
-  public CrawlerIpLists admitted(int admittedTierLevel, Collection<String> excludeTypes) {
-    return new Admitted(this, admittedTierLevel, Set.copyOf(excludeTypes));
+  /// The first of [#allMatches(InetAddress)]
+  @Override
+  public KnownCrawler lookup(InetAddress address) {
+    List<KnownCrawler> matches = allMatches(address);
+    return matches.isEmpty() ? null : matches.getFirst();
   }
 
-  /// The lists with the admission rules of [KnownCrawlersConfig], see
-  /// [#admitted(int, Collection)]
-  private record Admitted(KnownCrawlerLists lists, int admittedTierLevel, Set<String> excludeTypes)
-      implements CrawlerIpLists {
-
-    boolean isAdmitted(Feed feed) {
-      return feed.tier() <= admittedTierLevel && Collections.disjoint(feed.tags(), excludeTypes);
-    }
-
-    @Override
-    public String crawlerName(InetAddress address) {
-      for (Feed feed : lists.lookup(address)) {
-        if (isAdmitted(feed)) {
-          return feed.name();
-        }
-      }
-      return null;
-    }
-
-    /// Looks the address up once and sets the first admitted and the first not admitted match
-    @Override
-    public void collect(IpTraits.Builder builder, InetAddress address) {
-      String admitted = null;
-      String notAdmitted = null;
-      for (Feed feed : lists.lookup(address)) {
-        if (isAdmitted(feed)) {
-          if (admitted == null) {
-            admitted = feed.name();
-          }
-        } else if (notAdmitted == null) {
-          notAdmitted = feed.name();
-        }
-      }
-      builder.crawlerName(admitted).notAdmittedCrawlerName(notAdmitted);
-    }
-  }
-
-  /// Every feed `address` matches, each once, in [Feed#ORDER]. The best one comes first.
+  /// Every crawler whose list `address` is in, each once, in [KnownCrawler#ORDER]. The most
+  /// relevant one comes first.
   ///
-  /// @return an empty list if no feed matches
-  public List<Feed> lookup(InetAddress address) {
+  /// @return an empty list if no list matches
+  List<KnownCrawler> allMatches(InetAddress address) {
     byte[] bytes = address.getAddress();
     List<String> labels =
         bytes.length == IPV4_BITS / Byte.SIZE ? trie.lookupIpv4(bytes) : trie.lookupIpv6(bytes);
@@ -297,8 +255,8 @@ public final class KnownCrawlerLists {
     }
     return labels.stream()
         .distinct()
-        .map(label -> feeds.get(Integer.parseInt(label)))
-        .sorted(Feed.ORDER)
+        .map(label -> crawlers.get(Integer.parseInt(label)))
+        .sorted(KnownCrawler.ORDER)
         .toList();
   }
 }

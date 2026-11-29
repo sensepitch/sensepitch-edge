@@ -45,8 +45,17 @@ public final class SensepitchLogFields {
   /// Configured target of the selected upstream, `host:port`
   public static final String UPSTREAM_TARGET = "sensepitch.upstream.target";
 
-  /// Traits of the client address, e.g. `asn=64496, country=DE, crawler=...`
-  public static final String IP_TRAITS = "sensepitch.ip_traits";
+  /// Vendor of the known crawler the client address matches, see `IpTraits.crawler()`
+  public static final String CRAWLER_VENDOR = "sensepitch.crawler.vendor";
+
+  /// List name of the known crawler the client address matches
+  public static final String CRAWLER_LIST = "sensepitch.crawler.list";
+
+  /// Tier of the known crawler the client address matches, a number
+  public static final String CRAWLER_TIER = "sensepitch.crawler.tier";
+
+  /// Types of the known crawler the client address matches, a string array
+  public static final String CRAWLER_TYPES = "sensepitch.crawler.types";
 
   /// Autonomous system number of the client address, OpenTelemetry has no attribute for it
   public static final String CLIENT_ASN = "sensepitch.client.asn";

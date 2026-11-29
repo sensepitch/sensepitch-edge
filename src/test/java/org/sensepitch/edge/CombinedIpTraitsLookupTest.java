@@ -23,34 +23,33 @@ public class CombinedIpTraitsLookupTest {
 
   ProxyMetrics metrics = new ProxyMetrics();
 
-  /// A crawler address of the test lists from [#crawlerIpLists()]
+  /// A crawler address of the test lists from [#knownCrawlerIpLookup()]
   static final String CRAWLER_ADDRESS = "192.0.2.1";
 
-  static final String CRAWLER_NAME = "test:bot";
+  /// The known crawler of [#CRAWLER_ADDRESS]
+  static final KnownCrawler BOT =
+      new KnownCrawler("test", "bot", 1, List.of("search-engine-crawler"));
 
-  /// Crawler lists with one network, [#CRAWLER_ADDRESS] is in it
-  static CrawlerIpLists crawlerIpLists() {
-    TrieIpLabelLookup lists = new TrieIpLabelLookup();
-    lists.insertIpv4("192.0.2.0/24", CRAWLER_NAME);
-    return address ->
-        address.getAddress().length == 4 && lists.lookupIpv4(address.getAddress()) != null
-            ? CRAWLER_NAME
-            : null;
+  /// [#BOT] for [#CRAWLER_ADDRESS] only
+  static KnownCrawlerIpLookup knownCrawlerIpLookup() {
+    InetAddress crawler = InetAddress.ofLiteral(CRAWLER_ADDRESS);
+    return address -> address.equals(crawler) ? BOT : null;
   }
 
-  /// [CrawlerIpLists#NONE] names no crawler, the databases still set their traits
+  /// [KnownCrawlerIpLookup#EMPTY] names no crawler, the databases still set their traits
   @Test
-  public void noCrawlerIpLists() throws IOException {
+  public void noKnownCrawlers() throws IOException {
     var lookup =
         new CombinedIpTraitsLookup(
-            List.of((builder, address) -> builder.isoCountry("DE")), metrics, CrawlerIpLists.NONE);
+            List.of((builder, address) -> builder.isoCountry("DE")),
+            metrics,
+            KnownCrawlerIpLookup.EMPTY);
     IpTraits traits = lookup(lookup, CRAWLER_ADDRESS);
     assertThat(traits.isoCountry()).isEqualTo("DE");
-    assertThat(traits.isCrawler()).isFalse();
-    assertThat(traits.crawlerName()).isNull();
+    assertThat(traits.crawler()).isNull();
   }
 
-  /// Country and ASN from the databases are combined with the crawler label from the lists.
+  /// Country and ASN from the databases are combined with the known crawler from the lists.
   @Test
   public void databaseResultsAreCombined() throws IOException {
     var lookup =
@@ -59,11 +58,11 @@ public class CombinedIpTraitsLookupTest {
                 (builder, address) -> builder.asn(15169),
                 (builder, address) -> builder.isoCountry("US")),
             metrics,
-            crawlerIpLists());
+            knownCrawlerIpLookup());
     IpTraits traits = lookup(lookup, CRAWLER_ADDRESS);
     assertThat(traits.asn()).isEqualTo(15169);
     assertThat(traits.isoCountry()).isEqualTo("US");
-    assertThat(traits.crawlerName()).isEqualTo(CRAWLER_NAME);
+    assertThat(traits.crawler()).isEqualTo(BOT);
   }
 
   /// A later database overwrites what an earlier one found, the configuration order decides.
@@ -75,7 +74,7 @@ public class CombinedIpTraitsLookupTest {
                 (builder, address) -> builder.isoCountry("DE"),
                 (builder, address) -> builder.isoCountry("AT")),
             metrics,
-            crawlerIpLists());
+            knownCrawlerIpLookup());
     assertThat(lookup(lookup, "1.2.3.4").isoCountry()).isEqualTo("AT");
   }
 
@@ -91,11 +90,11 @@ public class CombinedIpTraitsLookupTest {
                 },
                 (builder, address) -> builder.isoCountry("US")),
             metrics,
-            crawlerIpLists());
+            knownCrawlerIpLookup());
     IpTraits traits = lookup(lookup, CRAWLER_ADDRESS);
     assertThat(traits.isAsnKnown()).isFalse();
     assertThat(traits.isoCountry()).isEqualTo("US");
-    assertThat(traits.crawlerName()).isEqualTo(CRAWLER_NAME);
+    assertThat(traits.crawler()).isEqualTo(BOT);
     assertThat(metrics.ipLookupErrorCounter.collect().getDataPoints().getFirst().getValue())
         .isOne();
     assertThat(logs.errors()).isEmpty();
@@ -114,7 +113,9 @@ public class CombinedIpTraitsLookupTest {
   public void closeWithoutDatabasesDoesNothing() throws Exception {
     var lookup =
         new CombinedIpTraitsLookup(
-            List.of((builder, address) -> builder.isoCountry("DE")), metrics, crawlerIpLists());
+            List.of((builder, address) -> builder.isoCountry("DE")),
+            metrics,
+            knownCrawlerIpLookup());
     lookup.close();
     assertThat(lookup(lookup, "1.2.3.4").isoCountry()).isEqualTo("DE");
   }
@@ -132,7 +133,7 @@ public class CombinedIpTraitsLookupTest {
                 new ClosingCollector("b", closed, firstFailure),
                 new ClosingCollector("c", closed, new IOException("c failed"))),
             metrics,
-            crawlerIpLists());
+            knownCrawlerIpLookup());
     assertThatThrownBy(lookup::close)
         .isSameAs(firstFailure)
         .satisfies(
@@ -187,7 +188,7 @@ public class CombinedIpTraitsLookupTest {
                 .build(),
             metrics,
             files,
-            crawlerIpLists());
+            knownCrawlerIpLookup());
     assertThat(files.snapshot().files()).containsKeys(country, asn);
     assertThat(lookup(lookup, "81.2.69.142").isoCountry()).isEqualTo("GB");
     assertThat(lookup(lookup, "1.128.0.1").asn()).isEqualTo(1221);
@@ -226,7 +227,7 @@ public class CombinedIpTraitsLookupTest {
         catchThrowable(
             () ->
                 CombinedIpTraitsLookup.create(
-                    config, metrics, new ConfigFiles(), crawlerIpLists(), opened));
+                    config, metrics, new ConfigFiles(), knownCrawlerIpLookup(), opened));
     assertThat(failure).isInstanceOf(InvalidDatabaseException.class);
     assertThat(opened).hasSize(3);
     try (var reader = opened.getLast()) {
@@ -253,7 +254,7 @@ public class CombinedIpTraitsLookupTest {
                 .build(),
             metrics,
             files,
-            crawlerIpLists());
+            knownCrawlerIpLookup());
     assertThat(files.snapshot().files()).containsKey(asn);
     assertThat(lookup(lookup, "1.128.0.1").asn()).isEqualTo(1221);
   }

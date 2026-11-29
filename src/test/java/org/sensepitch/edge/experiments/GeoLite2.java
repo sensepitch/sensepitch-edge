@@ -3,11 +3,11 @@ package org.sensepitch.edge.experiments;
 import java.net.InetAddress;
 import org.sensepitch.edge.CombinedIpTraitsLookup;
 import org.sensepitch.edge.ConfigFiles;
-import org.sensepitch.edge.CrawlerIpLists;
 import org.sensepitch.edge.GeoIp2Config;
 import org.sensepitch.edge.IpLookupConfig;
 import org.sensepitch.edge.IpTraits;
 import org.sensepitch.edge.IpTraitsLookup;
+import org.sensepitch.edge.KnownCrawlerIpLookup;
 import org.sensepitch.edge.ProxyMetrics;
 
 /// Play with GeoLite2 and see what responses we get.
@@ -38,7 +38,7 @@ public class GeoLite2 {
             .build();
     traitsLookup =
         CombinedIpTraitsLookup.create(
-            cfg, new ProxyMetrics(), new ConfigFiles(), CrawlerIpLists.NONE);
+            cfg, new ProxyMetrics(), new ConfigFiles(), KnownCrawlerIpLookup.EMPTY);
     final String address = "80.187.82.121";
     lookup(address);
     lookup("93.189.29.26");

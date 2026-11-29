@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultHttpRequest;
+import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpVersion;
@@ -12,6 +13,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /// The traits of the client address are looked up once per connection and sent upstream with every
@@ -47,42 +49,43 @@ public class IpTraitsHandlerTest {
     return new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
   }
 
+  /// A list with two types, joined in one header
+  static final KnownCrawler BOT =
+      new KnownCrawler("test", "bot", 1, List.of("search-engine-crawler", "ai-crawler"));
+
   @Test
   public void allTraits() {
     EmbeddedChannel channel =
-        channel(
-            CLIENT,
-            (builder, address) -> builder.asn(15169).isoCountry("US").crawlerName("google:bot"));
+        channel(CLIENT, (builder, address) -> builder.asn(15169).isoCountry("US").crawler(BOT));
     HttpRequest request = read(channel, request());
-    assertThat(IpTraitsHandler.extract(request))
-        .isEqualTo("asn=15169, country=US, crawler=google:bot");
-    assertThat(request.headers().get(IpTraitsHandler.COUNTRY_HEADER)).isEqualTo("US");
-    assertThat(request.headers().get(IpTraitsHandler.ASN_HEADER)).isEqualTo("15169");
+    HttpHeaders headers = request.headers();
+    assertThat(headers.get(IpTraitsHandler.COUNTRY_HEADER)).isEqualTo("US");
+    assertThat(headers.get(IpTraitsHandler.ASN_HEADER)).isEqualTo("15169");
+    assertThat(headers.get(IpTraitsHandler.CRAWLER_VENDOR_HEADER)).isEqualTo("test");
+    assertThat(headers.get(IpTraitsHandler.CRAWLER_LIST_HEADER)).isEqualTo("bot");
+    assertThat(headers.get(IpTraitsHandler.CRAWLER_TIER_HEADER)).isEqualTo("1");
+    assertThat(headers.get(IpTraitsHandler.CRAWLER_TYPES_HEADER))
+        .isEqualTo("search-engine-crawler, ai-crawler");
+    assertThat(IpTraitsHandler.ipTraits(channel).crawler()).isEqualTo(BOT);
     assertThat(lookedUp).containsExactly(CLIENT.getAddress());
   }
 
+  /// A list without types sends no types header
   @Test
-  public void countryOnly() {
-    EmbeddedChannel channel = channel(CLIENT, (builder, address) -> builder.isoCountry("DE"));
-    HttpRequest request = read(channel, request());
-    assertThat(IpTraitsHandler.extract(request)).isEqualTo("country=DE");
-    assertThat(request.headers().contains(IpTraitsHandler.ASN_HEADER)).isFalse();
+  public void crawlerWithoutTypes() {
+    var crawler = new KnownCrawler("test", "bot", 2, List.of());
+    HttpRequest request =
+        read(channel(CLIENT, (builder, address) -> builder.crawler(crawler)), request());
+    assertThat(request.headers().get(IpTraitsHandler.CRAWLER_TIER_HEADER)).isEqualTo("2");
+    assertThat(request.headers().contains(IpTraitsHandler.CRAWLER_TYPES_HEADER)).isFalse();
   }
 
-  @Test
-  public void crawlerOnly() {
-    EmbeddedChannel channel = channel(CLIENT, (builder, address) -> builder.crawlerName("unknown"));
-    assertThat(IpTraitsHandler.extract(read(channel, request()))).isEqualTo("crawler=unknown");
-  }
-
-  /// Nothing known about the address, the traits header is sent but empty.
+  /// Nothing known about the address, no header is sent.
   @Test
   public void nothingKnown() {
     EmbeddedChannel channel = channel(CLIENT, (builder, address) -> {});
     HttpRequest request = read(channel, request());
-    assertThat(IpTraitsHandler.extract(request)).isEmpty();
-    assertThat(request.headers().contains(IpTraitsHandler.COUNTRY_HEADER)).isFalse();
-    assertThat(request.headers().contains(IpTraitsHandler.ASN_HEADER)).isFalse();
+    assertThat(ownedHeaders(request)).isEmpty();
   }
 
   /// Looked up once per connection, not per request.
@@ -91,45 +94,62 @@ public class IpTraitsHandlerTest {
     EmbeddedChannel channel = channel(CLIENT, (builder, address) -> builder.isoCountry("DE"));
     read(channel, request());
     HttpRequest second = read(channel, request());
-    assertThat(IpTraitsHandler.extract(second)).isEqualTo("country=DE");
+    assertThat(second.headers().get(IpTraitsHandler.COUNTRY_HEADER)).isEqualTo("DE");
     assertThat(lookedUp).hasSize(1);
   }
 
+  /// Without an IP address nothing is looked up, the connection has no traits
   @Test
   public void noInetAddressNoLookup() {
     EmbeddedChannel channel =
         new EmbeddedChannel(
             new IpTraitsHandler(IpTraitsLookup.fromCollector((b, a) -> lookedUp.add(a))));
     HttpRequest request = read(channel, request());
-    assertThat(IpTraitsHandler.extract(request)).isNull();
+    assertThat(ownedHeaders(request)).isEmpty();
+    assertThat(IpTraitsHandler.ipTraits(channel)).isSameAs(IpTraits.EMPTY);
     assertThat(lookedUp).isEmpty();
   }
 
   /// Headers sent by the client are replaced or removed, so a client cannot pass as a crawler.
   @Test
   public void clientSuppliedHeadersAreNotForwarded() {
+    var other = new KnownCrawler("other", "list", 3, List.of("cdn"));
     for (IpTraitsCollector lookup :
-        new IpTraitsCollector[] {(b, a) -> {}, (b, a) -> b.asn(1).isoCountry("DE")}) {
-      HttpRequest forged = request();
-      forged.headers().set(IpTraitsHandler.TRAITS_HEADER, "crawler=google:googlebot");
-      forged.headers().set(IpTraitsHandler.COUNTRY_HEADER, "US");
-      forged.headers().set(IpTraitsHandler.ASN_HEADER, "15169");
-      HttpRequest request = read(channel(CLIENT, lookup), forged);
-      assertThat(request.headers().getAll(IpTraitsHandler.TRAITS_HEADER))
-          .singleElement()
-          .asString()
-          .doesNotContain("crawler");
-      assertThat(request.headers().getAll(IpTraitsHandler.COUNTRY_HEADER))
-          .doesNotContain("US")
-          .hasSizeLessThanOrEqualTo(1);
-      assertThat(request.headers().getAll(IpTraitsHandler.ASN_HEADER))
-          .doesNotContain("15169")
-          .hasSizeLessThanOrEqualTo(1);
+        new IpTraitsCollector[] {
+          (b, a) -> {}, (b, a) -> b.asn(64496).isoCountry("DE").crawler(other)
+        }) {
+      HttpRequest request = read(channel(CLIENT, lookup), forged());
+      assertThat(ownedHeaders(request))
+          .doesNotContain("US", "15169", "google", "googlebot", "1", "search-engine-crawler")
+          .doesNotHaveDuplicates();
     }
-    HttpRequest forged = request();
-    forged.headers().set(IpTraitsHandler.TRAITS_HEADER, "crawler=google:googlebot");
     EmbeddedChannel noAddress =
         new EmbeddedChannel(new IpTraitsHandler(IpTraitsLookup.fromCollector((b, a) -> {})));
-    assertThat(IpTraitsHandler.extract(read(noAddress, forged))).isNull();
+    assertThat(ownedHeaders(read(noAddress, forged()))).isEmpty();
+  }
+
+  /// A request with every header of [IpTraitsHandler] set by the client
+  static HttpRequest forged() {
+    HttpRequest forged = request();
+    forged.headers().set(IpTraitsHandler.COUNTRY_HEADER, "US");
+    forged.headers().set(IpTraitsHandler.ASN_HEADER, "15169");
+    forged.headers().set(IpTraitsHandler.CRAWLER_VENDOR_HEADER, "google");
+    forged.headers().set(IpTraitsHandler.CRAWLER_LIST_HEADER, "googlebot");
+    forged.headers().set(IpTraitsHandler.CRAWLER_TIER_HEADER, "1");
+    forged.headers().set(IpTraitsHandler.CRAWLER_TYPES_HEADER, "search-engine-crawler");
+    return forged;
+  }
+
+  /// The values of all headers [IpTraitsHandler] owns
+  static List<String> ownedHeaders(HttpRequest request) {
+    return Stream.of(
+            IpTraitsHandler.COUNTRY_HEADER,
+            IpTraitsHandler.ASN_HEADER,
+            IpTraitsHandler.CRAWLER_VENDOR_HEADER,
+            IpTraitsHandler.CRAWLER_LIST_HEADER,
+            IpTraitsHandler.CRAWLER_TIER_HEADER,
+            IpTraitsHandler.CRAWLER_TYPES_HEADER)
+        .flatMap(name -> request.headers().getAll(name).stream())
+        .toList();
   }
 }

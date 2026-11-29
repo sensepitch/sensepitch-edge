@@ -191,7 +191,12 @@ class RequestLogFieldsWriterTest {
   @Test
   void sensepitchFields() {
     TestRequestLogInfo info = TestRequestLogInfo.of(HttpMethod.GET, 200);
-    info.request().headers().set(IpTraitsHandler.TRAITS_HEADER, "asn=64496, country=DE");
+    info.request().headers().set(IpTraitsHandler.CRAWLER_VENDOR_HEADER, "example-search");
+    info.request().headers().set(IpTraitsHandler.CRAWLER_LIST_HEADER, "crawler");
+    info.request().headers().set(IpTraitsHandler.CRAWLER_TIER_HEADER, "1");
+    info.request()
+        .headers()
+        .set(IpTraitsHandler.CRAWLER_TYPES_HEADER, "search-engine-crawler, seo-tool");
     info.request().headers().set(IpTraitsHandler.ASN_HEADER, "64496");
     info.request()
         .headers()
@@ -206,7 +211,10 @@ class RequestLogFieldsWriterTest {
     assertThat(fields)
         .containsEntry("sensepitch.connection.id", "0")
         .containsEntry("sensepitch.connection.request_count", 0L)
-        .containsEntry("sensepitch.ip_traits", "asn=64496, country=DE")
+        .containsEntry("sensepitch.crawler.vendor", "example-search")
+        .containsEntry("sensepitch.crawler.list", "crawler")
+        .containsEntry("sensepitch.crawler.tier", 1L)
+        .containsEntry("sensepitch.crawler.types", List.of("search-engine-crawler", "seo-tool"))
         .containsEntry("sensepitch.client.asn", 64496L)
         .containsEntry("sensepitch.tls.client.ja4", "t13d1516h2_8daaf6152771_02713d6af862")
         .containsEntry("sensepitch.protection.admission_token", "token")
@@ -283,6 +291,10 @@ class RequestLogFieldsWriterTest {
             "user_agent.original",
             "geo.country.iso_code",
             "sensepitch.client.asn",
+            "sensepitch.crawler.vendor",
+            "sensepitch.crawler.list",
+            "sensepitch.crawler.tier",
+            "sensepitch.crawler.types",
             "sensepitch.upstream.name",
             "sensepitch.upstream.target",
             "sensepitch.upstream.status",

@@ -1,29 +1,65 @@
 package org.sensepitch.edge;
 
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpRequest;
+import io.netty.util.AttributeKey;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.List;
 
+/// Looks up the [IpTraits] of the client address once per connection and sends them to the
+/// upstream, each in its own header, so the upstream and the request log need not parse a
+/// combined value. The headers a client sends with these names are removed, so no client can
+/// pretend to have traits, e.g. to pass as a crawler. Other handlers read the traits from the
+/// connection, see [#ipTraits(Channel)].
+///
 /// @author Jens Wilke
 public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
 
-  public static final String TRAITS_HEADER = SensepitchHeaders.PREFIX + "Ip-Traits";
   public static final String COUNTRY_HEADER = SensepitchHeaders.PREFIX + "Country";
   public static final String ASN_HEADER = SensepitchHeaders.PREFIX + "Asn";
+  public static final String CRAWLER_VENDOR_HEADER = SensepitchHeaders.PREFIX + "Crawler-Vendor";
+  public static final String CRAWLER_LIST_HEADER = SensepitchHeaders.PREFIX + "Crawler-List";
+  public static final String CRAWLER_TIER_HEADER = SensepitchHeaders.PREFIX + "Crawler-Tier";
+
+  /// The types of the known crawler, a comma separated list in the order of the release
+  public static final String CRAWLER_TYPES_HEADER = SensepitchHeaders.PREFIX + "Crawler-Types";
+
+  /// All headers this handler owns, removed from each client request
+  private static final List<String> OWNED_HEADERS =
+      List.of(
+          COUNTRY_HEADER,
+          ASN_HEADER,
+          CRAWLER_VENDOR_HEADER,
+          CRAWLER_LIST_HEADER,
+          CRAWLER_TIER_HEADER,
+          CRAWLER_TYPES_HEADER);
+
+  /// Separator of [#CRAWLER_TYPES_HEADER], the one of HTTP header lists
+  static final String TYPES_SEPARATOR = ", ";
+
+  /// The traits of the connection, set when it becomes active
+  static final AttributeKey<IpTraits> IP_TRAITS =
+      AttributeKey.valueOf(IpTraitsHandler.class, "ipTraits");
 
   private final IpTraitsLookup ipTraitsLookup;
-  private String traits = null;
-  private IpTraits ipTraits = null;
+  private IpTraits ipTraits;
 
   /// @param ipTraitsLookup the lookup captured when this connection's pipeline is created
   public IpTraitsHandler(IpTraitsLookup ipTraitsLookup) {
     this.ipTraitsLookup = ipTraitsLookup;
   }
 
-  public static String extract(HttpRequest request) {
-    return request.headers().get(TRAITS_HEADER);
+  /// The traits of the client address of `channel`, looked up by this handler. Trustworthy, unlike
+  /// a request header, which a client could have sent itself.
+  ///
+  /// @return [IpTraits#EMPTY] if the connection has no IP address
+  static IpTraits ipTraits(Channel channel) {
+    IpTraits traits = channel.attr(IP_TRAITS).get();
+    return traits != null ? traits : IpTraits.EMPTY;
   }
 
   @Override
@@ -31,7 +67,7 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
     if (ctx.channel().remoteAddress() instanceof InetSocketAddress) {
       InetAddress address = ((InetSocketAddress) ctx.channel().remoteAddress()).getAddress();
       ipTraits = ipTraitsLookup.lookup(address);
-      traits = ipTraits.header();
+      ctx.channel().attr(IP_TRAITS).set(ipTraits);
     }
     super.channelActive(ctx);
   }
@@ -39,20 +75,31 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
   @Override
   public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
     if (msg instanceof HttpRequest request) {
-      // never let a client pretend to have traits, e.g. to pass as a crawler, see DetectCrawler
-      request.headers().remove(TRAITS_HEADER);
-      request.headers().remove(COUNTRY_HEADER);
-      request.headers().remove(ASN_HEADER);
-      if (traits != null) {
-        request.headers().set(TRAITS_HEADER, traits);
-        if (ipTraits.isoCountry() != null) {
-          request.headers().set(COUNTRY_HEADER, ipTraits.isoCountry());
-        }
-        if (ipTraits.asn() >= 0) {
-          request.headers().set(ASN_HEADER, ipTraits.asn());
-        }
+      HttpHeaders headers = request.headers();
+      OWNED_HEADERS.forEach(headers::remove);
+      if (ipTraits != null) {
+        setHeaders(headers, ipTraits);
       }
     }
     super.channelRead(ctx, msg);
+  }
+
+  /// Sets the header of each known trait, a helper of [#channelRead]
+  private static void setHeaders(HttpHeaders headers, IpTraits traits) {
+    if (traits.isoCountry() != null) {
+      headers.set(COUNTRY_HEADER, traits.isoCountry());
+    }
+    if (traits.isAsnKnown()) {
+      headers.set(ASN_HEADER, traits.asn());
+    }
+    KnownCrawler crawler = traits.crawler();
+    if (crawler != null) {
+      headers.set(CRAWLER_VENDOR_HEADER, crawler.vendor());
+      headers.set(CRAWLER_LIST_HEADER, crawler.listName());
+      headers.set(CRAWLER_TIER_HEADER, crawler.tier());
+      if (!crawler.types().isEmpty()) {
+        headers.set(CRAWLER_TYPES_HEADER, String.join(TYPES_SEPARATOR, crawler.types()));
+      }
+    }
   }
 }

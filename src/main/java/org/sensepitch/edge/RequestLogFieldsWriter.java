@@ -139,19 +139,25 @@ public final class RequestLogFieldsWriter {
     writeDetails(info, headers, sink);
   }
 
+  /// A number held as text, e.g. in a header, written as a string if it does not parse, so the
+  /// record keeps what was there; left out if `null`
+  private static <E extends Exception> void optionalNumber(
+      String key, String value, RequestLogSink<E> sink) throws E {
+    if (value != null) {
+      try {
+        sink.number(key, Long.parseLong(value.trim()));
+      } catch (NumberFormatException e) {
+        sink.string(key, value);
+      }
+    }
+  }
+
   /// The client, its user agent and the logged request headers
   private static <E extends Exception> void writeClient(
       RequestLogInfo info, HttpHeaders headers, RequestLogSink<E> sink) throws E {
     sink.optionalAddress(OtelLogFields.CLIENT_ADDRESS, info.clientAddress());
     sink.optionalString(OtelLogFields.GEO_COUNTRY_ISO_CODE, info.country());
-    String asn = info.asn();
-    if (asn != null) {
-      try {
-        sink.number(SensepitchLogFields.CLIENT_ASN, Long.parseLong(asn.trim()));
-      } catch (NumberFormatException e) {
-        sink.string(SensepitchLogFields.CLIENT_ASN, asn);
-      }
-    }
+    optionalNumber(SensepitchLogFields.CLIENT_ASN, info.asn(), sink);
     sink.optionalString(OtelLogFields.USER_AGENT_ORIGINAL, headers.get(HttpHeaderNames.USER_AGENT));
     for (int i = 0; i < LOGGED_HEADER_KEYS.length; i++) {
       String name = LOGGED_HEADERS.get(i);
@@ -274,7 +280,7 @@ public final class RequestLogFieldsWriter {
       RequestLogInfo info, HttpHeaders headers, RequestLogSink<E> sink) throws E {
     sink.string(SensepitchLogFields.CONNECTION_ID, info.connectionId());
     sink.number(SensepitchLogFields.CONNECTION_REQUEST_COUNT, info.connectionRequestCount());
-    sink.optionalString(SensepitchLogFields.IP_TRAITS, info.ipTraits());
+    writeCrawler(info, sink);
     sink.optionalString(SensepitchLogFields.TLS_CLIENT_JA4, info.ja4());
     sink.optionalString(SensepitchLogFields.REQUEST_FINGERPRINT_SP1, info.fingerprintSp1());
     sink.optionalString(SensepitchLogFields.ADMISSION_TOKEN, info.admissionToken());
@@ -304,5 +310,26 @@ public final class RequestLogFieldsWriter {
     }
     sink.number(SensepitchLogFields.DURATION_RECEIVE_NS, info.receiveDurationNanos());
     sink.number(SensepitchLogFields.DURATION_RESPONSE_NS, info.responseTimeNanos());
+  }
+
+  /// The known crawler of the client address, each property in its own field, so a query can
+  /// select on it without parsing; a helper of [#writeDetails]
+  private static <E extends Exception> void writeCrawler(
+      RequestLogInfo info, RequestLogSink<E> sink) throws E {
+    sink.optionalString(SensepitchLogFields.CRAWLER_VENDOR, info.crawlerVendor());
+    sink.optionalString(SensepitchLogFields.CRAWLER_LIST, info.crawlerList());
+    optionalNumber(SensepitchLogFields.CRAWLER_TIER, info.crawlerTier(), sink);
+    String types = info.crawlerTypes();
+    if (types != null) {
+      sink.startArray(SensepitchLogFields.CRAWLER_TYPES);
+      int start = 0;
+      int end;
+      while ((end = types.indexOf(IpTraitsHandler.TYPES_SEPARATOR, start)) >= 0) {
+        sink.arrayValue(types.substring(start, end));
+        start = end + IpTraitsHandler.TYPES_SEPARATOR.length();
+      }
+      sink.arrayValue(types.substring(start));
+      sink.endArray();
+    }
   }
 }

@@ -163,20 +163,15 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   the operator-visible changes are in
   [known-crawlers-draft.md](doc/design/known-crawlers-draft.md).
   - P2: the embedded lists go stale between releases. Breaking change allowed.
-  - Done: `KnownCrawlerLists` reads the zips and returns every matching feed in order, checked
-    against the fixture's `expectations.json`. `ipLookup.knownCrawlers` (directory,
-    `admittedTierLevel`, `excludeTypes`) names the crawler of an address by the first admitted
-    feed in the existing `crawler` trait; a missing or empty directory or a broken zip refuses
-    the start; unset, no address is a crawler, with a `WARNING` (the embedded lists and their
-    `update.sh` are removed, migration note in the README). `DetectCrawler` checks the
-    address before the User-Agent (`crawler-ip-match` when both match); the best match that is
-    not admitted (tier level, excluded tags) is reported as the `crawler-not-admitted` trait
-    without a bypass; full-pipeline scenarios from the fixture in `KnownCrawlersBDDTest`. A zip
+  - Done: `ReleasedListsKnownCrawlerIpLookup` reads the zips and returns every matching list in
+    order, checked against the fixture's `expectations.json`; the IP lookup keeps the most
+    relevant one. The
+    `Sp-Crawler-*` headers and `sensepitch.crawler.*` fields report it. `detectCrawler`
+    (`admittedTierLevel`, `excludeTypes`) decides whether it bypasses, for requests with a
+    User-Agent. See the README for migration. A zip
     added, removed or renamed into the directory reloads through `ConfigFileWatcher`, a rejected
     read counts in `sensepitch_known_crawlers_rejected_total`.
   - Open steps, each leaves the edge working:
-    - [ ] the list of matches in `IpTraits`, the request log and the headers, replacing the
-      `crawler` and `crawler-not-admitted` traits; README sections and a migration note
     - [ ] `sensepitch_crawler_requests_total{ingress,vendor,tier,tag,admitted}`, after recording
       the number of vendors, tiers and tags of the current release
     - [ ] Double check against code anitpatterns and IP lookup is done only once per connection 

@@ -126,8 +126,19 @@ public interface RequestLogInfo {
   /// Autonomous system number of the client address as the lookup gave it, `null` if unknown
   String asn();
 
-  /// The IP traits of the client address, `null` if none, see [IpTraitsHandler]
-  String ipTraits();
+  /// Vendor of the known crawler the client address matches, `null` if none, see
+  /// [IpTraits#crawler()]
+  String crawlerVendor();
+
+  /// List name of the known crawler the client address matches, `null` if none
+  String crawlerList();
+
+  /// Tier of the known crawler the client address matches, as the header holds it, `null` if none
+  String crawlerTier();
+
+  /// Types of the known crawler the client address matches, separated by
+  /// [IpTraitsHandler#TYPES_SEPARATOR], `null` if none
+  String crawlerTypes();
 
   /// The JA4 fingerprint of the TLS connection, `null` if not enabled or not taken
   String ja4();

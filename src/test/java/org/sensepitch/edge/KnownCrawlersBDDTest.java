@@ -17,21 +17,32 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 /// The admission rules of the crawler IP lists of the Sensepitch Known Crawlers release through
 /// the whole ingress pipeline, with the fixture release in
-/// `src/test/resources/sensepitch-known-crawlers` (addresses from its `expectations.json`): an
-/// admitted match bypasses the protection, a match that is not admitted is reported in the IP
-/// traits but gets the challenge, and an IP match wins over a User-Agent match. The matching of
-/// the lists is covered by [KnownCrawlerListsTest], the bypass order by [DetectCrawlerTest].
+/// `src/test/resources/sensepitch-known-crawlers` (addresses from its `expectations.json`): the
+/// most relevant list of the address is sent to the upstream and logged; if it is admitted it
+/// bypasses the protection, else it gets the challenge, also when a less relevant list would be
+/// admitted; an IP match wins over a User-Agent match. The matching of the lists is covered by
+/// [ReleasedListsKnownCrawlerIpLookupTest], the admission rule and the bypass order by [DetectCrawlerTest].
 @ExtendWith(SerenityJUnit5Extension.class)
 class KnownCrawlersBDDTest {
 
-  static final String SEARCH = "crawler=example-search:crawler";
+  static final String SEARCH = "example-search:crawler";
   static final String SEO = "example-seo:audit";
   static final String AI = "example-ai:user-fetcher";
-  static final String NOT_ADMITTED = "crawler-not-admitted=";
   static final String IP_MATCH = BypassCheck.REASON_CRAWLER_IP_MATCH;
 
+  /// A browser that pretends to be an admitted crawler with the headers of the edge
   static final Map<String, String> BROWSER =
-      Map.of(HttpHeaderNames.USER_AGENT.toString(), "Mozilla/5.0");
+      Map.of(
+          HttpHeaderNames.USER_AGENT.toString(),
+          "Mozilla/5.0",
+          IpTraitsHandler.CRAWLER_VENDOR_HEADER,
+          "forged",
+          IpTraitsHandler.CRAWLER_TIER_HEADER,
+          "1",
+          // removed by StripEdgeHeadersHandler with every other edge header, so an upstream that
+          // still reads the former traits header cannot be fooled
+          SensepitchHeaders.PREFIX + "Ip-Traits",
+          "crawler=forged:bot");
 
   /// A User-Agent of the built-in `crawlers.tsv`
   static final Map<String, String> LISTED_AGENT =
@@ -41,61 +52,42 @@ class KnownCrawlersBDDTest {
 
   CompleteTest.Steps steps;
 
-  /// Tier level, excluded tags, client address, request headers, expected status, IP traits and
-  /// bypass reason, `null` for none
+  /// Tier level, excluded types, client address, request headers, expected status, crawler
+  /// `vendor:list` and bypass reason, `null` for none
   static Stream<Arguments> scenarios() {
     List<String> none = List.of();
     return Stream.of(
         // an admitted tier 1 address
         Arguments.of(1, none, "192.0.2.1", BROWSER, OK, SEARCH, IP_MATCH),
         // tier 2 is above the default level: reported, not admitted
-        Arguments.of(1, none, "198.51.100.1", BROWSER, FORBIDDEN, NOT_ADMITTED + SEO, null),
+        Arguments.of(1, none, "198.51.100.1", BROWSER, FORBIDDEN, SEO, null),
         // raising the level admits it
-        Arguments.of(2, none, "198.51.100.1", BROWSER, OK, "crawler=" + SEO, IP_MATCH),
-        // an excluded tag: reported, not admitted
-        Arguments.of(
-            1,
-            List.of("user-triggered-fetcher"),
-            "192.0.2.200",
-            BROWSER,
-            FORBIDDEN,
-            NOT_ADMITTED + AI,
-            null),
-        // the excluded feed of an overlap is reported beside the admitted one
-        Arguments.of(
-            1,
-            List.of("ai-search-crawler"),
-            "192.0.2.64",
-            BROWSER,
-            OK,
-            SEARCH + ", " + NOT_ADMITTED + AI,
-            IP_MATCH),
+        Arguments.of(2, none, "198.51.100.1", BROWSER, OK, SEO, IP_MATCH),
+        // two lists of tier 1, the vendor decides which is the most relevant
+        Arguments.of(1, none, "192.0.2.64", BROWSER, OK, AI, IP_MATCH),
+        // the most relevant list has an excluded type: challenged, although the other list of
+        // the address would be admitted
+        Arguments.of(1, List.of("ai-search-crawler"), "192.0.2.64", BROWSER, FORBIDDEN, AI, null),
         // address and User-Agent both match: the address wins
         Arguments.of(1, none, "192.0.2.1", LISTED_AGENT, OK, SEARCH, IP_MATCH),
         // a listed address without a User-Agent is suspicious
         Arguments.of(1, none, "192.0.2.1", NO_AGENT, FORBIDDEN, SEARCH, null),
         // a not admitted address keeps the User-Agent match
         Arguments.of(
-            1,
-            none,
-            "198.51.100.1",
-            LISTED_AGENT,
-            OK,
-            NOT_ADMITTED + SEO,
-            BypassCheck.REASON_CRAWLER_AGENT_MATCH),
-        // no match at all, the traits are empty
-        Arguments.of(1, none, "8.8.8.8", BROWSER, FORBIDDEN, "", null));
+            1, none, "198.51.100.1", LISTED_AGENT, OK, SEO, BypassCheck.REASON_CRAWLER_AGENT_MATCH),
+        // no match at all
+        Arguments.of(1, none, "8.8.8.8", BROWSER, FORBIDDEN, null, null));
   }
 
   @ParameterizedTest
   @MethodSource("scenarios")
-  void admissionByTheKnownCrawlerLists(
+  void admissionByTheKnownCrawlerIpLookup(
       int admittedTierLevel,
       List<String> excludeTypes,
       String clientIp,
       Map<String, String> headers,
       HttpResponseStatus expectedStatus,
-      String expectedTraits,
+      String expectedCrawler,
       String expectedBypass) {
     steps =
         new CompleteTest.Steps()
@@ -103,7 +95,8 @@ class KnownCrawlersBDDTest {
             .given_the_client_address(clientIp)
             .when_requesting_with_headers("withprotection.com", "/", headers)
             .then_the_response_status_is(expectedStatus)
-            .then_the_request_log_has_traits_and_bypass(expectedTraits, expectedBypass);
+            .then_the_request_crawler_is(expectedCrawler)
+            .then_the_request_log_has_crawler_and_bypass(expectedCrawler, expectedBypass);
   }
 
   @AfterEach
@@ -121,16 +114,19 @@ class KnownCrawlersBDDTest {
             IpLookupConfig.builder()
                 .knownCrawlers(
                     KnownCrawlersConfig.builder()
-                        .directory(KnownCrawlerListsTest.fixtureDirectory().toString())
-                        .admittedTierLevel(admittedTierLevel)
-                        .excludeTypes(excludeTypes)
+                        .directory(
+                            ReleasedListsKnownCrawlerIpLookupTest.fixtureDirectory().toString())
                         .build())
                 .build())
         .protection(
             common.protection().toBuilder()
                 .deflector(
                     common.protection().deflector().toBuilder()
-                        .detectCrawler(DetectCrawlerConfig.builder().build())
+                        .detectCrawler(
+                            DetectCrawlerConfig.builder()
+                                .admittedTierLevel(admittedTierLevel)
+                                .excludeTypes(excludeTypes)
+                                .build())
                         .build())
                 .build())
         .build();

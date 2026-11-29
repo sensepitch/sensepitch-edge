@@ -57,7 +57,8 @@ class DualStackListenerIT {
         "/",
         exchange -> {
           forwardedForHeaders.add(exchange.getRequestHeaders().getFirst("X-Forwarded-For"));
-          ipTraitsHeaders.add(exchange.getRequestHeaders().getFirst(IpTraitsHandler.TRAITS_HEADER));
+          ipTraitsHeaders.add(
+              exchange.getRequestHeaders().getFirst(IpTraitsHandler.COUNTRY_HEADER));
           exchange.sendResponseHeaders(200, -1);
           exchange.close();
         });
@@ -118,7 +119,7 @@ class DualStackListenerIT {
     request(IPV4_LOOPBACK);
 
     assertThat(take(forwardedForHeaders, "X-Forwarded-For")).isEqualTo(IPV4_LOOPBACK);
-    assertThat(take(ipTraitsHeaders, "IP traits header")).contains("country=DE");
+    assertThat(take(ipTraitsHeaders, "country header")).isEqualTo("DE");
     requestLog.awaitLine("IPv4 request log record is written", line -> true);
     assertThat(requestLog.lines())
         .singleElement()

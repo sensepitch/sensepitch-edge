@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -31,7 +32,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 /// its `expectations.json` as the oracle, and the rejected zips, built in a temporary directory.
 ///
 /// @author Jens Wilke
-public class KnownCrawlerListsTest {
+public class ReleasedListsKnownCrawlerIpLookupTest {
 
   static final String FIXTURE_DIRECTORY = "/sensepitch-known-crawlers";
 
@@ -43,24 +44,25 @@ public class KnownCrawlerListsTest {
   static final ObjectMapper MAPPER = new ObjectMapper();
 
   /// Read once for the class, see the testing guidelines on fixtures
-  static KnownCrawlerLists fixture;
+  static ReleasedListsKnownCrawlerIpLookup fixture;
 
   @TempDir Path dir;
 
   @BeforeAll
   static void readFixture() throws IOException {
-    fixture = KnownCrawlerLists.read(fixtureDirectory(), new ConfigFiles());
+    fixture = ReleasedListsKnownCrawlerIpLookup.read(fixtureDirectory(), new ConfigFiles());
   }
 
   static Path fixtureDirectory() {
     try {
-      return Path.of(KnownCrawlerListsTest.class.getResource(FIXTURE_DIRECTORY).toURI());
+      return Path.of(
+          ReleasedListsKnownCrawlerIpLookupTest.class.getResource(FIXTURE_DIRECTORY).toURI());
     } catch (URISyntaxException e) {
       throw new IllegalStateException(e);
     }
   }
 
-  /// One case per address of `expectations.json`: every feed it matches, in order
+  /// One case per address of `expectations.json`: every list it matches, in order
   static Stream<Arguments> expectations() throws IOException {
     JsonNode root = MAPPER.readTree(fixtureDirectory().resolve("expectations.json").toFile());
     List<Arguments> cases = new ArrayList<>();
@@ -82,21 +84,21 @@ public class KnownCrawlerListsTest {
   @ParameterizedTest
   @MethodSource("expectations")
   void matchesTheExpectations(String ip, List<String> expectedMatches) {
-    assertThat(names(fixture.lookup(InetAddress.ofLiteral(ip))))
+    assertThat(names(fixture.allMatches(InetAddress.ofLiteral(ip))))
         .containsExactlyElementsOf(expectedMatches);
   }
 
-  /// The oracle names the feeds only, the tags come from the `info` files
+  /// The oracle names the lists only, the types come from the `tags` of the `info` files
   @Test
-  void feedsCarryTheTagsOfTheirInfo() {
-    assertThat(fixture.lookup(InetAddress.ofLiteral("192.0.2.64")))
+  void feedsCarryTheTypesOfTheirInfo() {
+    assertThat(fixture.allMatches(InetAddress.ofLiteral("192.0.2.64")))
         .containsExactly(
-            new KnownCrawlerLists.Feed(
+            new KnownCrawler(
                 "example-ai",
                 "user-fetcher",
                 1,
                 List.of("user-triggered-fetcher", "ai-search-crawler")),
-            new KnownCrawlerLists.Feed(
+            new KnownCrawler(
                 "example-search",
                 "crawler",
                 1,
@@ -105,7 +107,7 @@ public class KnownCrawlerListsTest {
 
   /// The tier of `meta.json` counts, not the one of the `info` file; a single address is a host
   /// route; a list can hold overlapping prefixes and entries of other kinds, an address in two of
-  /// them still matches the feed once.
+  /// them still matches the list once.
   @Test
   void tierFromMetaHostRoutesAndOverlapsWithinAFeed() throws IOException {
     writeZip(
@@ -126,13 +128,13 @@ public class KnownCrawlerListsTest {
             "not a list",
             "other.json",
             "{}"));
-    var lists = KnownCrawlerLists.read(dir, new ConfigFiles());
-    var feed = new KnownCrawlerLists.Feed("example-v", "bot", 2, List.of("t1", "t2"));
-    assertThat(lists.lookup(InetAddress.ofLiteral("192.0.2.7"))).containsExactly(feed);
-    assertThat(lists.lookup(InetAddress.ofLiteral("192.0.2.8"))).isEmpty();
-    assertThat(lists.lookup(InetAddress.ofLiteral("2001:db8::7"))).containsExactly(feed);
-    assertThat(lists.lookup(InetAddress.ofLiteral("2001:db8::8"))).isEmpty();
-    assertThat(lists.lookup(InetAddress.ofLiteral("198.51.100.1"))).containsExactly(feed);
+    var lists = ReleasedListsKnownCrawlerIpLookup.read(dir, new ConfigFiles());
+    var crawler = new KnownCrawler("example-v", "bot", 2, List.of("t1", "t2"));
+    assertThat(lists.allMatches(InetAddress.ofLiteral("192.0.2.7"))).containsExactly(crawler);
+    assertThat(lists.allMatches(InetAddress.ofLiteral("192.0.2.8"))).isEmpty();
+    assertThat(lists.allMatches(InetAddress.ofLiteral("2001:db8::7"))).containsExactly(crawler);
+    assertThat(lists.allMatches(InetAddress.ofLiteral("2001:db8::8"))).isEmpty();
+    assertThat(lists.allMatches(InetAddress.ofLiteral("198.51.100.1"))).containsExactly(crawler);
   }
 
   @ParameterizedTest
@@ -141,25 +143,25 @@ public class KnownCrawlerListsTest {
         "{\"vendor\":\"v\",\"listname\":\"bot\"}",
         "{\"vendor\":\"v\",\"listname\":\"bot\",\"tags\":[]}"
       })
-  void missingOrEmptyTagsGiveAnUntaggedFeed(String info) throws IOException {
+  void missingOrEmptyTagsGiveAFeedWithoutTypes(String info) throws IOException {
     var entries = validZip(prefixes("{\"ipv4Prefix\": \"192.0.2.7\"}"));
     entries.put("info/example-v/bot.json", info);
     writeZip("tier.zip", entries);
     assertThat(
-            KnownCrawlerLists.read(dir, new ConfigFiles())
-                .lookup(InetAddress.ofLiteral("192.0.2.7")))
-        .containsExactly(new KnownCrawlerLists.Feed("v", "bot", 2, List.of()));
+            ReleasedListsKnownCrawlerIpLookup.read(dir, new ConfigFiles())
+                .allMatches(InetAddress.ofLiteral("192.0.2.7")))
+        .containsExactly(new KnownCrawler("v", "bot", 2, List.of()));
   }
 
-  /// The same feed in two zips is one feed with the prefixes of both, so it matches once
+  /// The same list in two zips is one list with the prefixes of both, so it matches once
   @Test
   void sameFeedInTwoZipsIsOneFeed() throws IOException {
     writeZip("a.zip", validZip(prefixes("{\"ipv4Prefix\": \"192.0.2.0/24\"}")));
     writeZip("b.zip", validZip(prefixes("{\"ipv4Prefix\": \"192.0.2.0/25\"}")));
     assertThat(
             names(
-                KnownCrawlerLists.read(dir, new ConfigFiles())
-                    .lookup(InetAddress.ofLiteral("192.0.2.1"))))
+                ReleasedListsKnownCrawlerIpLookup.read(dir, new ConfigFiles())
+                    .allMatches(InetAddress.ofLiteral("192.0.2.1"))))
         .containsExactly("2 example-v/bot");
   }
 
@@ -168,20 +170,21 @@ public class KnownCrawlerListsTest {
   @Test
   void emptyDirectoryAndOtherFilesMatchNothing() throws IOException {
     assertThat(
-            KnownCrawlerLists.read(dir, new ConfigFiles())
-                .lookup(InetAddress.ofLiteral("192.0.2.1")))
+            ReleasedListsKnownCrawlerIpLookup.read(dir, new ConfigFiles())
+                .allMatches(InetAddress.ofLiteral("192.0.2.1")))
         .isEmpty();
     Files.writeString(dir.resolve("next.zip.tmp"), "partial");
     Files.createDirectory(dir.resolve("old.zip"));
     assertThat(
-            KnownCrawlerLists.read(dir, new ConfigFiles())
-                .lookup(InetAddress.ofLiteral("192.0.2.1")))
+            ReleasedListsKnownCrawlerIpLookup.read(dir, new ConfigFiles())
+                .allMatches(InetAddress.ofLiteral("192.0.2.1")))
         .isEmpty();
   }
 
   @Test
   void missingDirectoryIsRejected() {
-    assertThatThrownBy(() -> KnownCrawlerLists.read(dir.resolve("missing"), new ConfigFiles()))
+    assertThatThrownBy(
+            () -> ReleasedListsKnownCrawlerIpLookup.read(dir.resolve("missing"), new ConfigFiles()))
         .isInstanceOf(IOException.class);
   }
 
@@ -189,69 +192,38 @@ public class KnownCrawlerListsTest {
   void corruptZipIsRejected() throws IOException {
     Path zip = dir.resolve("tier1.zip");
     Files.writeString(zip, "this is not a zip file");
-    assertThatThrownBy(() -> KnownCrawlerLists.read(dir, new ConfigFiles()))
+    assertThatThrownBy(() -> ReleasedListsKnownCrawlerIpLookup.read(dir, new ConfigFiles()))
         .isInstanceOf(IOException.class)
         .hasMessageStartingWith("Cannot read known crawler zip " + zip + ": ");
   }
 
-  /// Tier level, excluded tags, address, the expected crawler name and the expected best match
-  /// that is not admitted, `null` for none
-  static Stream<Arguments> admittedNames() {
-    List<String> none = List.of();
-    String search = "example-search:crawler";
-    String ai = "example-ai:user-fetcher";
-    String seo = "example-seo:audit";
-    String train = "example-train:bot";
-    return Stream.of(
-        Arguments.of(1, none, "192.0.2.1", search, null),
-        // two feeds of tier 1, the vendor decides, an excluded tag skips to the next one
-        Arguments.of(1, none, "192.0.2.64", ai, null),
-        Arguments.of(1, List.of("ai-search-crawler"), "192.0.2.64", search, ai),
-        Arguments.of(1, List.of("user-triggered-fetcher", "seo-tool"), "192.0.2.64", null, ai),
-        Arguments.of(1, List.of("ai-search-crawler"), "2001:db8:1:5::1", search, ai),
-        Arguments.of(1, none, "192.0.2.128", null, null),
-        // a higher tier is admitted only up to the level, the lower tier wins
-        Arguments.of(1, none, "198.51.100.1", null, seo),
-        Arguments.of(2, none, "198.51.100.1", seo, null),
-        Arguments.of(1, none, "198.51.100.128", null, seo),
-        Arguments.of(3, none, "198.51.100.128", seo, null),
-        Arguments.of(3, List.of("seo-tool"), "198.51.100.128", "example-hooks:webhooks", seo),
-        Arguments.of(2, none, "2001:db8:4::abcd", null, train),
-        Arguments.of(3, none, "2001:db8:4::abcd", train, null),
-        Arguments.of(3, List.of("ai-training-crawler"), "2001:db8:4::abcd", null, train));
-  }
-
-  /// The crawler name is the one of the first admitted feed in [KnownCrawlerLists.Feed#ORDER],
-  /// the first feed that is not admitted is reported beside it
+  /// The most relevant list is the first of the lookup: the lower tier, then the vendor. Whether
+  /// it is admitted is decided by [DetectCrawler], see [DetectCrawlerTest#admission].
   @ParameterizedTest
-  @MethodSource("admittedNames")
-  void admittedFeedNamesTheCrawler(
-      int admittedTierLevel,
-      List<String> excludeTypes,
-      String ip,
-      String expectedName,
-      String expectedNotAdmitted) {
-    CrawlerIpLists lists = fixture.admitted(admittedTierLevel, excludeTypes);
-    InetAddress address = InetAddress.ofLiteral(ip);
-    assertThat(lists.crawlerName(address)).isEqualTo(expectedName);
-    IpTraits.Builder builder = IpTraits.builder();
-    lists.collect(builder, address);
-    IpTraits traits = builder.build();
-    assertThat(traits.crawlerName()).isEqualTo(expectedName);
-    assertThat(traits.notAdmittedCrawlerName()).isEqualTo(expectedNotAdmitted);
+  @CsvSource(
+      nullValues = "-",
+      value = {
+        "192.0.2.1, example-search:crawler",
+        "192.0.2.64, example-ai:user-fetcher",
+        "198.51.100.128, example-seo:audit",
+        "2001:db8:4::abcd, example-train:bot",
+        "192.0.2.128, -"
+      })
+  void lookupGivesTheMostRelevantCrawler(String ip, String expectedName) {
+    KnownCrawler best = fixture.lookup(InetAddress.ofLiteral(ip));
+    assertThat(best == null ? null : best.name()).isEqualTo(expectedName);
   }
 
-  /// The configured directory, with the defaults: tier 1, no tag excluded. The zips are recorded
-  /// as a listing of the directory, which the configuration watcher watches.
+  /// The configured directory. The zips are recorded as a listing of the directory, which the
+  /// configuration watcher watches.
   @Test
-  void readAdmittedFromTheConfiguredDirectory() throws IOException {
+  void readFromTheConfiguredDirectory() throws IOException {
     ConfigFiles files = new ConfigFiles();
-    CrawlerIpLists lists =
-        KnownCrawlerLists.readAdmitted(
+    ReleasedListsKnownCrawlerIpLookup lists =
+        ReleasedListsKnownCrawlerIpLookup.read(
             KnownCrawlersConfig.builder().directory(fixtureDirectory().toString()).build(), files);
-    assertThat(lists.crawlerName(InetAddress.ofLiteral("192.0.2.1")))
-        .isEqualTo("example-search:crawler");
-    assertThat(lists.crawlerName(InetAddress.ofLiteral("198.51.100.1"))).isNull();
+    assertThat(lists.lookup(InetAddress.ofLiteral("198.51.100.1")).name())
+        .isEqualTo("example-seo:audit");
     assertThat(files.snapshot().files())
         .containsOnlyKeys(fixtureDirectory().toAbsolutePath().resolve("*.zip"));
   }
@@ -259,11 +231,11 @@ public class KnownCrawlerListsTest {
   /// A configured directory without lists is an error, not a configuration that detects no
   /// crawler
   @Test
-  void readAdmittedRejectsADirectoryWithoutLists() throws IOException {
+  void readRejectsADirectoryWithoutLists() throws IOException {
     Files.writeString(dir.resolve("next.zip.tmp"), "partial");
     assertThatThrownBy(
             () ->
-                KnownCrawlerLists.readAdmitted(
+                ReleasedListsKnownCrawlerIpLookup.read(
                     KnownCrawlersConfig.builder().directory(dir.toString()).build(),
                     new ConfigFiles()))
         .isInstanceOf(IOException.class)
@@ -311,6 +283,19 @@ public class KnownCrawlerListsTest {
             "{\"vendor\": \"\", \"listname\": \"bot\"}",
             "info without vendor"),
         Arguments.of("info/example-v/bot.json", "{\"vendor\": \"v\"}", "info without listname"),
+        // names go into upstream headers and the plain text log as they are
+        Arguments.of(
+            "info/example-v/bot.json",
+            "{\"vendor\": \"v:w\", \"listname\": \"bot\"}",
+            "vendor 'v:w' is not visible ASCII without whitespace, ',' or ':'"),
+        Arguments.of(
+            "info/example-v/bot.json",
+            "{\"vendor\": \"v\", \"listname\": \"my bot\"}",
+            "listname 'my bot' is not visible ASCII without whitespace, ',' or ':'"),
+        Arguments.of(
+            "info/example-v/bot.json",
+            "{\"vendor\":\"v\",\"listname\":\"bot\",\"tags\":[\"a,b\"]}",
+            "tags 'a,b' is not visible ASCII without whitespace, ',' or ':'"),
         Arguments.of(
             "lists/example-v/bot.json",
             prefixes("{\"ipv4Prefix\": \"2001:db8::/32\"}"),
@@ -354,13 +339,13 @@ public class KnownCrawlerListsTest {
       entries.put(entry, content);
     }
     Path zip = writeZip("tier.zip", entries);
-    assertThatThrownBy(() -> KnownCrawlerLists.read(dir, new ConfigFiles()))
+    assertThatThrownBy(() -> ReleasedListsKnownCrawlerIpLookup.read(dir, new ConfigFiles()))
         .isInstanceOf(IOException.class)
         .hasMessageStartingWith("Cannot read known crawler zip " + zip + ": ")
         .hasMessageContaining(expectedProblem);
   }
 
-  /// A zip of tier 2 with the feed `example-v/bot` and the given list
+  /// A zip of tier 2 with the list `example-v/bot` and the given list
   static Map<String, String> validZip(String list) {
     Map<String, String> entries = new LinkedHashMap<>();
     entries.put("meta.json", VALID_META);
@@ -387,8 +372,8 @@ public class KnownCrawlerListsTest {
     return zip;
   }
 
-  /// `<tier> <vendor>/<listname>`, as the oracle names the feeds
-  static List<String> names(List<KnownCrawlerLists.Feed> feeds) {
-    return feeds.stream().map(f -> f.tier() + " " + f.vendor() + "/" + f.listName()).toList();
+  /// `<tier> <vendor>/<listname>`, as the oracle names the lists
+  static List<String> names(List<KnownCrawler> crawlers) {
+    return crawlers.stream().map(f -> f.tier() + " " + f.vendor() + "/" + f.listName()).toList();
   }
 }

@@ -26,10 +26,19 @@ class PlainTextRequestLoggerTest {
     assertThat(line).startsWith("RQ0 0 example.com 192.0.2.7 ");
   }
 
+  /// The known crawler of the client address is one field, `vendor:list`
+  @Test
+  void crawler() {
+    TestRequestLogInfo info = TestRequestLogInfo.of(HttpMethod.GET, 200);
+    info.request().headers().set(IpTraitsHandler.CRAWLER_VENDOR_HEADER, "example-search");
+    info.request().headers().set(IpTraitsHandler.CRAWLER_LIST_HEADER, "crawler");
+    assertThat(log(info)).startsWith("RQ0 0 example.com - \"example-search:crawler\" ");
+  }
+
   @Test
   void noClientAddressWithoutSocket() {
     String line = log(TestRequestLogInfo.of(HttpMethod.GET, 200));
-    assertThat(line).startsWith("RQ0 0 example.com - ");
+    assertThat(line).startsWith("RQ0 0 example.com - \"-\" ");
   }
 
   /// Values are written in double quotes, a quote sent by the client must not end the field early,

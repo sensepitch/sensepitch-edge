@@ -426,8 +426,7 @@ need a bypass.
 Known crawlers bypass the protection by their address or by their `User-Agent`, see
 `sensepitch.protection.bypass`; a request without a `User-Agent` never does. The address is
 checked first: a request whose address and `User-Agent` both match is bypassed as
-`crawler-ip-match`, since anyone can send a crawler's `User-Agent`. An address on an admitted
-crawler IP list gets the `crawler` IP trait, `<vendor>:<list name>`. The lists come from the
+`crawler-ip-match`, since anyone can send a crawler's `User-Agent`. The IP lists come from the
 release of [Sensepitch Known Crawlers](https://github.com/sensepitch/sensepitch-known-crawlers),
 its zip files in a directory, one per tier:
 
@@ -435,33 +434,51 @@ its zip files in a directory, one per tier:
 ipLookup:
   knownCrawlers:
     directory: /var/lib/sensepitch/known-crawlers
-    admittedTierLevel: 1
-    excludeTypes: [ai-training-crawler]
+protection:
+  deflector:
+    detectCrawler:
+      admittedTierLevel: 1
+      excludeTypes: [ai-training-crawler]
 ```
 
-- `directory`: the release's zip files; other files, e.g. a zip being written under a
-  temporary name, are ignored. A zip added, removed or renamed into place reloads the
-  configuration, see [Configuration reload](#configuration-reload). A missing directory, one
-  without zip files, a broken zip or one of an unknown format version refuses the start; a reload
-  with it is rejected, counted in `sensepitch_known_crawlers_rejected_total`, and the active
-  lists stay.
-- `admittedTierLevel`: lists of tier 1, the most trustworthy, up to this tier are admitted;
-  default 1.
-- `excludeTypes`: tags of the release; a list with one of them is not admitted; default none.
+- `ipLookup.knownCrawlers.directory`: the release's zip files; other files, e.g. a zip being
+  written under a temporary name, are ignored. A zip added, removed or renamed into place reloads
+  the configuration, see [Configuration reload](#configuration-reload). A missing directory, one
+  without zip files, a broken zip, one of an unknown format version or with a vendor, list name or
+  type that is not visible ASCII without whitespace, `,` or `:` refuses the start; a reload with
+  it is rejected, counted in `sensepitch_known_crawlers_rejected_total`, and the active lists
+  stay.
+- `detectCrawler.admittedTierLevel`: lists of tier 1, the most trustworthy, up to this tier are
+  admitted; default 1.
+- `detectCrawler.excludeTypes`: types (the `tags` of the release); a list with one of them is not
+  admitted; default none.
 
-When several admitted lists match, the lowest tier decides, then vendor and list name. A match
-that is not admitted is not dropped: the best one, in the same order, is reported as the
-`crawler-not-admitted` IP trait, e.g. `crawler-not-admitted=example-seo:audit`, and gets the
-challenge unless its `User-Agent` is listed. An address can carry both traits. A later release
-of the edge replaces both by the list of all matches. Without `ipLookup.knownCrawlers` no
-address is a crawler, crawlers are detected by their `User-Agent` only; the edge logs a warning
-at startup. IP crawler detection needs `ipLookup`, a block without databases is enough.
+The IP lookup reports the most relevant list the address matches: the lowest tier, then vendor
+and list name in alphabetical order. It is sent to the upstream in the `Sp-Crawler-*` headers and
+logged in the `sensepitch.crawler.*` fields, whether it is admitted or not. Only this list decides
+the IP bypass: if it is not admitted, the address gets no IP bypass, even if it also matches a
+less relevant list that would be; a listed `User-Agent` can still bypass. Whether the request was
+let through shows in `sensepitch.protection.bypass` and `Sp-Traffic-Type`.
+
+Without `ipLookup.knownCrawlers` the edge logs a warning at startup and detects crawlers
+only by their `User-Agent`. IP crawler detection needs `ipLookup`, a block without databases is enough.
 
 Upgrading: earlier releases used IP lists of Google and Amazon embedded in the jar when
 `ipLookup.knownCrawlers` was not set, with crawler names like `google:googlebot`. They are
 removed. To keep detecting crawlers by their address, download the release's zips and set
-`ipLookup.knownCrawlers.directory`; the crawler names then are the vendor and list names of the
-release. Check rules of the upstream that match the old `crawler=` values of `Sp-Ip-Traits`.
+`ipLookup.knownCrawlers.directory`; the crawler is then named by the vendor and list name of the
+release.
+
+Upgrading from the release with `ipLookup.knownCrawlers.admittedTierLevel` and `excludeTypes`:
+move both keys to `detectCrawler` of the protection (`protection.deflector.detectCrawler` or
+`protection.deflector.bypass.detectCrawler`, also of a site); the old keys are rejected as
+unknown. `Sp-Ip-Traits` and the request log field `sensepitch.ip_traits` are removed: read the
+crawler from `Sp-Crawler-Vendor` and `Sp-Crawler-List` or `sensepitch.crawler.vendor` and
+`sensepitch.crawler.list` instead of `crawler=<vendor>:<list name>`, the country and ASN from
+`Sp-Country` and `Sp-Asn`. A client sending `Sp-Ip-Traits` is still stripped of it, like of every
+`Sp-` header. The former `crawler-not-admitted` trait has no successor: the crawler headers name
+the list whether it is admitted or not. Only the most relevant list is admitted or not; before,
+the first admitted of all matching lists bypassed.
 
 
 ## Headers sent to the upstream
@@ -472,29 +489,16 @@ a client cannot pretend to be a crawler or human traffic.
 
 | Header | Content |
 |---|---|
-| `Sp-Traffic-Type` | `human`: valid admission cookie or accepted challenge answer; `bot`: detected crawler; `unknown`: a configured bypass. Absent if no protection handled the request |
+| `Sp-Traffic-Type` | `human`: valid admission cookie or accepted challenge answer; `bot`: crawler bypass by admitted IP list or User-Agent; `unknown`: a configured bypass. Absent if no protection handled the request |
 | `Sp-Ingress-Pattern` | the configured wildcard when the host matched one |
 | `Sp-Admission-Token` | the validated admission token |
 | `Sp-Admission-Original-Token`, `Sp-Admission-Revisits` | the original admission token and revisit count from verified admission history |
 | `Sp-Protection-Bypass` | reason the protection was bypassed, see `sensepitch.protection.bypass` |
-| `Sp-Ip-Traits`, `Sp-Country`, `Sp-Asn` | traits of the client address, if the IP lookup knows it |
+| `Sp-Country`, `Sp-Asn` | ISO country code and autonomous system number of the client address, if the IP lookup knows it |
+| `Sp-Crawler-Vendor`, `Sp-Crawler-List`, `Sp-Crawler-Tier` | the most relevant [known crawler](#crawler-ip-lists) whose list holds the client address, admitted or not, e.g. `example-search`, `crawler`, `1`. Absent if it matches none |
+| `Sp-Crawler-Types` | the types of that list, comma separated, e.g. `search-engine-crawler, seo-tool`. Absent if the list has none |
 | `Sp-Ja4`, `Sp-Ja4-Raw` | JA4 TLS fingerprint, if enabled, the raw one only if configured |
 | `Sp-Fingerprint-Sp1`, `Sp-Fingerprint-Sp1-Raw` | fingerprint of the request headers, version 1, if `fingerprint.sp1.enable` is set, the raw one only with `fingerprint.sp1.raw`, see [Fingerprinting](#fingerprinting) |
-
-`Sp-Ip-Traits` is a comma-and-space-separated list of `key=value` pairs. Known built-in traits
-appear first in the order `asn`, `country`, `crawler`, `crawler-not-admitted` (see
-[Crawler IP lists](#crawler-ip-lists)); unknown traits are omitted. Custom labels
-provided by an IP traits collector follow in key order, for example
-`asn=64496, country=DE, network=hosting, risk=low`. This adds custom labels to the header, so
-upstreams that parse it should accept additional keys. When a client IP is available but no traits
-are known, the header is empty. `Sp-Country` and `Sp-Asn` carry the corresponding built-in
-values separately when known.
-
-Custom labels are added through `IpTraits.Builder.addLabel`. Keys `asn`, `country`, `crawler`
-and `crawler-not-admitted` are reserved. Keys and values must be nonempty visible ASCII without
-whitespace, commas or `=`; a later label with the same key replaces the earlier value. Crawler IP
-bypass requires the built-in `crawler` trait; `crawler-not-admitted` or mentioning `crawler` in
-a custom label does not trigger it.
 
 Before, these headers were named `X-Sensepitch-Ja4`, `X-Sensepitch-Ja4-Raw`,
 `X-Sensepitch-Ip-Traits`, `X-Sensepitch-Country`, `X-Sensepitch-Asn`,
@@ -1116,13 +1120,13 @@ Attributes without a semantic convention:
 | `sensepitch.protection.outcome` | deflector outcome: `passed`, `bypassed`, `method_rejected`, `challenge_sent`, `answer_accepted`, `answer_rejected`, the label values of `sensepitch_deflector_requests_total` |
 | `sensepitch.upstream.name`, `sensepitch.upstream.target` | the upstream that served the request: its name in the configuration, e.g. `upstreams.backend` or `sites.example.com.paths./api/*.upstream`, and its configured `host:port`. A static response has its path as name, e.g. `sites.example.com.response`, and no target. Absent when the edge answered itself, e.g. with a challenge |
 | `sensepitch.client.asn` | autonomous system number of the client address |
-| `sensepitch.ip_traits` | traits of the client address, e.g. `asn=64496, country=DE, crawler=...` |
+| `sensepitch.crawler.vendor`, `sensepitch.crawler.list`, `sensepitch.crawler.tier`, `sensepitch.crawler.types` | the most relevant [known crawler](#crawler-ip-lists) whose list holds the client address, see the `Sp-Crawler-*` headers; the tier is a number, the types a string array. Before, `sensepitch.ip_traits` held them with the country and ASN in one string |
 | `sensepitch.tls.client.ja4` | JA4 TLS fingerprint, if enabled |
 | `sensepitch.request.fingerprint.sp1` | fingerprint of the request headers, version 1, if enabled, see [Fingerprinting](#fingerprinting) |
 | `sensepitch.protection.admission_token` | admission token of the protection: of a valid admission cookie, or the token issued for an accepted challenge answer |
 | `sensepitch.protection.admission_original_token`, `sensepitch.protection.admission_revisits` | the original admission token and number of expired admissions from verified `admission0` history, or the values issued with the response. Present in JSON and OTLP logs when history is available |
 | `sensepitch.traffic.type` | `human`, `bot` or `unknown`, see the `Sp-Traffic-Type` header |
-| `sensepitch.protection.bypass` | reason the protection was bypassed: `config-ip-match`, `config-uri-match` (a configured `bypass.remotes` or `bypass.uris`), `crawler-agent-match`, `crawler-fragment-agent-match`, `crawler-ip-match` (also when the `User-Agent` matches too) |
+| `sensepitch.protection.bypass` | reason the protection was bypassed: `config-ip-match`, `config-uri-match` (a configured `bypass.remotes` or `bypass.uris`), `crawler-agent-match`, `crawler-fragment-agent-match`, `crawler-ip-match` (admitted IP list with a User-Agent, including a listed agent) |
 | `sensepitch.request.cookie_present` | whether a cookie header was sent, not its content |
 | `sensepitch.request.header_names` | names of the request headers in the order and spelling the client sent them, without the headers the edge added or changed. Before, `host` came last in lower case and the edge's headers were listed |
 | `sensepitch.duration.receive_ns`, `…response_ns`, `…total_ns` | durations, see `RequestLogInfo` |
@@ -1170,7 +1174,8 @@ on `event.name: sensepitch.request` instead:
 | `receive_nanos`, `response_nanos`, `total_nanos` | `sensepitch.duration.*_ns` |
 | `headers.*` | `http.request.header.*`, string arrays |
 | `user_agent`, `referer`, `signature_agent` | `user_agent.original`, `http.request.header.referer`, `http.request.header.signature-agent` |
-| `cookie`, `header_names`, `ip_traits`, `admission_token`, `bypass` | `sensepitch.request.cookie_present`, `sensepitch.request.header_names`, `sensepitch.ip_traits`, `sensepitch.protection.admission_token`, `sensepitch.protection.bypass` |
+| `cookie`, `header_names`, `admission_token`, `bypass` | `sensepitch.request.cookie_present`, `sensepitch.request.header_names`, `sensepitch.protection.admission_token`, `sensepitch.protection.bypass` |
+| `ip_traits` | `geo.country.iso_code`, `sensepitch.client.asn`, `sensepitch.crawler.*` |
 | `error` | `error.type`, `exception.type`, `exception.message` |
 
 Upstreams now receive the edge's `traceparent` header on every request, see Trace context.

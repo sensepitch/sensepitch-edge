@@ -124,27 +124,27 @@ record EdgeState(
       return IpTraitsLookup.NONE;
     }
     try {
-      CrawlerIpLists crawlerIpLists;
+      KnownCrawlerIpLookup knownCrawlerIpLookup;
       if (cfg.knownCrawlers() != null) {
-        crawlerIpLists = readKnownCrawlers(cfg.knownCrawlers(), metrics, files);
+        knownCrawlerIpLookup = readKnownCrawlers(cfg.knownCrawlers(), metrics, files);
       } else {
         if (!(previous instanceof CombinedIpTraitsLookup combined
-            && combined.crawlerIpLists() == CrawlerIpLists.NONE)) {
+            && combined.knownCrawlerIpLookup() == KnownCrawlerIpLookup.EMPTY)) {
           LOG.warn(NO_CRAWLER_IP_LISTS_WARNING);
         }
-        crawlerIpLists = CrawlerIpLists.NONE;
+        knownCrawlerIpLookup = KnownCrawlerIpLookup.EMPTY;
       }
-      return CombinedIpTraitsLookup.create(cfg, metrics, files, crawlerIpLists);
+      return CombinedIpTraitsLookup.create(cfg, metrics, files, knownCrawlerIpLookup);
     } catch (IOException e) {
       throw new RuntimeException(e);
     }
   }
 
   /// Reads the configured known crawler lists for [#buildIpTraitsLookup] and counts a failure
-  private static CrawlerIpLists readKnownCrawlers(
+  private static KnownCrawlerIpLookup readKnownCrawlers(
       KnownCrawlersConfig cfg, ProxyMetrics metrics, ConfigFiles files) throws IOException {
     try {
-      return KnownCrawlerLists.readAdmitted(cfg, files);
+      return ReleasedListsKnownCrawlerIpLookup.read(cfg, files);
     } catch (IOException e) {
       metrics.knownCrawlersRejectedCounter.inc();
       throw e;

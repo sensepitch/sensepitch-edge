@@ -34,3 +34,15 @@ what to do instead, and the related rules in [AGENTS.md](../../AGENTS.md).
   for the special entry, the map holds only domain keys.
 - [One step split between caller and callee](step-split-between-caller-and-callee.md): one side
   owns the step; the callee returns its result, the caller does not repeat it.
+- [An interface that returns a type of its
+  implementation](interface-returning-its-implementation.md): move the result to a type of its
+  own; the interface then stands on its own.
+- [Several fields packed into one value](fields-packed-into-one-value.md): one header or log
+  field per property, validate where values enter instead of escaping.
+- [A lookup result that carries its consumer's decision](result-carries-the-consumers-decision.md):
+  facts in the result, the policy in the component that acts on it.
+- [A type named for its data or with a borrowed noun](type-named-for-its-data.md): the role
+  suffix of the code base for the type, the domain noun for the value.
+- [An interface method named for how it is
+  implemented](interface-method-named-for-its-implementation.md): name it for what the caller
+  asks, document the how on the implementation.

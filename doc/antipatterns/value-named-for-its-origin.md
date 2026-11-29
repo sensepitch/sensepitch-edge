@@ -56,3 +56,5 @@ Loaded contextFor(SslConfig cfg) {
 - `AGENTS.md`: "Keep class and method names descriptive and consistent with existing
   `*Config`, `*Handler`, and `*Lookup` patterns".
 - [A name that hides a second duty](name-hides-a-second-duty.md), the method side of naming.
+- [A type named for its data or with a borrowed noun](type-named-for-its-data.md), naming a
+  type for its content or with a noun from elsewhere.
