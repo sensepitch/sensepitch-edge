@@ -182,8 +182,11 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   - P2 Security issue, stays here as a security issue until implemented. With Option A, replaying an answer on
     any node or site returns the same token, so replay no longer mints new admissions.
   - Next steps:
-    - [ ] Update draft and shrink roll out plan with.
-      We can do hard switch and don't need to support old admission tokens
+    - [ ] Freeze marker and token formats. The new scheme can be rolled out by
+    adding a second token prefix to the configuration and bind it to the advanced scheme.
+    Tokens don't need to carry difficulty or setup info in general. This can be derived
+    from the prefix. The admission configuration would be shared with all services that
+    accept it, anyways.
     - [ ] Implement or define steps, if needed
 
 ## Ingress, HTTP
