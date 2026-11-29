@@ -1,16 +1,18 @@
 # Request size limits (draft)
 
-**Draft, nothing decided.** This is the research for the `TODO.md` entry "limit body size for
-incoming requests" under "Ingress, HTTP". The options marked `[ ]` are open choices for the
-maintainer; the entry in `TODO.md` lists them for ticking. It covers the request decoding in
-[`Proxy`](../../src/main/java/org/sensepitch/edge/Proxy.java) (`new HttpServerCodec()` in
-`start()`), the request streaming in
+**Draft, decided, partly implemented.** This is the research for the `TODO.md` entry "limit body
+size for incoming requests" under "Ingress, HTTP", now part of the entry "Slow and large
+requests". The choices are ticked; the remaining work is ordered in "Implementation plan" of
+[slow-request-protection-draft.md](slow-request-protection-draft.md). It covers the request
+decoding in [`Proxy`](../../src/main/java/org/sensepitch/edge/Proxy.java) (`new HttpServerCodec()`
+in `start()`), the request streaming in
 [`DownstreamHandler`](../../src/main/java/org/sensepitch/edge/DownstreamHandler.java) and
 [`ForwardHandler`](../../src/main/java/org/sensepitch/edge/ForwardHandler.java), and the read
 timeout in
 [`IngressTimeoutHandler`](../../src/main/java/org/sensepitch/edge/IngressTimeoutHandler.java)
 with its [`ConnectionConfig`](../../src/main/java/org/sensepitch/edge/ConnectionConfig.java).
-Once the choices are made, the document becomes `request-limits.md` and records the decisions.
+Once the entries are implemented, the document becomes `request-limits.md` and records the
+decisions.
 
 ## Purpose and scope
 
@@ -206,27 +208,31 @@ Netty has the constants `REQUEST_ENTITY_TOO_LARGE`, `REQUEST_URI_TOO_LONG` and
 The evidence: the default limit of NGINX goes with buffering the body. The measured streaming
 proxies have no limit by default and make it opt-in, which matches the project's philosophy.
 
-## Design decisions (open)
+## Design decisions
 
-None of these is decided. The choices are ticked in `TODO.md`.
+Ticked by the maintainer in `TODO.md`; the entries that implement them are numbered in
+"Implementation plan" of [slow-request-protection-draft.md](slow-request-protection-draft.md).
 
 ### Default body limit
 
 - [x] A: no limit, as today. Backpressure bounds the memory. The README says so and that the
   upstream enforces its own limit.
-- [ ] B: an optional limit, off by default, like Caddy and Envoy.
+- [x] B: an optional limit, off by default, like Caddy and Envoy. Entry 6 of the plan.
 - [ ] C: a default limit like NGINX's 1 MiB. Against the philosophy of the entry, listed for
   completeness: it breaks uploads that work without the edge.
 
 ### Where an optional limit is configured (with B)
 
-- [ ] `listen.connection.maxRequestBodyBytes`, one value for all sites.
+- [x] `listen.connection.maxRequestBodyBytes`, one value for all sites.
 - [ ] Per site and path route (`SiteConfig`, `PathRouteConfig`), the path route overriding the
   site, like NGINX's location. The limit is known after the site selection, so the check is a
   handler after `SiteSelectorHandler`, which also covers static responses and protection.
 - [ ] Both: a global value with overrides per site and path route.
 
 ### How a too-large body is refused (with B)
+
+Not ticked separately; entry 6 of the plan proposes the first two and notes that the edge has no
+`Expect: 100-continue` handling, so a refusal at the head comes before any `100 Continue`.
 
 - [ ] `Content-Length` over the limit: 413 with `Connection: close` before the body is read and
   before the upstream is connected, like NGINX and `HttpObjectAggregator`. The rest is not read
@@ -261,8 +267,9 @@ None of these is decided. The choices are ticked in `TODO.md`.
 - [ ] Raise the defaults towards the streaming proxies (refused at: NGINX 9000 bytes, HAProxy
   16000, Caddy 32000, Envoy 70000). Large cookies and tokens exceed 8 KiB; the cost is memory per
   connection while the head is parsed.
-- [ ] Make them configurable in `listen.connection` (`maxInitialLineLength`, `maxHeaderSize`),
-  passed to `HttpServerCodec` with `HttpDecoderConfig`.
+- [x] Make them configurable in `listen.connection` (`maxInitialLineLength`, `maxHeaderSize`),
+  passed to `HttpServerCodec` with `HttpDecoderConfig`, Netty's defaults kept. Entry 2 of the
+  plan.
 
 ### Slow uploads
 
@@ -281,8 +288,9 @@ None of these is decided. The choices are ticked in `TODO.md`.
   is already bounded in total by the read timeout, a request without `Content-Length` and
   `Transfer-Encoding` ends with its head, and the options for a tighter head limit and a minimum
   body rate are open choices there.
-- [ ] A minimum upload rate after a grace period. More complex; how Apache and Caddy do it is in
-  [slow-request-protection-draft.md](slow-request-protection-draft.md).
+- [x] A minimum upload rate after a grace period, 500 bytes/s after 20 s, on by default. How
+  Apache and Caddy do it is in [slow-request-protection-draft.md](slow-request-protection-draft.md);
+  entry 5 of the plan.
 - [ ] Only correct the `ConnectionConfig` doc: a body byte does reset the read timeout.
   The doc was corrected together with the total timeout above.
 
@@ -305,4 +313,4 @@ None of these is decided. The choices are ticked in `TODO.md`.
 
 ## Planned improvements
 
-The open choices are in the `TODO.md` entry under "Ingress, HTTP".
+The entries are in the `TODO.md` entry "Slow and large requests" under "Ingress, HTTP".

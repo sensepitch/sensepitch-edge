@@ -191,54 +191,22 @@ done or merged. Items after item 3 build on its deployment check on a local kind
 
 ## Ingress, HTTP
 
-- [ ] Slow and large requests: decide the options below, then implement the chosen ones.
-  Research, measurements and sources in the drafts
-  [request-body-limit-draft.md](doc/design/request-body-limit-draft.md) and
-  [slow-request-protection-draft.md](doc/design/slow-request-protection-draft.md).
-  - P2. Today (read and measured on 2026-11-20 and 2026-11-26):
-    - Body: no limit, decided and documented in the README; the body streams with backpressure
-      (64 KiB Netty water mark), so memory is bounded. NGINX 1.28.3 refuses bodies over 1 MiB with
-      413 because it buffers them; HAProxy 3.2, Caddy 2.11 and Envoy 1.36 stream and have no
-      default limit, Caddy and Envoy offer an opt-in 413.
-    - Head: Netty's header (8192 bytes) and request line (4096) limits are answered with 431 and
-      414 by `DecoderFailureHandler`, outcome `request_too_large`. The head is bounded by a total
-      of `readTimeoutSeconds` (30 s) from accept or from the end of the previous response, since
-      the codec emits it only when complete; a request without `Content-Length` and
-      `Transfer-Encoding` ends with its head (RFC 9112 6.3). The same timer is the idle body
-      timeout and the keep-alive wait, so the head cannot be tightened alone.
-    - Slow upload: every body byte resets the read timeout, so one byte per 29 s keeps the client
-      and upstream connections open, unless `listen.connection.requestTimeoutSeconds` is set: the
-      total time to receive the body, answered with 408, phase `request_total` in
-      `sensepitch_ingress_receive_timeout`, outcome `request_timeout`; `0`, the default, is off.
-  - Default of `requestTimeoutSeconds`:
-    - [ ] off, as today, operators opt in
-    - [x] on, e.g. 300 s
-  - Body limit beyond "no limit", if at all:
-    - [x] optional `maxRequestBodyBytes`, off by default, outcome `request_too_large`
-    - [ ] none
-  - Minimum body rate, like Apache `MinRate`:
-    - [ ] none, `requestTimeoutSeconds` and the idle timeout only
-    - [x] 500 bytes/s after a grace time of 20 s, capped by `requestTimeoutSeconds`
-  - Head timeout:
-    - [x] new `requestHeadTimeoutSeconds` in `listen.connection` (10 s, 20 s or 30 s), 408 when the
-      head is not complete in time
-    - [ ] keep `readTimeoutSeconds`, only document that it bounds the head in total
-  - Start of the head timer:
-    - [ ] at accept and at the end of the previous response, as today
-    - [x] at the first byte of the head, with a separate keep-alive wait
-  - Requests without a body:
-    - [ ] nothing separate, the head timeout is their limit
-    - [x] refuse a body in `GET`, `HEAD` and `DELETE`
-  - Header and request line limits (other proxies refused at 9000 to 70000 bytes):
-    - [ ] keep Netty's defaults
-    - [ ] raise the defaults
-    - [x] configurable in `listen.connection` via `HttpDecoderConfig`
-  - Overrides:
-    - [ ] body limits per site and per path
-    - [x] listener level only
-  - Metric phases:
-    - [x] separate `head`, `body_idle`, `body_rate`, `request_total`
-    - [ ] today's phases plus `body_rate`
+- [ ] Slow and large requests: implement the entries below in order. Research, sources and the
+  [implementation plan](doc/design/slow-request-protection-draft.md#implementation-plan), with the
+  acceptance test, the compatibility notes and what lands together per entry, are in
+  [slow-request-protection-draft.md](doc/design/slow-request-protection-draft.md) and
+  [request-body-limit-draft.md](doc/design/request-body-limit-draft.md).
+  - P2. Today (read and measured 2026-11-20 to 2026-11-28): no body limit, the body streams with
+    backpressure (64 KiB water mark); Netty's header (8192 bytes) and request line (4096) limits
+    are answered 431 and 414 by `DecoderFailureHandler`, outcome `request_too_large`; the head and
+    the keep-alive wait share one total of `readTimeoutSeconds` (30 s), which is also the idle body
+    timeout; `requestTimeoutSeconds` (total body time, phase `request_total`) is `0`, off. The plain
+    HTTP listener has no receive timer at all (read from the code).
+  - The draft needs to be simplified, previous decisions cost too much performance overhead.
+    We need to ensure robust operation, with minimal overhead and additional setup options.
+    - [ ] remove `requestHeadTimeoutSeconds`, one tight timer for the next request header is enough
+    - [ ] make sure timers are efficient and there is only one timer running per request, representing
+      the nearest event
 
 - [ ] QUIC support, HTTP/3 to the clients
   - The [benchmark](performance-test/benchmark/README.md) can measure it: `shb` speaks HTTP/3.

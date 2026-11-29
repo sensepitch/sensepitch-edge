@@ -1,10 +1,11 @@
 # Slow request protection (draft)
 
-**Draft, nothing decided.** This is the research for the `TODO.md` entry "Protection for slow
+**Draft, decided, not implemented.** This is the research for the `TODO.md` entry "Slow and large
 requests" under "Ingress, HTTP": a better protection than one per request timeout, which gives
 legitimate uploads more time and simple `GET` requests, which should arrive in one go, a stricter
-limit. The options marked `[ ]` are open choices for the maintainer; the entry in `TODO.md` lists
-them for ticking. It covers the receive timeouts in
+limit. The maintainer ticked the choices in `TODO.md`; "Design decisions" records them with `[x]`,
+and "Implementation plan" splits them into ordered entries, whose remaining open values are
+marked `[ ]`. It covers the receive timeouts in
 [`IngressTimeoutHandler`](../../src/main/java/org/sensepitch/edge/IngressTimeoutHandler.java) with
 its [`ConnectionConfig`](../../src/main/java/org/sensepitch/edge/ConnectionConfig.java), the
 decoder refusals in
@@ -16,7 +17,8 @@ and `addHttpHandlers`). It continues the "Slow uploads" part of
 receive timeouts and this draft is removed.
 
 The code facts were read on `main` at `735309f` on 2026-11-26, with Netty 4.2.21.Final (the
-version in `pom.xml`).
+version in `pom.xml`), and checked again for the implementation plan on `main` at `9752df1` on
+2026-11-28.
 
 ## Purpose and scope
 
@@ -105,7 +107,8 @@ records the messages.
 `requestTimeoutSeconds` (off, or on with e.g. 300 s), a minimum upload rate, and the maintainer's
 note "slow upload needs a separate investigation. Normal requests without body should have a more
 tight timeout. Would an upstream usually give us an error when a body is sent but not expected, or,
-would the body always received?". The answers are in the next section and under "Design options".
+would the body always received?". The answers are in the next section and under "Design
+decisions".
 
 ## Requests without a body (RFC 9110, RFC 9112)
 
@@ -225,23 +228,26 @@ idle timeout, and at most an opt-in total; only Apache (on by default) and Caddy
 minimum rate. The keep-alive wait is separate from the head timeout in NGINX, HAProxy, Caddy and
 Go.
 
-## Design options
+## Design decisions
+
+The maintainer ticked these in `TODO.md` (the entry's facts are dated 2026-11-26); the options
+not chosen stay listed with their reasons. The open values are in "Implementation plan".
 
 ### A. Head timeout of its own
 
 Today the head shares `readTimeoutSeconds` with the body idle time and the keep-alive wait, so it
 cannot be tightened without tightening the others.
 
-- [ ] A new `listen.connection.requestHeadTimeoutSeconds`: the total time to receive a complete
+- [x] A new `listen.connection.requestHeadTimeoutSeconds`: the total time to receive a complete
   head, answered with 408. `readTimeoutSeconds` stays the idle body timeout.
 - [ ] Keep one `readTimeoutSeconds` and only document that it is a total for the head.
 
-Start of the head timer, if A is chosen:
+Start of the head timer:
 
 - [ ] From accept (first request) and from the end of the previous response (keep-alive), as
   today; simplest, needs no handler before the codec, and the keep-alive wait and the head are one
   budget (the HAProxy default when `http-keep-alive` is not set).
-- [ ] From the first byte of the head, with a separate keep-alive wait before it (NGINX, Envoy,
+- [x] From the first byte of the head, with a separate keep-alive wait before it (NGINX, Envoy,
   HAProxy with both set). Needs a handler between TLS and the codec that sees the first decrypted
   byte, and a new keep-alive setting, e.g. `keepAliveTimeoutSeconds`, which the `Keep-Alive`
   header then advertises.
@@ -250,18 +256,18 @@ Start of the head timer, if A is chosen:
 
 - [ ] Nothing separate: a request without `Content-Length` and `Transfer-Encoding` is complete with
   its head (RFC 9112 6.3), so the head timeout of A is its limit.
-- [ ] Refuse a body in `GET`, `HEAD` and `DELETE` (400 or 413), allowed by RFC 9110 9.3. Breaks
+- [x] Refuse a body in `GET`, `HEAD` and `DELETE` (400 or 413), allowed by RFC 9110 9.3. Breaks
   APIs that send bodies with these methods (unverified which ones still do) and contradicts the
   transparency rule.
 
 ### C. Bound for the body
 
-- [ ] Minimum body rate after a grace time, like Apache `MinRate`: the deadline is `grace +
+- [x] Minimum body rate after a grace time, like Apache `MinRate`: the deadline is `grace +
   bytesReceived / minRate` from the complete head, checked when the timer fires, capped by
   `requestTimeoutSeconds` when that is set. New settings e.g. `bodyGraceSeconds` and
   `minBodyBytesPerSecond`, `0` = off. Counted with a new phase, e.g. `body_rate`.
-- [ ] Only the total `requestTimeoutSeconds` (exists), with a default on (e.g. 300 s like the
-  Envoy edge example). Simple, but large uploads over slow links fail.
+- [x] The total `requestTimeoutSeconds` (exists) on by default (e.g. 300 s like the Envoy edge
+  example), in addition to the rate. Large uploads over slow links fail.
 - [ ] Idle only, as today with `requestTimeoutSeconds` off.
 
 ### D. Per site or per route overrides
@@ -272,27 +278,217 @@ site or path, since `SiteSelectorHandler` has chosen the site when the body star
 
 - [ ] Body limits overridable per site and per path (`SiteConfig`, `PathRouteConfig`), e.g. an
   upload path with a lower minimum rate or a longer total.
-- [ ] Listener level only (`listen.connection`), as the timeouts are today.
+- [x] Listener level only (`listen.connection`), as the timeouts are today.
 
 ### E. Defaults
 
 Changing a default changes existing setups and is reported as such.
 
-- [ ] Head timeout 10 s (the Apache example).
-- [ ] Head timeout 20 s (Apache default lower bound).
-- [ ] Head timeout stays 30 s (today's `readTimeoutSeconds`).
+- Head timeout 10 s (the Apache example), 20 s (Apache default lower bound) or 30 s (today's
+  `readTimeoutSeconds`): chosen as `requestHeadTimeoutSeconds` in `listen.connection`, the value
+  is still open, see entry 4 of the plan.
 - [ ] Minimum body rate off by default.
-- [ ] Minimum body rate on, 500 bytes/s after 20 s grace (Apache default).
+- [x] Minimum body rate on, 500 bytes/s after 20 s grace (Apache default).
 
 ### F. Outcome and metric of each refusal
 
 The existing scheme is kept in every option: 408 with `Connection: close`, outcome
 `request_timeout`, one count in `sensepitch_ingress_receive_timeout` with a fixed phase value.
 
-- [ ] Separate phases: `head` (or keep `first_request` and `keep_alive` for the head), `body_idle`,
+- [x] Separate phases: `head` (or keep `first_request` and `keep_alive` for the head), `body_idle`,
   `body_rate`, `request_total`. Also fixes that a body idle timeout is counted as
   `first_request` or `keep_alive` today, after the timer of the head it continues.
 - [ ] Keep today's phases and add only `body_rate`.
+
+### Size limits (from the body limit draft)
+
+Ticked in the same `TODO.md` entry, researched in
+[request-body-limit-draft.md](request-body-limit-draft.md):
+
+- [x] An optional `maxRequestBodyBytes`, off by default, outcome `request_too_large`, listener
+  level. Not chosen: no limit at all.
+- [x] The header and request line limits configurable in `listen.connection` through
+  `HttpDecoderConfig`, Netty's defaults kept. Not chosen: keep them fixed, raise the defaults.
+
+## Implementation plan
+
+Written on 2026-11-28 from the code on `main` at `9752df1`. The entries are ordered; each leaves
+the edge working and is usable on its own, with a production effect and a focused acceptance
+test. The tests are proposals, nothing here was run.
+
+### Incompatible setup changes of the whole plan
+
+- `requestTimeoutSeconds` changes its default from `0` (off) to on: a body that takes longer gets
+  408 (entry 3).
+- A minimum body rate is on by default: a body that averages under 500 bytes/s after 20 s gets 408
+  (entry 5).
+- `readTimeoutSeconds` no longer bounds the head or the keep-alive wait, only the idle body and
+  the rest of the body after an early response. The head gets `requestHeadTimeoutSeconds`, the
+  wait for the next request a new key, which the `Keep-Alive: timeout=` header advertises instead
+  of `readTimeoutSeconds`. An operator who tuned `readTimeoutSeconds` for keep-alive sets the new
+  key (entry 4).
+- The `phase` values `first_request` and `keep_alive` of `sensepitch_ingress_receive_timeout` are
+  replaced by `head` and `body_idle`; dashboards and alerts on them must change (entry 4).
+- A body in a `GET`, `HEAD` or `DELETE` request is refused (entry 7).
+- The plain HTTP listener closes a connection that does not send a complete head in time; today it
+  stays open (entry 1).
+- Not incompatible: the decoder limit keys keep Netty's defaults (entry 2), `maxRequestBodyBytes`
+  is off by default (entry 6).
+
+All keys are in `listen.connection`. A reload does not apply a change there,
+`Proxy.warnAboutRestartOnlyChanges` logs that it "needs a restart", so each entry takes effect at
+the next start. YAML
+starts from `ConnectionConfig.DEFAULT.toBuilder()` (`RecordConstructor.builder`), so a default
+set in `DEFAULT` also applies when `listen.connection` is given with only some keys; code that
+calls `ConnectionConfig.builder()`, e.g. `TimeoutsTest`, gets `0` for every key it omits.
+
+### Order and what lands together
+
+| # | Entry | Changes defaults or labels | Waits for |
+| --- | --- | --- | --- |
+| 1 | receive timeout on the plain HTTP listener | closes stalled connections | nothing |
+| 2 | configurable header and request line limits | no | nothing |
+| 3 | `requestTimeoutSeconds` on by default | default | the value |
+| 4 | head timeout, keep-alive wait, phases `head`, `body_idle` | keys, header, labels | 3 values |
+| 5 | minimum body rate, phase `body_rate` | default, label value | nothing |
+| 6 | optional `maxRequestBodyBytes` | no | nothing |
+| 7 | refuse a body in `GET`, `HEAD`, `DELETE` | behaviour | the status |
+
+Within entry 4 the head timer, the separate keep-alive wait and the phase rename land together:
+with today's timer a `head` phase would also count idle keep-alive connections and preconnects,
+so the label would change its meaning twice. Within entry 5 the rate and its phase value land
+together. No entry needs another: entry 1 counts with today's `first_request`, which entry 4
+renames; entry 5 is capped by `requestTimeoutSeconds` only when that is set; entry 7 may reuse the
+handler of entry 6 if that landed first.
+
+### 1. A receive timeout on the plain HTTP listener
+
+Read from the code, not measured: `Proxy.bindPlainHttpListener` builds the pipeline from
+`TrackIngressConnectionsHandler`, `HttpServerCodec` and `HttpToHttpsRedirectHandler`, which
+answers on the head and closes. There is no timer, so a client that connects to `listen.httpPort`
+and sends nothing or a partial head holds the connection until the edge shuts down (inferred).
+This is the Slowloris attack of "Purpose and scope", on the port that also carries ACME HTTP-01
+(Kubernetes item 12).
+
+- Change: bound the time from accept to the complete head by `readTimeoutSeconds`, the bound the
+  TLS listener has today, and answer 408 with `Connection: close`. Count it in
+  `sensepitch_ingress_receive_timeout`, phase `first_request`; the listener has no
+  `RequestLoggingHandler`, so the `ingress` label is `SanitizeHostHandler.NIL_HOST`, unless a
+  label value for the plain listener is added. After entry 4 the timer is the head timer.
+- Acceptance test: an `EmbeddedChannel` with the plain listener's handlers and a `MockTicker`,
+  as in `TimeoutsTest`: a partial head, the ticker advanced past the timeout, then 408, closed
+  and counted once; a complete head in time gets the redirect as today, and a connection closed
+  before the timeout counts nothing. The pipeline must come from the production code, e.g. by
+  moving the initializer body into a method the test calls.
+- Compatibility: none for clients that send their head at once, which ACME validation does.
+
+### 2. Configurable header and request line limits
+
+`Proxy.start()` and `bindPlainHttpListener` add `new HttpServerCodec()`; Netty 4.2.21 has
+`HttpServerCodec(HttpDecoderConfig)` and `HttpDecoderConfig.setMaxInitialLineLength` and
+`setMaxHeaderSize` (`javap` on `netty-codec-http-4.2.21.Final.jar`, 2026-11-28).
+
+- Change: `listen.connection.maxInitialLineLength` (default 4096) and `maxHeaderSize` (default
+  8192), at least 1, checked in the compact constructor; both listeners build their codec from
+  them. `DecoderFailureHandler` keeps answering 414 and 431; the README outcome table, which names
+  the fixed sizes, names the keys.
+- Acceptance test: through the proxy pipeline, as `ProxyOptionsTest.connectionSettings` does, a
+  9000-byte header gets 431 with the defaults and 200 with `maxHeaderSize: 16384`; the same for a
+  5000-byte request line and 414. A value of 0 is refused at load.
+- Compatibility: none, the defaults stay.
+
+### 3. `requestTimeoutSeconds` on by default
+
+- Change: the default in `ConnectionConfig.DEFAULT`; `0` stays the way to switch it off. The
+  README's "HTTP 1.1 Connection Management" paragraph and the record doc name the default.
+- Acceptance test: `TimeoutsTest.requestTimeoutDefaultOffAndNegativeRejected` becomes a check of
+  the new default; a body trickled through a configuration loaded from YAML without the key gets
+  408 with phase `request_total` at the default, so the default reaches production.
+- Compatibility: breaking default, a migration note in the README: uploads that take longer fail
+  unless the key is raised or set to `0`.
+
+### 4. Head timeout from the first byte, a separate keep-alive wait, new phases
+
+Today `IngressTimeoutHandler` sits after `HttpServerCodec` and sees the head only when it is
+complete, so it cannot start a timer at the first byte.
+
+- Change: a handler between TLS and the codec (after `CountByteIoHandler`) notes the first byte of
+  each head and tells the timeout handler, or the timeout handler itself moves before the codec
+  and also sees bytes. New keys `requestHeadTimeoutSeconds` (the total from the first byte to the
+  complete head) and the keep-alive wait (name proposed: `keepAliveTimeoutSeconds`), which also
+  covers the time from accept to the first byte of the first request. `readTimeoutSeconds` stays
+  the idle body timeout and the `after_response` wait. The `Keep-Alive: timeout=` header
+  advertises the keep-alive wait. Phases: `head` for an incomplete head, `body_idle` for the idle
+  body; `request_total` and `after_response` stay. The class docs of `IngressTimeoutHandler` and
+  `ConnectionConfig`, the README paragraph, and the `ProxyMetrics` doc of the counter change with
+  it.
+- Acceptance test: with bytes through `HttpServerCodec` and a `MockTicker` (`TimeoutsTest` feeds
+  decoded messages, so it needs the codec added): a head trickled one byte per second gets 408,
+  phase `head`, at the head timeout counted from the first byte, not from accept; a connection
+  that sends nothing is handled by the keep-alive wait as chosen below; a body idle for
+  `readTimeoutSeconds` counts `body_idle`, not `first_request`. `ProxyOptionsTest` checks the
+  `Keep-Alive` header against the new key.
+- Compatibility: breaking keys, header and labels, see the summary above; a migration note in the
+  README.
+- Open, the wait before the first byte of a request expires: browsers open connections ahead of
+  use, the MDN page on 408 (last modified 2025-07-04, read 2026-11-28): "some browsers, like
+  Chrome and Firefox, use HTTP pre-connection mechanisms", and "Some servers will shut down a
+  connection without sending this message." HAProxy closes an expired keep-alive wait without an
+  error (see above).
+  - [ ] close without a response and without a count
+  - [ ] answer 408 and count a phase of its own, e.g. `idle`
+- Open, the default of the keep-alive wait:
+  - [ ] 30 s, today's wait (the default of `readTimeoutSeconds`)
+  - [ ] `readTimeoutSeconds` when the key is not set, so a tuned value keeps its effect
+- Open, the default of `requestHeadTimeoutSeconds`: 10 s, 20 s or 30 s, see "E. Defaults".
+
+### 5. Minimum body rate
+
+- Change: `minBodyBytesPerSecond` (default 500) and `bodyGraceSeconds` (default 20) in
+  `listen.connection`, names proposed, `0` switches the rate off. For a request with a body the
+  deadline is the complete head plus `bodyGraceSeconds` plus the received body bytes divided by
+  the rate, computed when the timer fires, like Apache's `MinRate`; the bytes are the readable
+  bytes of each `HttpContent`. When `requestTimeoutSeconds` is set, its deadline comes first if
+  earlier. Answer 408, phase `body_rate`. The idle body timeout still applies.
+- Acceptance test in `TimeoutsTest` with the `MockTicker`: 10000 bytes at once after the head
+  give a deadline of 20 s + 20 s, alive at 39 s and 408 with `body_rate` at 40 s; a body at
+  1000 bytes/s completes; with `requestTimeoutSeconds` below the rate deadline, `request_total`
+  fires first; `0` is off. The default is checked through a configuration loaded from YAML.
+- Compatibility: breaking default, a migration note in the README: uploads slower than 500
+  bytes/s on average after 20 s fail.
+
+### 6. Optional `maxRequestBodyBytes`
+
+- Change: `listen.connection.maxRequestBodyBytes`, `0` (default) is off. A handler after
+  `DecoderFailureHandler`: a `Content-Length` over the limit gets 413 with `Connection: close`
+  before the upstream is connected and before a body byte is read; a chunked body that exceeds it
+  ends the exchange with 413 and `Connection: close` while no response has started, else the
+  connection is closed, as `DownstreamHandler.completeWithError` does today. Outcome
+  `request_too_large`. RFC 9110 section 15.5.14 (June 2022, read 2026-11-28): 413 "indicates that
+  the server is refusing to process a request" whose content is larger than it will process, and
+  "the server MAY close the connection". The edge has no `Expect: 100-continue` handling (grep), so
+  a refusal at the head comes before the upstream could send `100 Continue`.
+- Acceptance test through the proxy pipeline with a static site: `Content-Length` one byte over
+  the limit gets 413 and the upstream sees no request; exactly the limit passes; a chunked body
+  over the limit gets 413 or a close, never a forwarded last chunk; the outcome counter counts
+  `request_too_large`.
+- Compatibility: none, off by default. The body limit draft's choices on the refusal of each case
+  are answered by this entry.
+
+### 7. Refuse a body in `GET`, `HEAD` and `DELETE`
+
+- Change: such a request whose head announces a body (chunked or `Content-Length` above 0, the
+  `hasBody` rule of `IngressTimeoutHandler`) is answered before the upstream is connected, with
+  `Connection: close`; `Content-Length: 0` is no body and passes. Listener level, before the site
+  is selected.
+- Acceptance test through the proxy pipeline: `GET`, `HEAD` and `DELETE` with `Content-Length: 3`
+  and with chunked encoding are refused and reach no upstream; `Content-Length: 0` and `POST` with
+  a body pass; the request log shows the status and outcome.
+- Compatibility: breaking for clients that send such bodies (unverified which); a migration note
+  in the README.
+- Open, the answer:
+  - [ ] 400, outcome `completed` with source `edge`, like the other requests the edge rejects
+  - [ ] 413, outcome `request_too_large`
 
 ## Alternatives considered
 
@@ -313,9 +509,12 @@ The existing scheme is kept in every option: 408 with `Connection: close`, outco
   redirects to `community.owasp.org/attacks/Slowloris`, which answered 404);
   `httpd.apache.org/docs/2.4/mod/mod_reqtimeout.html` answered 404, `docs/current` was read
   instead; the HAProxy HTML manual was cut off before the timeout keywords by the page reader, the
-  plain text at tag `v3.2.0` was read instead; RFC 9110 section 15.5.9 (408) was not read.
+  plain text at tag `v3.2.0` was read instead. RFC 9110 sections 15.5.9 (408) and 15.5.14 (413)
+  were read on 2026-11-28 for the implementation plan.
+- The plan's entry 1 (no timer on the plain HTTP listener) is read from the code, not measured.
 - HTTP/1.1 only; HTTP/2 and QUIC (`NOT-YET.md`) have their own flow control.
 
 ## Planned improvements
 
-The open choices are in the `TODO.md` entry "Slow request protection" under "Ingress, HTTP".
+The entries of "Implementation plan" and their open values are in the `TODO.md` entry "Slow and
+large requests" under "Ingress, HTTP".
