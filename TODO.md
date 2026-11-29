@@ -179,35 +179,12 @@ done or merged. Items after item 3 build on its deployment check on a local kind
 - [ ] restrict admissions per solved challenge; see the
   [replay draft](doc/design/admission-replay-draft.md) and
   [PoW admission design](doc/design/pow-admission.md)
-  - P2, a security issue: today a challenge is a bare timestamp and an answer can be replayed
-    for five minutes, each replay minting another admission. All choices are decided
-    (2026-11-27); the next step is the implementation plan:
-    - [x] enforcement, decided: Option A of the draft, a stateless idempotent token. The
-      challenge becomes random and signed, and the admission token is derived
-      deterministically from it, so a replay on any replica returns the same token without shared
-      state. Not chosen: B (node-local consumed-challenge set), C (cluster-wide shared store),
-      D (node-local set propagated to the peers).
-    - [x] replay handling, decided: idempotent success, a replay gets the same token; no
-      consumed set and no replay metric. Not chosen: strict rejection plus a replay metric
-    - [x] permitted reuse, decided: unlimited requests per admission until expiry
-      (`admissionMaxAgeMillis`). Not chosen: a per-token budget
-    - [x] site binding, decided: none. A challenge and its admission are valid on every site
-      sharing the generator secret, so an admission can be accepted across domains without a new
-      proof of work; sites that must stay separate use separate secrets
-    - [x] timing, decided: a challenge is valid for five minutes after its signed issue time and
-      up to 30 seconds in the future (clock skew). The challenge key is derived from the
-      generator secret with its own label; rotation reuses `tokenGenerators`, so a removed
-      generator must have been unused for issuing for at least lifetime plus skew. The
-      `sensepitch-ch` cookie's `Max-Age` follows the challenge lifetime
-    - [x] migration, decided: unsigned challenges are rejected from the upgrade on, so a page
-      loaded before it re-solves once; admission tokens of the old format stay valid until they
-      expire, told apart by a version prefix
-  - Stays here as a security issue until implemented. With Option A, replaying an answer on
+  - P2 Security issue, stays here as a security issue until implemented. With Option A, replaying an answer on
     any node or site returns the same token, so replay no longer mints new admissions.
-- [ ] pass the browser traits of the challenge answer (`webdriver`, timezone) on with the
-  admission, so later requests and the upstream see them; see
-  [browser fingerprinting](doc/design/browser-fingerprinting.md)
-  - P3.
+  - Next steps:
+    - [ ] Update draft and shrink roll out plan with.
+      We can do hard switch and don't need to support old admission tokens
+    - [ ] Implement or define steps, if needed
 
 ## Ingress, HTTP
 

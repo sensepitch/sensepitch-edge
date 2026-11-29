@@ -432,38 +432,109 @@ re-solve for a page loaded before the upgrade, and accepting them longer would k
 hole open. Admission tokens of the old format stay valid until they expire, told apart by a
 version prefix, so no visitor loses an admission at the rollout.
 
-## Observability and verification plan
+## Implementation and rollout plan
 
-If Option A is approved, the implementation should keep the existing `answer_accepted` and
-`answer_rejected` outcomes and add counters or bounded outcomes for the new rejection reasons:
-bad signature, too low difficulty, unsupported version, expired challenge, unknown generator and, if
-Option B exists, replay. Response statuses should distinguish an invalid answer (400) from a
-temporary configuration problem in the same way the current endpoint does; the exact status is a
-design choice. A replay that returns the same token is still an accepted answer and must not be
-logged at request level above `DEBUG` without a count.
+The plan requires no new YAML keys or secrets. It changes the challenge on the wire, shortens
+the challenge cookie to 300 seconds and introduces a second admission format. Complete the reader
+rollout before issuing that format. Keep old generator secrets for the admissions and histories
+that still need them. The following are proposed acceptance tests, not measured results.
 
-The tests would need to cover, with a fake clock and no real timers:
+### 1. Accept both admission formats on protected routes
 
-- the same signed challenge and nonce submitted twice produces the same token under Option A;
-- a challenge with a tampered tag, a changed difficulty, a difficulty below the site's, or
-  signed by a generator that is not configured is rejected;
-- a challenge solved on one site is accepted on another site with the same generator and
-  difficulty, and yields the same token;
-- characters moved between `challenge` and `nonce`, in both directions, are rejected even though
-  the proof-of-work hash is unchanged;
-- an expired challenge is rejected and no token is issued;
-- two different challenges produce different tokens, including two challenges issued in the same
-  millisecond;
-- old-format challenges and old admission tokens follow the chosen migration policy;
-- with Option B, the second answer is rejected, the entry expires at the retention boundary, and
-  a concurrent pair has exactly one winner;
-- with Option C, a store error follows the chosen fail-open or fail-closed policy and is counted;
-- key rotation: an answer issued under the previous generator still works while that generator is
-  configured, and stops working when it is removed.
+Freeze the new token layout with a cross-version fixture before shipping its reader. Give it an
+unambiguous version marker and carry the generator prefix separately. Today's reader selects a
+key by character zero and checks exactly 30 characters. Dispatch by complete format, authenticate
+the identifier, prefix, version and creation time, and fail closed on malformed input or unknown
+versions. Preserve the legacy checksum and time decoder for existing cookies. Use the same parsed
+generator identity when signing and reading `admission0`. Today `verifyHistory` assumes a
+30-character original token and `addHistoryCookie` looks up its first character. Both paths must
+understand both formats before new tokens appear.
 
-The existing `ChallengeTest`, `DeflectorHandlerTest`, `AdmissionRevisitTest` and
-`DeflectorAdmissionExpiryTest` are the starting points. No implementation or test is part of this
-research turn.
+With the first release still issuing legacy cookies, present independently prepared valid cookies
+of each format to a protected route. In `DeflectorAdmissionExpiryTest`, assert the upstream sees
+the exact token, then advance the clock past expiry and expect a challenge. Exercise the future
+skew limit and a damaged tag for each format. In `AdmissionRevisitTest`, carry a legacy original
+through a new admission and a new original through another expiry. Check the original token,
+signed count and request-log headers after a page refresh and after rotation.
+
+### 2. Issue and verify signed challenges in the same release
+
+On an unadmitted GET, `Deflector.outputChallengeHtml` currently places a base-23 timestamp in
+both the 403 page and the host-only HttpOnly cookie. Issue with the first configured generator.
+Authenticate the version, exact hash target, random identifier and issue time with a
+challenge-specific key. Keep the embedded challenge printable ASCII and set only
+`sensepitch-ch` to 300 seconds. The browser hashes the complete string plus decimal nonce and
+sends both by credentialed GET along with telemetry. It checks for the readable admission
+cookie before reloading. A rejected answer displays a refresh prompt.
+
+Verify the entire encoded value, its tag, the signed time and the proof for the signed target.
+Reject a signed difficulty below the receiving site's minimum. A target is a hexadecimal
+prefix, so bind its value as well as its length. Keep cookie consistency separate from proof
+validation. Carry the authenticated generator, time and identifier through the handler to the
+response. Today `verifyChallengeAnswer` discards the timestamp and returns a boolean. Keep
+the existing 400 and 200 responses and record the outcome before writing the response.
+This release can still issue legacy admissions. It authenticates challenge issuance while the
+parent replay item stays open.
+
+Use `ChallengeTest` with a controlled clock to check independent challenges in the same
+millisecond, the five-minute expiry and 30-second future boundary on either side. Test altered
+fields, trailing data, an unknown key, insufficient difficulty and an incorrect proof. At the
+handler, solve the value embedded in the page, check cookie age and flags, and submit it on
+another replica sharing the key. An unsigned page must get 400 without a token. In the Node
+challenge suite, solve a signed-format vector, inspect the decoded GET parameters, and check
+refresh on rejection and reload only after success with a stored cookie.
+[Browser implementation](../../src/main/resources/challenge/files/script.js)
+
+If the proposed base64url envelope is used, specify one canonical spelling per field and reject
+aliases at decode time. The reason is that “multiple base-encoded strings can be decoded to the
+same binary data.” This is a wire-format recommendation derived from section 3.5 of RFC 4648
+(October 2006, read 2026-11-28). [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648#section-3.5)
+
+### 3. Derive the admission at answer verification
+
+Issue the versioned token with the generator selected by the authenticated challenge, including
+after another generator moves to the front. Use a separate admission derivation label, the
+authenticated challenge identity and its signed issue time at token precision. Exclude the
+answer time, nonce, host, replica address, sequence and browser telemetry. The same proof after
+a lost response must return 200 with the identical cookie value. The response sets the same
+token in the admission header for request logging. Cookie validation still applies the site's
+configured admission age and future skew on every request.
+
+In `DeflectorHandlerTest`, issue once and answer without an admission cookie on two independent
+deflectors with different node addresses, clocks and generator order. Assert identical tokens
+and accepted outcomes, also for a different valid nonce. A second challenge issued in the same
+millisecond yields a distinct token. Present the first token repeatedly to a protected route.
+Check shared-key sites accept it and an unrelated secret rejects it. Rotate from A to B with A
+retained, verify an outstanding A challenge and its admission, then remove A and check rejection.
+Include the valid legacy-token fixture from step 1 throughout the migration.
+
+### Deployment boundaries
+
+Install step 1 on every replica before step 3 writes any new token or history. Page issuance,
+browser-compatible encoding and answer verification in step 2 land together. During a rolling
+step 2 deployment, an answer crossing protocol generations receives 400 in either direction.
+Refreshing fetches a fresh page. Repeated cross-version routing can require multiple attempts
+until old endpoints drain. Keep the hard cut on each upgraded verifier. For a cutover without
+that mixed interval, switch traffic between homogeneous pools. Steps 2 and 3 may ship together
+once all token readers are ready. If deployed separately, step 2 replicas can still mint random
+tokens for signed answers until the final step 3 replica takes traffic. Declare the replay item
+complete only after all answer endpoints derive tokens. For rollback, retain dual-format readers
+while issued admissions remain usable.
+
+Distribute a new prefix and secret to all verifying sites before promoting it to first issuer.
+Retain the previous key for at least five minutes plus 30 seconds after last issuance for answers,
+and through the configured admission lifetime and applicable skew for its tokens. Removing it
+also invalidates histories signed by it. Host-only cookies still require a separate transport
+mechanism for use across domains.
+
+### Wire-format choices to settle before shipping readers
+
+- [ ] Freeze the new admission marker, field widths, authentication tag length and signed history
+  framing with legacy and new test vectors. The policy decisions above specify deterministic
+  identity and coexistence. They leave the exact token bytes open.
+- [ ] Freeze the signed envelope and target comparison for different literal hash prefixes of
+  equal or greater strength. Record vectors for equal difficulty across sites, a weaker signed
+  target and a mismatched secret before enabling issuance.
 
 ## Implementations investigated
 
