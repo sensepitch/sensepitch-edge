@@ -193,6 +193,12 @@ done or merged. Items after item 3 build on its deployment check on a local kind
 
 ## Ingress, HTTP
 
+- [ ] Headers sent to the upstream: research what edge proxies add, before more `Sp-` headers
+  are added. One header per property (the new `Sp-Crawler-*`) costs on both sides; a compact
+  form may be better. Questions, scope and bounds in
+  [upstream-headers-draft.md](doc/design/upstream-headers-draft.md).
+  - P3: decide before the `Sp-Crawler-*` headers are released, they are a breaking change
+    already.
 - [ ] Slow and large requests: implement the entries below in order. Research, sources and the
   [implementation plan](doc/design/slow-request-protection-draft.md#implementation-plan), with the
   acceptance test, the compatibility notes and what lands together per entry, are in
