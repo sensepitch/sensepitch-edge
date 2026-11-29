@@ -184,7 +184,7 @@ class ProxyOptionsTest {
   @Test
   void connectionSettings() {
     ConnectionConfig connection =
-        ConnectionConfig.DEFAULT.toBuilder().readTimeoutSeconds(7).build();
+        ConnectionConfig.DEFAULT.toBuilder().receiveTimeoutSeconds(7).build();
     var steps =
         new CompleteTest.Steps()
             .given_initialized_proxy_with(

@@ -84,6 +84,12 @@ admission and bypass together, configured in `protection`, per site or globally.
 legal in a host name: `unknown_host`, `missing_host`, `nil_host`, the `SPECIAL_HOSTS` of
 [`SanitizeHostHandler`](../src/main/java/org/sensepitch/edge/SanitizeHostHandler.java).
 
+**receive, send**: the two directions on a client connection, seen from the edge: the edge
+*receives* the HTTP request (head and body) and *sends* the response. Timeout keys and the
+`phase` values of the timeout counter use them, e.g. `receiveBodyTimeoutSeconds`, because there
+"request" would mean the whole exchange, see **exchange**. Not "ingress" and "egress": ingress is
+the client side as a whole.
+
 **reload**: applying a changed configuration without a restart, see the README section
 "Configuration reload". **State**: everything built from the configuration that a reload replaces,
 [`EdgeState`](../src/main/java/org/sensepitch/edge/EdgeState.java).

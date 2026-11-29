@@ -67,3 +67,8 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   message and the YAML line first. Operators, low importance, the stack trace still has it
   (inferred, not checked in the startup log). From the `configurable-http-decoder-limits` turn,
   2026-11-28.
+- Make the coverage of `ConfigFileWatcher` deterministic: in one of four full gates on the same
+  code its 6 lines and 2 branches were not covered, which dropped the bundle line ratio to 0.9961
+  under the 0.9965 floor (the rerun passed). The watcher's lines run on its own thread, so a test
+  that ends before the thread gets there loses them. Developers, medium importance, a flaky gate
+  hides real failures. From the `single-ingress-timer-simplified-plan` turn, 2026-11-29.

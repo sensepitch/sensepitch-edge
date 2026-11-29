@@ -94,7 +94,7 @@ class MetricsExpositionTest {
     }
     proxyMetrics.countRequestAborted(deflected);
     proxyMetrics.ingressErrorCounter.labelValues("example.com", "upstream", "connect").inc();
-    proxyMetrics.ingressReceiveTimeoutCounter.labelValues("nil_host", "keep_alive").inc(2);
+    proxyMetrics.ingressTimeoutCounter.labelValues("nil_host", "receive_head").inc(2);
     proxyMetrics.countDeflectorRequest(deflected, ProxyMetrics.DeflectorOutcome.CHALLENGE_SENT);
     proxyMetrics.countDeflectorRequest(deflected, ProxyMetrics.DeflectorOutcome.CHALLENGE_SENT);
     proxyMetrics.countDeflectorRequest(deflected, ProxyMetrics.DeflectorOutcome.PASSED);

@@ -32,8 +32,8 @@ public class ProxyStaticNginx {
                     // testing
                     .connection(
                         ConnectionConfig.DEFAULT.toBuilder()
-                            .responseTimeoutSeconds(3)
-                            .readTimeoutSeconds(5)
+                            .httpResponseTimeoutSeconds(3)
+                            .receiveTimeoutSeconds(5)
                             .build())
                     .httpsPort(17443)
                     .ssl(

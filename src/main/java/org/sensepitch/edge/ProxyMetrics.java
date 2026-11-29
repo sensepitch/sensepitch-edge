@@ -277,18 +277,20 @@ public class ProxyMetrics implements HasMultipleMetrics {
               .help("Failed reads of the known crawler zips, the active lists stay")
               .build());
 
-  /// Read timeouts by ingress and phase, `first_request`, `keep_alive`, `after_response` or
-  /// `request_total` (the total time to receive a request body), see [IngressTimeoutHandler]
-  public final Counter ingressReceiveTimeoutCounter =
+  /// Timeouts of the client connection by ingress and phase: `receive_handshake`, `receive_head`,
+  /// `receive_body_idle`, `receive_body_total`, `receive_after_send` or `send_body_idle`, see
+  /// [IngressTimeoutHandler]
+  public final Counter ingressTimeoutCounter =
       metricSet.add(
           Counter.builder()
-              .name("sensepitch_ingress_receive_timeout")
+              .name("sensepitch_ingress_timeout")
+              .help("Timeouts of the client connection by phase, receive or send")
               .labelNames("ingress", "phase")
               .build());
 
-  /// Counts a read timeout, see [IngressTimeoutHandler]
-  public void countReceiveTimeout(ChannelHandlerContext ctx, String phase) {
-    ingressReceiveTimeoutCounter.labelValues(ingress(ctx), phase).inc();
+  /// Counts a timeout of the client connection, see [IngressTimeoutHandler]
+  public void countTimeout(ChannelHandlerContext ctx, String phase) {
+    ingressTimeoutCounter.labelValues(ingress(ctx), phase).inc();
   }
 
   /// Requests by ingress, counted as soon as the request header is received

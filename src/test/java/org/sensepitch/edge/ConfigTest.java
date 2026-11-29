@@ -268,7 +268,7 @@ public class ConfigTest {
   @Test
   public void headSizeLimitsOfTheConnection() {
     ConnectionConfig defaults =
-        Main.parseConfig("listen:\n  connection:\n    readTimeoutSeconds: 5\n")
+        Main.parseConfig("listen:\n  connection:\n    receiveTimeoutSeconds: 5\n")
             .listen()
             .connection();
     assertEquals(4096, defaults.maxInitialLineLength());

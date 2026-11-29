@@ -193,29 +193,16 @@ done or merged. Items after item 3 build on its deployment check on a local kind
 
 ## Ingress, HTTP
 
-- [ ] Headers sent to the upstream: research what edge proxies add, before more `Sp-` headers
-  are added. One header per property (the new `Sp-Crawler-*`) costs on both sides; a compact
-  form may be better. Questions, scope and bounds in
-  [upstream-headers-draft.md](doc/design/upstream-headers-draft.md).
-  - P3: decide before the `Sp-Crawler-*` headers are released, they are a breaking change
-    already.
-- [ ] Slow and large requests: implement the entries below in order. Research, sources and the
-  [implementation plan](doc/design/slow-request-protection-draft.md#implementation-plan), with the
-  acceptance test, the compatibility notes and what lands together per entry, are in
-  [slow-request-protection-draft.md](doc/design/slow-request-protection-draft.md) and
-  [request-body-limit-draft.md](doc/design/request-body-limit-draft.md).
-  - P2. Today (read and measured 2026-11-20 to 2026-11-28): no body limit, the body streams with
-    backpressure (64 KiB water mark); the header (`maxHeaderSize`, 8192 bytes) and request line
-    (`maxInitialLineLength`, 4096) limits are answered 431 and 414 by `DecoderFailureHandler`,
-    outcome `request_too_large`. The head and the keep-alive wait share one total of
-    `readTimeoutSeconds` (30 s), which is also the idle body timeout. `requestTimeoutSeconds`
-    (total body time, phase `request_total`) is `0`, off. The plain HTTP listener has no receive
-    timer at all (read from the code).
-  - The draft needs to be simplified, previous decisions cost too much performance overhead.
-    We need to ensure robust operation, with minimal overhead and additional setup options.
-    - [ ] remove `requestHeadTimeoutSeconds`, one tight timer for the next request header is enough
-    - [ ] make sure timers are efficient and there is only one timer running per request, representing
-      the nearest event
+- [ ] Slow clients and large requests, P2: implement in this order. Each step, its acceptance test
+  and its compatibility note are an entry of the
+  [implementation plan](doc/design/slow-client-protection-draft.md#implementation-plan); open
+  values are marked `[ ]` there and settled when the step starts.
+  - Entry 1: a receive timeout on the plain HTTP listener, which has no timer today.
+  - Entries 3 and 5: bound a slow upload. `receiveBodyTimeoutSeconds` on by default, and a minimum
+    receive body rate of 500 bytes/s after 20 s, phase `receive_body_rate`.
+  - Entries 6 and 7: an optional `maxRequestBodyBytes`, then refuse a body in `GET`, `HEAD` and
+    `DELETE`.
+  - Entry 8: slow read. First a test that reproduces it, then a bound for sending.
 
 - [ ] QUIC support, HTTP/3 to the clients
   - The [benchmark](performance-test/benchmark/README.md) can measure it: `shb` speaks HTTP/3.
@@ -224,6 +211,13 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   - enabled by default, listener gets quic.disable. QuickConfig just has disable for now, maybe we need more protocol options (ideas?)
   - Do some IT tests with a minimal Netty client, if that is possible, shb otherwise
   - Add QUIC to the benchmarks, meaning benchmark needs to run twice the time with HTTP1.1 and QUIC
+
+- [ ] Headers sent to the upstream: research what edge proxies add, before more `Sp-` headers
+  are added. One header per property (the new `Sp-Crawler-*`) costs on both sides; a compact
+  form may be better. Questions, scope and bounds in
+  [upstream-headers-draft.md](doc/design/upstream-headers-draft.md).
+  - P3: decide before the `Sp-Crawler-*` headers are released, they are a breaking change
+    already.
 
 ## Evergreen / Cleanups
 

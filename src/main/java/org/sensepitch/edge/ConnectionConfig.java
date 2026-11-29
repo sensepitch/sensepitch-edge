@@ -2,39 +2,57 @@ package org.sensepitch.edge;
 
 import lombok.Builder;
 
-/// @param readTimeoutSeconds if no input is received for the specified time, the request is aborted
-///   with a status 408 response. The time starts when the TLS handshake was completed. Only
-///   complete HTTP frames are recognized: the request head counts once it is complete, so sending
-///   it byte by byte does not reset the timeout, but every piece of the body does. This timeout
-///   applies also for keep alive connections. A slow upload is bounded by `requestTimeoutSeconds`.
-/// @param writeTimeoutSeconds if the HTTP response or chunked content is not successfully written
-///   within the specified time, the request is aborted. If the upstream server fails to send data
-///   within the timeout, the request is aborted as well.
-/// @param responseTimeoutSeconds if the HTTP response is not arriving within the defined time, the
-///   request is aborted
-/// @param requestTimeoutSeconds total time to receive the body of a request, counted from its
-///   complete head. When the body is not complete by then and no response has started, the request
-///   is aborted with a status 408 response and the connection is closed. Unlike
-///   `readTimeoutSeconds`, receiving does not move it, so a client that trickles the body cannot
-///   hold the connection and an upstream connection open without end. `0` switches it off.
+/// @param receiveTimeoutSeconds the timeout for receiving the HTTP request, the message the client
+///   sends; when it passes, the request is aborted with a status 408 response. It is a total for
+///   the head: the wait for the head and receiving it are one total of this time, from the
+///   connection (the TLS handshake counts into it) or from the end of the previous response on a
+///   keep-alive connection. There is no separate head timeout, and only a complete head counts,
+///   so sending it byte by byte does not move the timeout. For the body it is an idle timeout:
+///   every part moves it, so a slow upload is bounded by `receiveBodyTimeoutSeconds`. The
+///   `Keep-Alive: timeout=` header of a response advertises it.
+/// @param sendTimeoutSeconds the idle timeout for sending the response: when no write of the
+///   response completes within this time, the request is aborted. It also ends a response whose
+///   upstream stops sending data.
+/// @param httpResponseTimeoutSeconds the time from the end of the HTTP request, the message the
+///   client sends, until the HTTP response, the message the client gets, starts. When it has not
+///   started by then, the request is aborted with a status 504 response. It covers neither
+///   receiving the HTTP request nor sending the response, which `sendTimeoutSeconds` bounds, so
+///   it is no timeout for the whole request.
+/// @param receiveBodyTimeoutSeconds the total time to receive the body of the HTTP request, the
+///   message the client sends, counted from its complete head; only for an HTTP request with a
+///   body. When the body is not complete by then and no response has started, the request is
+///   aborted with a status 408 response and the connection is closed. Unlike
+///   `receiveTimeoutSeconds`, receiving does not move it, so a client that trickles the body cannot
+///   hold the connection and an upstream connection open without end. It covers only the body: the
+///   head is bounded by `receiveTimeoutSeconds`, the response by `httpResponseTimeoutSeconds` and
+///   `sendTimeoutSeconds`. `0` switches it off.
 /// @param maxInitialLineLength the longest request line in bytes the HTTP codec accepts, on both
 ///   listeners; a longer one is answered with 414 (TLS listener, see [DecoderFailureHandler]) or
-///   400 (plain HTTP listener). At least 1, default 4096, Netty's default.
+///   400 (plain HTTP listener). At least 1, default 4096, Netty's default. Lowering it does not
+///   really help against attacks, see `maxHeaderSize`.
 /// @param maxHeaderSize the largest request header in bytes, all header lines together, the HTTP
 ///   codec accepts, on both listeners; a larger one is answered with 431 (TLS listener) or 400
-///   (plain HTTP listener). At least 1, default 8192, Netty's default.
+///   (plain HTTP listener). At least 1, default 8192, Netty's default. Lowering this or
+///   `maxInitialLineLength` does not really help against attacks such as Slowloris: on the TLS
+///   listener a client can make the edge buffer one incomplete TLS record of up to 16 KiB of
+///   plaintext before the HTTP codec sees a byte, more than both defaults together. The client
+///   chooses the record size, see `doc/design/slow-client-protection-draft.md`.
 /// @author Jens Wilke
 @Builder(toBuilder = true)
 public record ConnectionConfig(
-    int readTimeoutSeconds,
-    int writeTimeoutSeconds,
-    int responseTimeoutSeconds,
-    int requestTimeoutSeconds,
+    int receiveTimeoutSeconds,
+    int sendTimeoutSeconds,
+    int httpResponseTimeoutSeconds,
+    int receiveBodyTimeoutSeconds,
     int maxInitialLineLength,
     int maxHeaderSize) {
 
   public static final ConnectionConfig DEFAULT =
-      builder().readTimeoutSeconds(30).writeTimeoutSeconds(30).responseTimeoutSeconds(15).build();
+      builder()
+          .receiveTimeoutSeconds(30)
+          .sendTimeoutSeconds(30)
+          .httpResponseTimeoutSeconds(15)
+          .build();
 
   /// Presets the decoder limits so callers can keep specifying only the timeouts they need.
   public static Builder builder() {
@@ -42,9 +60,10 @@ public record ConnectionConfig(
   }
 
   public ConnectionConfig {
-    if (requestTimeoutSeconds < 0) {
+    if (receiveBodyTimeoutSeconds < 0) {
       throw new IllegalArgumentException(
-          "requestTimeoutSeconds must be 0 (off) or positive, was " + requestTimeoutSeconds);
+          "receiveBodyTimeoutSeconds must be 0 (off) or positive, was "
+              + receiveBodyTimeoutSeconds);
     }
     if (maxInitialLineLength < 1) {
       throw new IllegalArgumentException(

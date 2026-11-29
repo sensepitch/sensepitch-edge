@@ -105,7 +105,7 @@ class ResponseTimeoutBDDTest {
                   TestTls.HANDLER,
                   new RequestLoggingHandler(metrics, requestLog.plainText()),
                   new IngressTimeoutHandler(
-                      ConnectionConfig.DEFAULT.toBuilder().responseTimeoutSeconds(30).build(),
+                      ConnectionConfig.DEFAULT.toBuilder().httpResponseTimeoutSeconds(30).build(),
                       metrics),
                   new DownstreamHandler(upstreamConnector, metrics),
                   new ExceptionHandler(metrics))

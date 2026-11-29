@@ -49,8 +49,6 @@ sensepitch_ingress_connections_closed_total 1.0
 # HELP sensepitch_ingress_connections_opened_total Connections opened
 # TYPE sensepitch_ingress_connections_opened_total counter
 sensepitch_ingress_connections_opened_total 2.0
-# TYPE sensepitch_ingress_receive_timeout_total counter
-sensepitch_ingress_receive_timeout_total{ingress="nil_host",phase="keep_alive"} 2.0
 # HELP sensepitch_ingress_request_duration_seconds HTTP total duration of the request from established connection to response received
 # TYPE sensepitch_ingress_request_duration_seconds histogram
 sensepitch_ingress_request_duration_seconds_bucket{ingress="example.com",method="GET",status_code="200",le="0.002"} 1
@@ -181,6 +179,9 @@ sensepitch_ingress_response_size_bytes_bucket{ingress="example.com",le="2097152.
 sensepitch_ingress_response_size_bytes_bucket{ingress="example.com",le="+Inf"} 2
 sensepitch_ingress_response_size_bytes_count{ingress="example.com"} 2
 sensepitch_ingress_response_size_bytes_sum{ingress="example.com"} 200.0
+# HELP sensepitch_ingress_timeout_total Timeouts of the client connection by phase, receive or send
+# TYPE sensepitch_ingress_timeout_total counter
+sensepitch_ingress_timeout_total{ingress="nil_host",phase="receive_head"} 2.0
 # TYPE sensepitch_ip_lookup_errors_total counter
 sensepitch_ip_lookup_errors_total 0.0
 # HELP sensepitch_known_crawlers_rejected_total Failed reads of the known crawler zips, the active lists stay

@@ -152,6 +152,22 @@ Decisions, alternatives and limitations are in
 
 ## Ingress, HTTP
 
+- [ ] Many slow connections from one client address: the timeouts of
+  [slow-client-protection-draft.md](doc/design/slow-client-protection-draft.md) bound how long a
+  connection is held, not how many one address opens. Each waiting connection holds up to about
+  54 KB (draft, "Resources of a waiting connection", measured 2026-11-29).
+  - Scope: a cap on the concurrent connections per client address, checked at accept, before
+    TLS. This is resource protection, not the request rate limiting that README "Non Goals"
+    excludes.
+  - Research first: NGINX `limit_conn`, HAProxy stick tables (`conn_cur`, `src_conn_cur`), Envoy
+    and Caddy.
+  - To settle: NAT, CGNAT and corporate proxies share one address, so the cap must be generous,
+    or count only connections still waiting for a head; IPv6 grouped by prefix (/64), since one
+    host has many addresses; the state per address bounded in memory; the address never a
+    metric label; behind a load balancer the address is the balancer's until PROXY protocol
+    (item 6).
+  - Hooks in at accept, next to `TrackIngressConnectionsHandler`, which counts the open
+    connections already.
 - [ ] HTTP/2 support, downstream
   - P3: scope protocol negotiation, stream lifecycle, backpressure and compatibility tests.
 - [ ] Implement server-timing, https://www.w3.org/TR/server-timing/

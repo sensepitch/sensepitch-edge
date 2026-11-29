@@ -3,7 +3,7 @@
 **Draft, decided, partly implemented.** This is the research for the `TODO.md` entry "limit body
 size for incoming requests" under "Ingress, HTTP", now part of the entry "Slow and large
 requests". The choices are ticked; the remaining work is ordered in "Implementation plan" of
-[slow-request-protection-draft.md](slow-request-protection-draft.md). It covers the request
+[slow-client-protection-draft.md](slow-client-protection-draft.md). It covers the request
 decoding in [`Proxy`](../../src/main/java/org/sensepitch/edge/Proxy.java) (`new HttpServerCodec()`
 in `start()`), the request streaming in
 [`DownstreamHandler`](../../src/main/java/org/sensepitch/edge/DownstreamHandler.java) and
@@ -100,7 +100,7 @@ What happens at the limits:
 
 ### Slow uploads are not bounded
 
-`IngressTimeoutHandler.channelRead` resets (`touch()`) the read timeout (`readTimeoutSeconds`,
+`IngressTimeoutHandler.channelRead` resets (`touch()`) the read timeout (`receiveTimeoutSeconds`,
 default 30 s in `ConnectionConfig.DEFAULT`) for every message before `LastHttpContent`. With the
 experiment above (1 byte gives one `HttpContent`), **inferred, not tested end to end:** a client
 that sends one body byte every 29 s keeps the client connection and an upstream connection open
@@ -211,7 +211,7 @@ proxies have no limit by default and make it opt-in, which matches the project's
 ## Design decisions
 
 Ticked by the maintainer in `TODO.md`; the entries that implement them are numbered in
-"Implementation plan" of [slow-request-protection-draft.md](slow-request-protection-draft.md).
+"Implementation plan" of [slow-client-protection-draft.md](slow-client-protection-draft.md).
 
 ### Default body limit
 
@@ -273,23 +273,24 @@ Not ticked separately; entry 6 of the plan proposes the first two and notes that
 
 ### Slow uploads
 
-- [x] A total time to receive the request, e.g. `listen.connection.requestTimeoutSeconds`,
-  answered with 408, next to the idle `readTimeoutSeconds`.
+- [x] A total time to receive the request, e.g. `listen.connection.receiveBodyTimeoutSeconds`,
+  answered with 408, next to the idle `receiveTimeoutSeconds`.
   Implemented on 2026-11-24 in `IngressTimeoutHandler`: a fixed deadline from the complete head of
   a request with a body, ended by the complete body or by the start of a response. It is counted
-  with phase `request_total` in `sensepitch_ingress_receive_timeout`, the outcome is
+  with phase `receive_body_total` in `sensepitch_ingress_timeout` (named `request_total` in
+  `sensepitch_ingress_receive_timeout` until 2026-11-29), the outcome is
   `request_timeout`. `0` is off and is the default for now; the default is an open choice in
   `TODO.md`. The head stays bounded by the read timeout alone, because the decoder emits it only
   when complete.
   Also add TODO: Additionally. slow upload needs a separate investigation. Normal requests without body 
   should have a more tight timeout. Would an upstream usually give us an error when a body is sent but
   not expected, or, would the body always received?
-  Investigated in [slow-request-protection-draft.md](slow-request-protection-draft.md): the head
+  Investigated in [slow-client-protection-draft.md](slow-client-protection-draft.md): the head
   is already bounded in total by the read timeout, a request without `Content-Length` and
   `Transfer-Encoding` ends with its head, and the options for a tighter head limit and a minimum
   body rate are open choices there.
 - [x] A minimum upload rate after a grace period, 500 bytes/s after 20 s, on by default. How
-  Apache and Caddy do it is in [slow-request-protection-draft.md](slow-request-protection-draft.md);
+  Apache and Caddy do it is in [slow-client-protection-draft.md](slow-client-protection-draft.md);
   entry 5 of the plan.
 - [ ] Only correct the `ConnectionConfig` doc: a body byte does reset the read timeout.
   The doc was corrected together with the total timeout above.
@@ -313,4 +314,4 @@ Not ticked separately; entry 6 of the plan proposes the first two and notes that
 
 ## Planned improvements
 
-The entries are in the `TODO.md` entry "Slow and large requests" under "Ingress, HTTP".
+The entries are in the `TODO.md` entry "Slow clients and large requests" under "Ingress, HTTP".

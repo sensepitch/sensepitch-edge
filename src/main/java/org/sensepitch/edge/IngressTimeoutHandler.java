@@ -17,20 +17,33 @@ import io.netty.handler.codec.http.HttpStatusClass;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.ssl.SslHandshakeCompletionEvent;
 import io.netty.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-/// Watches the request and response pass through and implement timeouts for the request, response
-/// and write. There is only one timeout active at a point in time. The response timeout is actually
-/// a timeout for our upstream. Once the upstream starts responding the handler switches to write
-/// timeout. The write timeout triggers when no write complete any more, which covers upstream and
-/// receiver stalls.
+/// Watches the HTTP request and the response pass through and implements the timeouts of the
+/// client connection: receiving the HTTP request, waiting for the response, sending it. There is
+/// only one timeout active at a point in time. The response timeout is actually a timeout for our
+/// upstream. Once the upstream starts responding the handler switches to the send timeout. The
+/// send timeout triggers when no write completes any more, which covers upstream and receiver
+/// stalls.
+///
+/// Every timeout is counted in [ProxyMetrics#ingressTimeoutCounter] with the phase it ended:
+/// - [#RECEIVE_HANDSHAKE] the TLS handshake was not complete when the receive timeout passed; the
+///   connection is closed without a response, there is no TLS session to send an HTTP answer
+/// - [#RECEIVE_HEAD] waiting for the head of the HTTP request and receiving it, from the connection
+///   or from the end of the previous response; there is no separate head timeout. A connection
+///   with TLS established gets a 408, also when the client has sent no byte of a request yet
+/// - [#RECEIVE_BODY_IDLE] the body stalled for the receive timeout
+/// - [#RECEIVE_BODY_TOTAL] the body was not complete after `receiveBodyTimeoutSeconds`
+/// - [#RECEIVE_AFTER_SEND] the rest of the body after an early response stalled
+/// - [#SEND_BODY_IDLE] no write completed for the send timeout
 ///
 /// It also manages keep-alive, in place of Netty's `HttpServerKeepAliveHandler`, because the
-/// keep-alive decision and the idle read timeout depend on each other. The connection is kept open
-/// after a response only if all of these hold, otherwise the response gets `Connection: close` and
-/// the connection is closed after it:
+/// keep-alive decision and the idle receive timeout depend on each other. The connection is kept
+/// open after a response only if all of these hold, otherwise the response gets `Connection: close`
+/// and the connection is closed after it:
 /// - the request allows it: HTTP/1.1 without `Connection: close`, or HTTP/1.0 with
 ///   `Connection: keep-alive`
 /// - a request with a body (`Content-Length` above 0, or chunked) was received completely before
@@ -45,16 +58,21 @@ import java.util.function.Consumer;
 ///   `HttpServerKeepAliveHandler`
 ///
 /// After such an early response the connection is closed only when the rest of the body was read,
-/// or when the client sends nothing for the read timeout, counted with phase `after_response`.
+/// or when the client sends nothing for the receive timeout, counted with [#RECEIVE_AFTER_SEND].
 /// Closing a socket with unread received data makes the TCP stack send a reset, which may discard
 /// the response at the client before it was read (what NGINX's `lingering_close` avoids).
 ///
-/// The idle read timeout is moved by every part of the request, so it does not bound a body that
-/// is sent slowly. For a request with a body there is a second, fixed deadline next to it,
-/// `requestTimeoutSeconds` from the complete head (see [ConnectionConfig]). When the body is not
-/// complete by then and no final response has started, the client gets a 408 and the connection is
-/// closed, counted with phase `request_total`. A response, including an early one, ends it: from
-/// then on the timeouts of the response apply.
+/// The idle receive timeout is moved by every part of the request, so it does not bound a body
+/// that is sent slowly. For a request with a body the current timer is capped by a fixed deadline,
+/// `receiveBodyTimeoutSeconds` from the complete head (see [ConnectionConfig]). When the body
+/// is not complete by then and no final response has started, the client gets a 408 and the
+/// connection is closed, counted with [#RECEIVE_BODY_TOTAL]. When both are due at once, the idle
+/// timeout wins.
+/// A response, including an early one, ends it: from then on the timeouts of the response apply.
+///
+/// A connection has at most one scheduled timer task at a time, due at the nearest event. A
+/// received part only records its time; when the task runs early, it schedules itself again for
+/// the remaining delay, so a fast stream of parts costs no scheduling.
 ///
 /// Informational responses (1xx, e.g. `100 Continue`) pass through, the final response follows.
 /// HTTP pipelining is not supported, [DownstreamHandler] rejects a request during an exchange.
@@ -72,13 +90,18 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
 
   private static final Consumer<Channel> IGNORE_SHUTDOWN = channel -> {};
 
+  // phase values of the timeout counter, see the class doc
+  static final String RECEIVE_HANDSHAKE = "receive_handshake";
+  static final String RECEIVE_HEAD = "receive_head";
+  static final String RECEIVE_BODY_IDLE = "receive_body_idle";
+  static final String RECEIVE_BODY_TOTAL = "receive_body_total";
+  static final String RECEIVE_AFTER_SEND = "receive_after_send";
+  static final String SEND_BODY_IDLE = "send_body_idle";
+
   private final ConnectionConfig config;
   private final Consumer<Channel> shutdownDelivered;
   private boolean responding = false;
   private TimeoutTask task;
-
-  /// The fixed deadline to receive the body of the current request, or `null`, see the class doc
-  private TimeoutTask requestDeadline;
 
   private final ProxyMetrics proxyMetrics;
 
@@ -105,6 +128,9 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
 
   /// The proxy shuts down, the connection closes after the current response
   private boolean closing;
+
+  /// The TLS handshake succeeded, so a timeout can be answered with a 408
+  private boolean tlsEstablished;
 
   public IngressTimeoutHandler(ConnectionConfig config, ProxyMetrics proxyMetrics) {
     this(config, proxyMetrics, IGNORE_SHUTDOWN);
@@ -143,18 +169,29 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
       return;
     }
     task =
-        new TimeoutTask(ctx, config.readTimeoutSeconds()) {
+        new TimeoutTask(ctx, config.receiveTimeoutSeconds()) {
           @Override
           public void fire() {
-            answerRequestTimeout(ctx, "first_request");
+            if (!tlsEstablished) {
+              proxyMetrics.countTimeout(ctx, RECEIVE_HANDSHAKE);
+              ctx.close();
+              return;
+            }
+            answerRequestTimeout(ctx, receiveIdlePhase());
           }
         };
+  }
+
+  /// The phase of the idle receive timeout, which runs on from the wait for the head into the
+  /// body: the body has its own phase once the head announced one
+  private String receiveIdlePhase() {
+    return receiving ? RECEIVE_BODY_IDLE : RECEIVE_HEAD;
   }
 
   /// Counts a receive timeout of the phase, then answers 408 and closes the connection. Used by
   /// the timeouts that end an exchange whose HTTP request the client did not send in time.
   private void answerRequestTimeout(ChannelHandlerContext ctx, String phase) {
-    proxyMetrics.countReceiveTimeout(ctx, phase);
+    proxyMetrics.countTimeout(ctx, phase);
     RequestLoggingHandler.reportOutcome(ctx, RequestOutcome.REQUEST_TIMEOUT);
     FullHttpResponse response =
         new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.REQUEST_TIMEOUT);
@@ -165,21 +202,22 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
   @Override
   public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
     task.cancel();
-    cancelRequestDeadline();
     super.handlerRemoved(ctx);
   }
 
   @Override
   public void channelInactive(ChannelHandlerContext ctx) throws Exception {
     task.cancel();
-    cancelRequestDeadline();
     super.channelInactive(ctx);
   }
 
-  /// On shutdown an idle connection is closed at once, a busy one after its response, see
-  /// [TrackIngressConnectionsHandler#drain()]
+  /// Notes a successful TLS handshake, see [#RECEIVE_HANDSHAKE]. On shutdown an idle connection is
+  /// closed at once, a busy one after its response, see [TrackIngressConnectionsHandler#drain()]
   @Override
   public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+    if (evt instanceof SslHandshakeCompletionEvent completion && completion.isSuccess()) {
+      tlsEstablished = true;
+    }
     if (evt != TrackIngressConnectionsHandler.ShutdownEvent.SHUTDOWN) {
       super.userEventTriggered(ctx, evt);
       return;
@@ -198,11 +236,14 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
       responding = false;
       receiving = hasBody(request);
       requestKeepAlive = HttpUtil.isKeepAlive(request);
-      startRequestDeadline(ctx);
+      if (receiving && config.receiveBodyTimeoutSeconds() > 0) {
+        task.cap(
+            config.receiveBodyTimeoutSeconds(),
+            () -> answerRequestTimeout(ctx, RECEIVE_BODY_TOTAL));
+      }
     }
     if (msg instanceof LastHttpContent) {
       receiving = false;
-      cancelRequestDeadline();
       if (closeAfterRequest) {
         // DownstreamHandler drops the rest of the body of an ended exchange
         super.channelRead(ctx, msg);
@@ -213,7 +254,7 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
     if (!responding && msg instanceof LastHttpContent) {
       task.cancel();
       task =
-          new TimeoutTask(ctx, config.responseTimeoutSeconds()) {
+          new TimeoutTask(ctx, config.httpResponseTimeoutSeconds()) {
             @Override
             public void fire() {
               RequestLoggingHandler.reportOutcome(ctx, RequestOutcome.UPSTREAM_TIMEOUT);
@@ -225,31 +266,6 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
       task.touch();
     }
     super.channelRead(ctx, msg);
-  }
-
-  /// Starts the fixed deadline for the body of a request that announces one, if configured, see the
-  /// class doc. A deadline left from an earlier request is cancelled first.
-  private void startRequestDeadline(ChannelHandlerContext ctx) {
-    cancelRequestDeadline();
-    if (!receiving || config.requestTimeoutSeconds() == 0) {
-      return;
-    }
-    requestDeadline =
-        new TimeoutTask(ctx, config.requestTimeoutSeconds()) {
-          @Override
-          public void fire() {
-            answerRequestTimeout(ctx, "request_total");
-          }
-        };
-  }
-
-  /// Ends the deadline of [#startRequestDeadline], when the body is complete, the response starts
-  /// or the connection ends
-  private void cancelRequestDeadline() {
-    if (requestDeadline != null) {
-      requestDeadline.cancel();
-      requestDeadline = null;
-    }
   }
 
   @Override
@@ -284,15 +300,15 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
             .headers()
             .set(
                 LegacyHeaderNames.KEEP_ALIVE,
-                "timeout=" + config.readTimeoutSeconds() + ", max=123");
+                "timeout=" + config.receiveTimeoutSeconds() + ", max=123");
         response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
       }
-      cancelRequestDeadline();
       task.cancel();
       task =
-          new TimeoutTask(ctx, config.writeTimeoutSeconds()) {
+          new TimeoutTask(ctx, config.sendTimeoutSeconds()) {
             @Override
             public void fire() {
+              proxyMetrics.countTimeout(ctx, SEND_BODY_IDLE);
               RequestLoggingHandler.reportOutcome(ctx, RequestOutcome.RESPONSE_WRITE_TIMEOUT);
               ctx.fireExceptionCaught(new WriteTimeoutException());
             }
@@ -312,10 +328,10 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
                     closeAfterRequest = true;
                     task.cancel();
                     task =
-                        new TimeoutTask(ctx, config.readTimeoutSeconds()) {
+                        new TimeoutTask(ctx, config.receiveTimeoutSeconds()) {
                           @Override
                           public void fire() {
-                            proxyMetrics.countReceiveTimeout(ctx, "after_response");
+                            proxyMetrics.countTimeout(ctx, RECEIVE_AFTER_SEND);
                             ctx.close();
                           }
                         };
@@ -329,10 +345,10 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
                   idle = true;
                   task.cancel();
                   task =
-                      new TimeoutTask(ctx, config.readTimeoutSeconds()) {
+                      new TimeoutTask(ctx, config.receiveTimeoutSeconds()) {
                         @Override
                         public void fire() {
-                          answerRequestTimeout(ctx, "keep_alive");
+                          answerRequestTimeout(ctx, receiveIdlePhase());
                         }
                       };
                 });
@@ -361,21 +377,50 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
         || response.status().code() == HttpResponseStatus.NO_CONTENT.code();
   }
 
+  /// The one timer of a connection: an idle deadline, `timeoutSeconds` after the last
+  /// [#touch], optionally capped by a fixed deadline with its own action, see [#cap]. At most one
+  /// future is scheduled, at the nearer of the two deadlines or earlier; a run before the deadline
+  /// schedules the rest of the delay.
   private abstract static class TimeoutTask implements Runnable {
     private final ChannelHandlerContext ctx;
     private final long timeoutNs;
     private long lastTimeActiveNs;
     private ScheduledFuture<?> future;
 
+    /// Time the scheduled future runs, valid while `future` is set
+    private long scheduledNs;
+
+    /// Action of the cap, or `null` when the timer is not capped
+    private Runnable capFire;
+
+    /// The fixed deadline of the cap, valid while `capFire` is set
+    private long capNs;
+
     TimeoutTask(ChannelHandlerContext ctx, long timeoutSeconds) {
       this.ctx = ctx;
       this.timeoutNs = TimeUnit.SECONDS.toNanos(timeoutSeconds);
-      lastTimeActiveNs = ctx.executor().ticker().nanoTime();
+      lastTimeActiveNs = now();
       schedule();
     }
 
+    private long now() {
+      return ctx.executor().ticker().nanoTime();
+    }
+
     private void touch() {
-      lastTimeActiveNs = ctx.executor().ticker().nanoTime();
+      lastTimeActiveNs = now();
+    }
+
+    /// Caps the timer by a fixed deadline `seconds` from now, which [#touch] does not move. When it
+    /// is due, `fire` runs instead of [#fire]. The future is moved only when the cap is nearer
+    /// than the time it is scheduled for.
+    private void cap(long seconds, Runnable fire) {
+      capNs = now() + TimeUnit.SECONDS.toNanos(seconds);
+      capFire = fire;
+      if (capNs - scheduledNs < 0) {
+        cancel();
+        schedule();
+      }
     }
 
     private void cancel() {
@@ -385,16 +430,18 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
       }
     }
 
-    private long delayNs() {
-      long now = ctx.executor().ticker().nanoTime();
+    /// The nearer of the idle deadline and the cap
+    private long deadlineNs() {
       long deadline = lastTimeActiveNs + timeoutNs;
-      long delayNs = deadline - now;
-      // long delaySeconds = TimeUnit.NANOSECONDS.toSeconds(delayNs);
-      return delayNs;
+      if (capFire != null && capNs - deadline < 0) {
+        return capNs;
+      }
+      return deadline;
     }
 
     private void schedule() {
-      future = ctx.executor().schedule(this, delayNs(), TimeUnit.NANOSECONDS);
+      scheduledNs = deadlineNs();
+      future = ctx.executor().schedule(this, scheduledNs - now(), TimeUnit.NANOSECONDS);
     }
 
     @Override
@@ -404,12 +451,17 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
       if (!ctx.channel().isOpen()) {
         return;
       }
-      long delayNs = delayNs();
-      if (delayNs <= 0L) {
-        future = null;
+      long now = now();
+      if (deadlineNs() - now > 0) {
+        schedule();
+        return;
+      }
+      future = null;
+      if (lastTimeActiveNs + timeoutNs - now <= 0) {
         fire();
       } else {
-        future = ctx.executor().schedule(this, delayNs, TimeUnit.NANOSECONDS);
+        // due, but not idle: the cap is due
+        capFire.run();
       }
     }
 

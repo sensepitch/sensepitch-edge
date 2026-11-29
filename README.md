@@ -124,23 +124,44 @@ parked for later.
 Robust keep alive is a bit different from what the HTTP/1.1 standard defines.
 
 A connection stays open after a response when the client asked for keep-alive and the response
-length is known; the response then carries `Keep-Alive: timeout=<readTimeoutSeconds>`. If the
+length is known; the response then carries `Keep-Alive: timeout=<receiveTimeoutSeconds>`. If the
 response starts before the client has sent the complete request body, e.g. an early `413` of the
 upstream, it carries `Connection: close`, and the connection is closed once the rest of the body
-arrived or after the read timeout. The rules are in the doc of `IngressTimeoutHandler`.
+arrived or after the receive timeout. The rules are in the doc of `IngressTimeoutHandler`.
 
-The timeouts are set in `listen.connection` (`ConnectionConfig`). `readTimeoutSeconds` is an idle
-timeout: every part of a request body moves it, so it does not bound a slow upload.
-`requestTimeoutSeconds` is the total time to receive a request body, counted from the complete
-request head; a client that has not sent the whole body by then, and has no response yet, gets a
-`408` and the connection is closed. It is `0`, off, by default.
+The timeouts are set in `listen.connection` (`ConnectionConfig`). They name the direction on the
+client connection: the edge *receives* the HTTP request, the message the client sends, and
+*sends* the response.
+
+- `receiveTimeoutSeconds` (default 30): the head of the HTTP request has no timeout of its own,
+  the wait for it and receiving it are one total of this time, from the connection or from the
+  end of the previous response. For the body it is an idle timeout: every part of the body moves
+  it, so it does not bound a slow upload.
+- `receiveBodyTimeoutSeconds`: the total time to receive the body, counted from the complete head;
+  a client that has not sent the whole body by then, and has no response yet, gets a `408` and
+  the connection is closed. It is `0`, off, by default.
+- `httpResponseTimeoutSeconds` (default 15): the time from the end of the HTTP request until the
+  response starts; then the client gets a `504`.
+- `sendTimeoutSeconds` (default 30): an idle timeout for sending the response.
+
+None of them bounds the whole request. Every timeout is counted in
+[`sensepitch_ingress_timeout_total`](#sensepitch_ingress_timeout_totalingressphase).
+
+Renamed on 2026-11-29, change existing configurations and environment variables:
+`readTimeoutSeconds` is `receiveTimeoutSeconds`, `writeTimeoutSeconds` is `sendTimeoutSeconds`,
+`requestTimeoutSeconds` is `receiveBodyTimeoutSeconds` and `responseTimeoutSeconds` is
+`httpResponseTimeoutSeconds`.
 
 `maxInitialLineLength` (default 4096 bytes) and `maxHeaderSize` (default 8192 bytes, all header
 lines together) limit the request head on both listeners. On the TLS listener a longer request line
 gets `414` and a larger header `431`, outcome `request_too_large`; the plain HTTP listener answers
 both with `400`. Large cookies or tokens may need a higher `maxHeaderSize`; other proxies refuse at
 9000 (NGINX) to 70000 bytes (Envoy), see
-[request-body-limit-draft.md](doc/design/request-body-limit-draft.md).
+[request-body-limit-draft.md](doc/design/request-body-limit-draft.md). Lowering the limits gives
+no real protection against attacks such as Slowloris, which sends the head slowly. On the TLS
+listener a client can make the edge buffer one incomplete TLS record of up to 16 KiB before the
+head is even decoded, more than the two defaults together. See
+[slow-client-protection-draft.md](doc/design/slow-client-protection-draft.md).
 
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/408
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Keep-Alive
@@ -243,6 +264,25 @@ ingress.
 The share of failed requests is the rate of all outcomes except `completed`, divided by the rate
 of all outcomes. `upstream_*` points to the upstream, `request_timeout`, `request_too_large`,
 `response_write_timeout` and `client_aborted` to the client.
+
+### `sensepitch_ingress_timeout_total{ingress="...",phase="..."}`
+
+Timeouts of the client connection, by `ingress` and `phase`, see
+[HTTP 1.1 Connection Management](#http-11-connection-management-with-keep-alive):
+
+| Phase | The client did not … in time |
+| --- | --- |
+| `receive_handshake` | complete the TLS handshake; the connection is closed without a response |
+| `receive_head` | send the head of the HTTP request, answered with `408`; also counts idle keep-alive connections and preconnects |
+| `receive_body_idle` | send the next part of the body (`receiveTimeoutSeconds`) |
+| `receive_body_total` | send the whole body (`receiveBodyTimeoutSeconds`) |
+| `receive_after_send` | send the rest of the body after an early response, the connection is closed |
+| `send_body_idle` | take the next part of the response (`sendTimeoutSeconds`) |
+
+Renamed on 2026-11-29 from `sensepitch_ingress_receive_timeout_total`, whose phases were
+`first_request` and `keep_alive` (now `receive_head`, or `receive_body_idle` for a stalled body),
+`request_total` (now `receive_body_total`) and `after_response` (now `receive_after_send`).
+`send_body_idle` is new; such a request has the outcome `response_write_timeout`.
 
 ### `sensepitch_fallback_responses_total{ingress="...",upstream_status="..."}`
 

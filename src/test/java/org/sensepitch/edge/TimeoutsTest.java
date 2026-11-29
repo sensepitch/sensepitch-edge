@@ -4,6 +4,12 @@ import static io.netty.util.concurrent.Ticker.newMockTicker;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_AFTER_SEND;
+import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_BODY_IDLE;
+import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_BODY_TOTAL;
+import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_HANDSHAKE;
+import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_HEAD;
+import static org.sensepitch.edge.IngressTimeoutHandler.SEND_BODY_IDLE;
 
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
@@ -25,9 +31,12 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.util.concurrent.AbstractScheduledEventExecutor;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.MockTicker;
 import io.netty.util.concurrent.Promise;
+import java.lang.reflect.Field;
+import java.util.Collection;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
@@ -45,10 +54,10 @@ class TimeoutsTest {
 
   ConnectionConfig cfg =
       ConnectionConfig.builder()
-          .readTimeoutSeconds(10)
-          .writeTimeoutSeconds(20)
-          .responseTimeoutSeconds(30)
-          .requestTimeoutSeconds(25)
+          .receiveTimeoutSeconds(10)
+          .sendTimeoutSeconds(20)
+          .httpResponseTimeoutSeconds(30)
+          .receiveBodyTimeoutSeconds(25)
           .build();
 
   ProxyMetrics proxyMetrics = new ProxyMetrics();
@@ -71,10 +80,15 @@ class TimeoutsTest {
 
   /// The ingress pipeline under test with the connection configuration
   private EmbeddedChannel ingressChannel(ConnectionConfig config) {
+    return ingressChannel(config, TestTls.HANDLER);
+  }
+
+  /// The ingress pipeline under test with the connection configuration and the TLS stand-in
+  private EmbeddedChannel ingressChannel(ConnectionConfig config, TlsSessionHandler tls) {
     return EmbeddedChannel.builder()
         .ticker(ticker)
         .handlers(
-            TestTls.HANDLER,
+            tls,
             new RequestLoggingHandler(proxyMetrics, requestLog),
             new IngressTimeoutHandler(config, proxyMetrics),
             new DownstreamHandler(new MockUpstream(), proxyMetrics),
@@ -88,25 +102,41 @@ class TimeoutsTest {
     ingressChannel = ingressChannel(config);
   }
 
+  /// With TLS established, a connection that sends no byte of a request gets a 408, also a
+  /// preconnect of a browser (maintainer, 2026-11-29)
   @Test
   public void test408ResponseWhenTimeoutBeforeRequestReceived() {
     assertThat(ingressChannel.isActive()).isTrue();
     ticker.advance(9, SECONDS);
     rattle();
-    assertThat(receiveTimeouts(SanitizeHostHandler.NIL_HOST, "first_request")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(0);
     ticker.advance(1, SECONDS);
     rattle();
-    assertThat(receiveTimeouts(SanitizeHostHandler.NIL_HOST, "first_request")).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(1);
     assertThat(ingressChannel.isActive()).isFalse();
     HttpResponse response = ingressChannel.readOutbound();
     assertThat(response.status().code()).isEqualTo(408);
     assertThat(response.headers().toString()).contains("connection: close");
   }
 
-  /// An idle connection closed before its read timeout neither sends a 408 nor counts a
-  /// `first_request` receive timeout: closing cancels the pending timer in `channelInactive`.
+  /// Before the TLS handshake is complete there is no HTTP to answer with: the receive timeout
+  /// closes the connection without a response, counted as a handshake timeout
   @Test
-  public void closeIdleConnectionBeforeReadTimeout() {
+  public void timeoutBeforeTlsHandshakeClosesWithoutResponse() {
+    ingressChannel.close();
+    ingressChannel = ingressChannel(cfg, TestTls.BEFORE_HANDSHAKE);
+    ticker.advance(10, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat((Object) ingressChannel.readOutbound()).isNull();
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HANDSHAKE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(0);
+  }
+
+  /// An idle connection closed before its receive timeout neither sends a 408 nor counts a
+  /// `receive_head` timeout: closing cancels the pending timer in `channelInactive`.
+  @Test
+  public void closeIdleConnectionBeforeReceiveTimeout() {
     assertThat(ingressChannel.isActive()).isTrue();
     ticker.advance(9, SECONDS);
     rattle();
@@ -115,11 +145,11 @@ class TimeoutsTest {
     assertThat(ingressChannel.isActive()).isFalse();
     ticker.advance(1, SECONDS);
     rattle();
-    assertThat(receiveTimeouts(SanitizeHostHandler.NIL_HOST, "first_request")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(0);
     assertThat((Object) ingressChannel.readOutbound()).isNull();
   }
 
-  /// A read timeout that becomes due after the channel closed but before `channelInactive` has
+  /// A receive timeout that becomes due after the channel closed but before `channelInactive` has
   /// cancelled the timer neither sends a 408 nor counts a `first_request` receive timeout. Netty
   /// fires `channelInactive` in a later event-loop task than the close, so the timer can run in
   /// between. The close future listener runs inside that window: the channel is closed and the
@@ -142,13 +172,13 @@ class TimeoutsTest {
     assertThat(openInWindow).isFalse();
     // the due timer ran in the window and did not reschedule itself
     assertThat(nextScheduledInWindow).hasValue(-1);
-    assertThat(receiveTimeouts(SanitizeHostHandler.NIL_HOST, "first_request")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(0);
     assertThat((Object) ingressChannel.readOutbound()).isNull();
     assertThat(requestLogCapture.outcomes()).doesNotContain(RequestOutcome.REQUEST_TIMEOUT);
     assertThat(logs.entries()).isEmpty();
   }
 
-  /// After a response with keep alive the client has the read timeout to send the next request,
+  /// After a response with keep alive the client has the receive timeout to send the next request,
   /// otherwise the connection is closed with 408. This happens for every idle keep-alive
   /// connection.
   @Test
@@ -166,14 +196,13 @@ class TimeoutsTest {
     response = ingressChannel.readOutbound();
     assertThat(response.status().code()).isEqualTo(408);
     assertThat(response.headers().toString()).contains("connection: close");
-    assertThat(receiveTimeouts(SanitizeHostHandler.NIL_HOST, "keep_alive")).isEqualTo(1);
-    assertThat(receiveTimeouts(SanitizeHostHandler.NIL_HOST, "first_request")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(1);
   }
 
   /// Receiving a part of the request moves the deadline, the timeout is rescheduled instead of
   /// firing when the original deadline passes.
   @Test
-  public void receivingExtendsReadTimeout() {
+  public void receivingExtendsReceiveTimeout() {
     ticker.advance(5, SECONDS);
     rattle();
     // headers only, the request is not complete, the upstream stays silent
@@ -190,7 +219,7 @@ class TimeoutsTest {
     assertThat(ingressChannel.isActive()).isFalse();
     HttpResponse response = ingressChannel.readOutbound();
     assertThat(response.status().code()).isEqualTo(408);
-    assertThat(receiveTimeouts(SanitizeHostHandler.MISSING_HOST, "first_request")).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_HEAD)).isEqualTo(1);
     // the request headers were received, so the request is logged
     assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.REQUEST_TIMEOUT);
   }
@@ -263,10 +292,10 @@ class TimeoutsTest {
         .isEqualTo(expected);
   }
 
-  /// Read timeouts of the ingress and phase. The ingress is `nil_host` when no request was read,
+  /// Timeouts of the ingress and phase. The ingress is `nil_host` when no request was read,
   /// otherwise `missing_host`, the test requests have no host header.
-  long receiveTimeouts(String ingress, String phase) {
-    return proxyMetrics.ingressReceiveTimeoutCounter.labelValues(ingress, phase).getLongValue();
+  long timeouts(String ingress, String phase) {
+    return proxyMetrics.ingressTimeoutCounter.labelValues(ingress, phase).getLongValue();
   }
 
   /// The metric counts the outcome of the request log, see [ProxyMetrics#countRequestOutcome]. The
@@ -325,6 +354,7 @@ class TimeoutsTest {
     // logged when the connection closes, the timeout was reported first
     assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.RESPONSE_WRITE_TIMEOUT);
     assertOutcomeCount(RequestOutcome.RESPONSE_WRITE_TIMEOUT, 1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(1);
     assertErrorCount("responding", "timeout", 1);
     assertErrorCount("responding", "other", 0);
   }
@@ -346,11 +376,11 @@ class TimeoutsTest {
     ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(BODY)));
     ticker.advance(9, SECONDS);
     rattle();
-    assertThat(ingressChannel.isActive()).as("receiving moves the read timeout").isTrue();
+    assertThat(ingressChannel.isActive()).as("receiving moves the receive timeout").isTrue();
     ingressChannel.writeInbound(new DefaultLastHttpContent(Unpooled.wrappedBuffer(BODY)));
     assertThat(ingressChannel.isActive()).isFalse();
     assertThat((Object) ingressChannel.readOutbound()).isNull();
-    assertThat(receiveTimeouts(SanitizeHostHandler.NIL_HOST, "after_response")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_AFTER_SEND)).isEqualTo(0);
     assertThat(requestLogCapture.lines())
         .singleElement()
         .asString()
@@ -358,7 +388,7 @@ class TimeoutsTest {
   }
 
   /// After an early response the client stops sending the body: the connection is closed after the
-  /// read timeout, without a 408, the request was answered already.
+  /// receive timeout, without a 408, the request was answered already.
   @Test
   public void earlyResponseThenClientStalls() {
     ingressChannel.writeInbound(requestWithBody("/early-response", false));
@@ -373,8 +403,8 @@ class TimeoutsTest {
     assertThat(ingressChannel.isActive()).isFalse();
     assertThat((Object) ingressChannel.readOutbound()).isNull();
     // the request was logged, so like a keep-alive timeout it counts for the TLS server name
-    assertThat(receiveTimeouts(SanitizeHostHandler.NIL_HOST, "after_response")).isEqualTo(1);
-    assertThat(receiveTimeouts(SanitizeHostHandler.NIL_HOST, "keep_alive")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_AFTER_SEND)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(0);
     assertThat(requestLogCapture.outcomes())
         .hasSize(1)
         .doesNotContain(RequestOutcome.REQUEST_TIMEOUT);
@@ -538,13 +568,16 @@ class TimeoutsTest {
     assertThat(ingressChannel.isActive()).isFalse();
   }
 
-  /// A client that sends the body one byte at a time, each before the read timeout, gets a 408 when
-  /// the total request timeout passes: the bytes move the read timeout but not that deadline.
+  /// A client that sends the body one byte at a time, each before the receive timeout, gets a 408
+  /// when the total body timeout passes: the bytes move the receive timeout but not that deadline.
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   public void trickledBodyGetsRequestTimeout(boolean chunked) {
     ingressChannel.writeInbound(requestWithBody("/no-response", chunked, 3));
+    // the cap of the body moves the one timer of the connection, it adds none
+    assertThat(scheduledTasks()).isEqualTo(1);
     trickle(2);
+    assertThat(scheduledTasks()).isEqualTo(1);
     ticker.advance(6, SECONDS);
     rattle();
     // at 24 s, one second before the deadline
@@ -558,19 +591,20 @@ class TimeoutsTest {
     HttpResponse response = ingressChannel.readOutbound();
     assertThat(response.status()).isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
     assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
-    assertThat(receiveTimeouts(SanitizeHostHandler.MISSING_HOST, "request_total")).isEqualTo(1);
-    assertThat(receiveTimeouts(SanitizeHostHandler.MISSING_HOST, "first_request")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_HEAD)).isEqualTo(0);
     assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.REQUEST_TIMEOUT);
     assertOutcomeCount(RequestOutcome.REQUEST_TIMEOUT, 1);
   }
 
-  /// A body completed before the total request timeout ends it, the response timeout follows
+  /// A body completed before the total body timeout ends it, the response timeout follows
   @Test
   public void completeBodyBeforeRequestTimeoutThenResponseTimeout() {
     ingressChannel.writeInbound(requestWithBody("/no-response", false, 2));
     trickle(2);
     // at 18 s the body is complete, the response timeout of 30 s runs until 48 s
     ingressChannel.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+    assertThat(scheduledTasks()).isEqualTo(1);
     ticker.advance(29, SECONDS);
     rattle();
     assertThat(ingressChannel.isActive()).isTrue();
@@ -581,14 +615,14 @@ class TimeoutsTest {
     assertThat(response.status()).isEqualTo(HttpResponseStatus.GATEWAY_TIMEOUT);
     assertThat(ingressChannel.isActive()).isFalse();
     assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.UPSTREAM_TIMEOUT);
-    assertThat(receiveTimeouts(SanitizeHostHandler.MISSING_HOST, "request_total")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(0);
   }
 
-  /// `requestTimeoutSeconds` 0 switches the total request timeout off, a body may take any time
-  /// as long as each part arrives within the read timeout
+  /// `receiveBodyTimeoutSeconds` 0 switches the total body timeout off, a body may take any
+  /// time as long as each part arrives within the receive timeout
   @Test
   public void requestTimeoutZeroIsOff() {
-    useConfig(cfg.toBuilder().requestTimeoutSeconds(0).build());
+    useConfig(cfg.toBuilder().receiveBodyTimeoutSeconds(0).build());
     ingressChannel.writeInbound(requestWithBody("/empty-length", true, 12));
     trickle(12);
     assertThat(ingressChannel.isActive()).isTrue();
@@ -598,15 +632,15 @@ class TimeoutsTest {
     HttpResponse response = ingressChannel.readOutbound();
     assertThat(response.status()).isEqualTo(HttpResponseStatus.OK);
     assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("keep-alive");
-    assertThat(receiveTimeouts(SanitizeHostHandler.MISSING_HOST, "request_total")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(0);
   }
 
-  /// A request without a body gets no total request timeout, its incomplete head is bounded by
-  /// the read timeout alone. The total timeout here is shorter than the read timeout, so it would
+  /// A request without a body gets no total body timeout, its incomplete head is bounded by the
+  /// receive timeout alone. The total timeout here is shorter than the receive timeout, so it would
   /// fire first.
   @Test
   public void requestWithoutBodyHasNoRequestTimeout() {
-    useConfig(cfg.toBuilder().requestTimeoutSeconds(5).build());
+    useConfig(cfg.toBuilder().receiveBodyTimeoutSeconds(5).build());
     ingressChannel.writeInbound(
         new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/no-response"));
     ticker.advance(9, SECONDS);
@@ -617,12 +651,12 @@ class TimeoutsTest {
     assertThat(ingressChannel.isActive()).isFalse();
     assertThat(((HttpResponse) ingressChannel.readOutbound()).status())
         .isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
-    assertThat(receiveTimeouts(SanitizeHostHandler.MISSING_HOST, "first_request")).isEqualTo(1);
-    assertThat(receiveTimeouts(SanitizeHostHandler.MISSING_HOST, "request_total")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_HEAD)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(0);
   }
 
-  /// A response that starts before the body is complete ends the total request timeout: the
-  /// request is answered, the rest of the body is read under the read timeout, see
+  /// A response that starts before the body is complete ends the total body timeout: the
+  /// request is answered, the rest of the body is read under the receive timeout, see
   /// [#earlyResponseClosesConnectionAfterTheBody]
   @Test
   public void earlyResponseEndsRequestTimeout() {
@@ -632,25 +666,95 @@ class TimeoutsTest {
     assertThat(response.status()).isEqualTo(HttpResponseStatus.OK);
     // until 27 s, past the deadline of 25 s
     trickle(3);
+    assertThat(scheduledTasks()).isEqualTo(1);
     assertThat(ingressChannel.isActive()).isTrue();
     assertThat((Object) ingressChannel.readOutbound()).isNull();
     ingressChannel.writeInbound(new DefaultLastHttpContent(Unpooled.wrappedBuffer(BODY)));
     assertThat(ingressChannel.isActive()).isFalse();
     assertThat((Object) ingressChannel.readOutbound()).isNull();
-    assertThat(receiveTimeouts(SanitizeHostHandler.MISSING_HOST, "request_total")).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(0);
     assertThat(requestLogCapture.outcomes()).doesNotContain(RequestOutcome.REQUEST_TIMEOUT);
   }
 
-  /// The total request timeout is off by default, and a negative value is rejected
+  /// A body that stalls gets the receive timeout, which is nearer than the cap of the body, with
+  /// the phase of the idle body, not of the head it follows
   @Test
-  public void requestTimeoutDefaultOffAndNegativeRejected() {
-    assertThat(ConnectionConfig.DEFAULT.requestTimeoutSeconds()).isZero();
-    assertThatIllegalArgumentException()
-        .isThrownBy(() -> cfg.toBuilder().requestTimeoutSeconds(-1).build())
-        .withMessageContaining("requestTimeoutSeconds");
+  public void stalledBodyGetsReceiveTimeoutBeforeRequestTimeout() {
+    ingressChannel.writeInbound(requestWithBody("/no-response", false, 2));
+    trickle(1);
+    ticker.advance(9, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(((HttpResponse) ingressChannel.readOutbound()).status())
+        .isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_HEAD)).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(0);
+    assertThat(scheduledTasks()).isZero();
   }
 
-  /// Sends the given number of body bytes, one every 9 s, within the read timeout of 10 s
+  /// A total body timeout shorter than the receive timeout moves the scheduled timer forward, the
+  /// body gets its 408 at the cap, although the receive timeout is not due
+  @Test
+  public void requestTimeoutShorterThanReceiveTimeout() {
+    useConfig(cfg.toBuilder().receiveBodyTimeoutSeconds(5).build());
+    ticker.advance(3, SECONDS);
+    rattle();
+    ingressChannel.writeInbound(requestWithBody("/no-response", true));
+    assertThat(scheduledTasks()).isEqualTo(1);
+    ticker.advance(4, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(((HttpResponse) ingressChannel.readOutbound()).status())
+        .isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_HEAD)).isEqualTo(0);
+  }
+
+  /// The cap and the receive timeout due at the same time: the receive timeout wins and the timeout
+  /// is counted once. When the cap was a timer of its own, both ran and both phases were counted.
+  @Test
+  public void requestTimeoutAndReceiveTimeoutDueTogether() {
+    useConfig(cfg.toBuilder().receiveBodyTimeoutSeconds(10).build());
+    ingressChannel.writeInbound(requestWithBody("/no-response", false, 2));
+    ticker.advance(10, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(0);
+  }
+
+  /// The total body timeout is off by default, and a negative value is rejected
+  @Test
+  public void requestTimeoutDefaultOffAndNegativeRejected() {
+    assertThat(ConnectionConfig.DEFAULT.receiveBodyTimeoutSeconds()).isZero();
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> cfg.toBuilder().receiveBodyTimeoutSeconds(-1).build())
+        .withMessageContaining("receiveBodyTimeoutSeconds");
+  }
+
+  /// The tasks scheduled on the event loop of the ingress channel, which only the timer of
+  /// [IngressTimeoutHandler] uses in this pipeline. A cancelled task is removed from the queue at
+  /// once, since the test runs on the event loop. Netty offers no public count, so it is read by
+  /// reflection.
+  private int scheduledTasks() {
+    try {
+      Field queue = AbstractScheduledEventExecutor.class.getDeclaredField("scheduledTaskQueue");
+      queue.setAccessible(true);
+      Collection<?> tasks = (Collection<?>) queue.get(ingressChannel.eventLoop());
+      return tasks == null ? 0 : tasks.size();
+    } catch (ReflectiveOperationException ex) {
+      throw new AssertionError(ex);
+    }
+  }
+
+  /// Sends the given number of body bytes, one every 9 s, within the receive timeout of 10 s
   private void trickle(int bytes) {
     for (int i = 0; i < bytes; i++) {
       ticker.advance(9, SECONDS);
