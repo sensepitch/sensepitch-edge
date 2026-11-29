@@ -542,6 +542,26 @@ class ConfigFileWatcherTest {
     awaitReload("reload after directory recreation", before + 1);
   }
 
+  /// A watched directory that is deleted invalidates its key; the worker takes the key, finds it
+  /// invalid and drops the registration. Nothing else removes it here: the referenced file is only
+  /// missing, so no reload runs and registers again. Before, only
+  /// [#deletedAndRecreatedDirectoryIsWatchedAgain] reached this path, and only when the watch
+  /// service queued the old key before the forced reload cancelled it, so its coverage varied
+  /// between runs on a loaded machine.
+  @Test
+  void deletedDirectoryLosesItsRegistration() throws Exception {
+    Path secrets = Files.createDirectory(dir.resolve("secrets"));
+    Path secret = secrets.resolve("token");
+    ConfigFileWatcher watcher = startWithSecret(dir.resolve("config.yaml"), secret);
+    assertThat(watcher.watchedDirectories()).contains(secrets.toAbsolutePath());
+    Files.delete(secret);
+    Files.delete(secrets);
+    awaitWatchedCondition(
+        "registration of the deleted directory dropped",
+        () -> !watcher.watchedDirectories().contains(secrets.toAbsolutePath()));
+    assertThat(reloads).hasValue(0);
+  }
+
   /// The directory of a file no longer referenced is unregistered, the configuration's is kept
   @Test
   void directoryNoLongerNeededIsUnregistered() throws Exception {

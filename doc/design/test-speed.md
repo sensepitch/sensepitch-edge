@@ -157,6 +157,14 @@ dropped that key first in 5 of 6 runs, and the replacement branch of `ConfigFile
 covered only sometimes, which kept the JaCoCo floor down. With it: covered in 8 of 8 runs
 (2026-11-27).
 
+The worker dropping the invalid key of a deleted directory (`!key.reset()` in `watch`) still
+depended on the JDK: in that test the old key is queued only if the watch service signals it
+before the forced reload cancels it. With all 16 cores busy, 3 of 12 runs of the watcher tests
+missed those lines, which dropped the line ratio of a full gate under the floor once.
+`deletedDirectoryLosesItsRegistration` now deletes a watched directory without a reload, so only
+the worker can drop the registration, and waits for that; 12 of 12 loaded runs covered it
+(2026-11-29).
+
 ### Serenity: reporting is off, step objects are plain
 
 Serenity is used for the step chains of the `*BDDTest` classes. Its reporting is not used by the
@@ -339,6 +347,14 @@ retry or a wider margin:
   handed out again, also to a test in another thread. 2 failures in 8 parallel runs, none in 25
   after the tracked chunks became unpooled. The cause is inferred from that, not proven.
 - The log capture details described above.
+- `PlainHttpListenerIT.shutdownClosesBothListeners` sometimes connected after the shutdown. The
+  cause was in `Proxy`, not in the probe: the OS accepts on a listener as soon as it is bound,
+  before `start` publishes the channel, so a shutdown right after `awaitListening` could find
+  `httpServerChannel` still `null` and leave that listener to close later with the accept loop.
+  `shutdown` now waits for a `start` still binding (`Proxy.listenersBound`), and a `start` after
+  the shutdown binds nothing. Found by reading the code on 2026-11-29; the failure did not
+  reproduce on demand, 10 runs under full CPU load passed after the fix. The other tests that
+  start the proxy on a thread and stop it had the same race.
 
 ### Varying coverage is a race in a test, not JaCoCo
 

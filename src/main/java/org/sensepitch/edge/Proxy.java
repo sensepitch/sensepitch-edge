@@ -113,6 +113,13 @@ public class Proxy implements ProxyContext {
   /// The plain HTTP listener, `null` when `listen.httpPort` is `0` (disabled)
   private volatile Channel httpServerChannel;
 
+  /// Completed by [#start()] when [#serverChannel] and [#httpServerChannel] are published, or
+  /// binding failed; `null` before `start`. Set under `lock`, so a [#shutdown()] either finds it
+  /// and waits for it before closing the listeners, or `start` finds the shutdown and binds
+  /// nothing. A listener the OS accepts on is not published yet: without the wait a shutdown
+  /// right after the port answered missed it and left it open.
+  private volatile CompletableFuture<Void> listenersBound;
+
   /// Completed when the shutdown is done, set under `lock` by the first [#shutdown()] call.
   /// Volatile for the lock-free readers [#isShuttingDown()] and [#shutdownWaiters()].
   private volatile CompletableFuture<Void> shutdown;
@@ -416,43 +423,29 @@ public class Proxy implements ProxyContext {
     return metricsRegistry;
   }
 
+  /// Binds the listeners and serves until the HTTPS listener is closed by [#shutdown()], which
+  /// also runs when the start fails. Binds nothing once a shutdown started.
   public void start() throws Exception {
+    CompletableFuture<Void> bound = new CompletableFuture<>();
+    synchronized (lock) {
+      if (shutdown != null) {
+        LOG.info("Shutdown started before the start, not listening");
+        return;
+      }
+      listenersBound = bound;
+    }
     dumpConfig(config);
     bossGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
     try {
-      ServerBootstrap sb = new ServerBootstrap();
-      // deliberately no allocator is set, here or in DefaultUpstream, so both sides use
-      // ByteBufAllocator.DEFAULT. That is netty's AdaptiveByteBufAllocator, whose javadoc still
-      // calls it experimental, so watch sensepitch_netty_allocator_used_memory_bytes. To pin a
-      // different one, -Dio.netty.allocator.type switches it globally, or use childOption() here
-      // for the accepted connections; option() would only cover the listening socket.
-      sb.group(bossGroup, eventLoopGroup)
-          .channel(NioServerSocketChannel.class)
-          // .option(ChannelOption.SO_SNDBUF, 1 * 1024) // testing
-          .childHandler(
-              new ChannelInitializer<SocketChannel>() {
-                @Override
-                protected void initChannel(SocketChannel ch) {
-                  final ChannelPipeline pipeline = ch.pipeline();
-                  pipeline.addLast(trackIngressConnectionsHandler);
-                  if (fingerprintConfigs.get().ja4().enable()) {
-                    // must see the raw ClientHello, so before TLS is terminated
-                    pipeline.addLast(new Ja4Handler(metrics));
-                  }
-                  pipeline.addLast(new SniHandler(hostToContext));
-                  pipeline.addLast(new TlsSessionHandler());
-                  pipeline.addLast(new CountByteIoHandler());
-                  pipeline.addLast(newHttpServerCodec());
-                  addHttpHandlers(pipeline);
-                }
-              });
-      String addr = config.listen().address();
-      int port = config.listen().httpsPort();
-      ChannelFuture f = sb.bind(new InetSocketAddress(addr, port)).sync();
-      serverChannel = f.channel();
-      bindPlainHttpListener(addr);
+      ChannelFuture f;
+      try {
+        f = bindListeners();
+      } finally {
+        bound.complete(null);
+      }
       LOG.info("Open SSL: " + OpenSsl.versionString());
-      LOG.info("Proxy listening on " + addr + ":" + port);
+      LOG.info(
+          "Proxy listening on " + config.listen().address() + ":" + config.listen().httpsPort());
       LOG.trace("tracing enabled");
       // when the JVM is stopped, e.g. by SIGTERM, the JVM exits when the hook returns
       Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown, "shutdown"));
@@ -460,6 +453,44 @@ public class Proxy implements ProxyContext {
     } finally {
       shutdown();
     }
+  }
+
+  /// Binds the HTTPS listener and the plain HTTP listener and publishes them, for [#start()]
+  ///
+  /// @return the bind of the HTTPS listener, whose close ends `start`
+  private ChannelFuture bindListeners() throws InterruptedException {
+    ServerBootstrap sb = new ServerBootstrap();
+    // deliberately no allocator is set, here or in DefaultUpstream, so both sides use
+    // ByteBufAllocator.DEFAULT. That is netty's AdaptiveByteBufAllocator, whose javadoc still
+    // calls it experimental, so watch sensepitch_netty_allocator_used_memory_bytes. To pin a
+    // different one, -Dio.netty.allocator.type switches it globally, or use childOption() here
+    // for the accepted connections; option() would only cover the listening socket.
+    sb.group(bossGroup, eventLoopGroup)
+        .channel(NioServerSocketChannel.class)
+        // .option(ChannelOption.SO_SNDBUF, 1 * 1024) // testing
+        .childHandler(
+            new ChannelInitializer<SocketChannel>() {
+              @Override
+              protected void initChannel(SocketChannel ch) {
+                final ChannelPipeline pipeline = ch.pipeline();
+                pipeline.addLast(trackIngressConnectionsHandler);
+                if (fingerprintConfigs.get().ja4().enable()) {
+                  // must see the raw ClientHello, so before TLS is terminated
+                  pipeline.addLast(new Ja4Handler(metrics));
+                }
+                pipeline.addLast(new SniHandler(hostToContext));
+                pipeline.addLast(new TlsSessionHandler());
+                pipeline.addLast(new CountByteIoHandler());
+                pipeline.addLast(newHttpServerCodec());
+                addHttpHandlers(pipeline);
+              }
+            });
+    String addr = config.listen().address();
+    int port = config.listen().httpsPort();
+    ChannelFuture f = sb.bind(new InetSocketAddress(addr, port)).sync();
+    serverChannel = f.channel();
+    bindPlainHttpListener(addr);
+    return f;
   }
 
   /// Binds the plain HTTP listener when [ListenConfig#httpPort()] is set, reusing the accept
@@ -522,7 +553,8 @@ public class Proxy implements ProxyContext {
   /// 1. Marks readiness false, then keeps accepting and serving for
   ///    [ProxyConfig#shutdownAcceptGraceMillis()], within the same deadline as the following
   ///    phases.
-  /// 2. Stops accepting connections.
+  /// 2. Stops accepting connections. A [#start()] still binding its listeners finishes that first,
+  ///    so no listener is left open.
   /// 3. Closes idle connections, the others after their response, see
   ///    [TrackIngressConnectionsHandler#drain()]. Waits for that until only the drain timeout
   ///    of the request log is left, see [RequestLogConfig#drainTimeoutMillis()].
@@ -579,6 +611,11 @@ public class Proxy implements ProxyContext {
             + UNSENT_REQUEST_LOG_RECORDS
             + requestLogDestinations.unsent());
     awaitAcceptGrace(start + TimeUnit.MILLISECONDS.toNanos(active.shutdownAcceptGraceMillis()));
+    CompletableFuture<Void> bound = listenersBound;
+    if (bound != null) {
+      // a start still binding publishes its listeners first, see listenersBound
+      bound.join();
+    }
     if (serverChannel != null || httpServerChannel != null) {
       if (serverChannel != null) {
         serverChannel.close().syncUninterruptibly();
