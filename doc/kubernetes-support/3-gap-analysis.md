@@ -76,7 +76,7 @@ out on purpose.
 | `listen.hosts` (extra hosts redirected to `www.` by `UnservicedHost`) | Route for the bare host with `RequestRedirect` `hostname: www…`, status 301 | One small route per host |
 | `unservicedHost.defaultLocation` | Catch-all route without hostnames on a listener without hostname: an `Exact /` rule redirects to `/`, a `PathPrefix /` rule redirects with `ReplaceFullPath /NOT_FOUND` | Works, but HTTPS needs a default certificate on that listener |
 | `listen.httpsPort` | Gateway HTTPS listener | Gateway ports are the public ports (443). The edge listens on a container port, so the Service or the snapshot must map 443 to it |
-| `listen.letsEncrypt` | `certificateRefs` to Secrets issued by cert-manager (Gateway API support) | HTTP-01 needs a route for the ACME challenge on the plain HTTP listener (item 12), which the edge does not have yet. DNS-01 avoids that |
+| `listen.letsEncrypt` | `certificateRefs` to Secrets issued by cert-manager (Gateway API support) | DNS-01, decided in item 12 of `TODO.md`. HTTP-01 would need an ACME challenge responder on the plain HTTP listener, which the edge does not have; parked as item 17 in `NOT-YET.md` |
 | Upstream outside the cluster (`target: 127.0.0.1:3080` for a path still served by old infrastructure) | Service without selector plus a manually maintained EndpointSlice | Works because the controller resolves EndpointSlices. `ExternalName` Services stay unsupported |
 | Maintenance mode (swap the config file, restart) | Edit the HTTPRoute; the change is picked up without a restart | Needs a direct response, see gaps |
 

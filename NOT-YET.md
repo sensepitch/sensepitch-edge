@@ -26,6 +26,24 @@ from the standalone chart. The numbers continue those of the Kubernetes section 
   See `6-phases.md` "Development order" item 5 and
   `7-testing-and-release.md`.
   - P2: needed before the end-to-end routing test of item 7.
+- [ ] 17. ACME HTTP-01 on the HTTP listener, parked on 2026-11-29 in favour of DNS-01 (item 12
+  in [TODO.md](TODO.md)); research in
+  [acme-http01-route-draft.md](doc/design/acme-http01-route-draft.md).
+  - P3: needed only if DNS-01 is not available for a deployment.
+  - Not out of the box: cert-manager's `gatewayHTTPRoute` solver is an `HTTPRoute` on the HTTP
+    listener forwarding plaintext to the solver Service, which
+    [2-gateway-api-scope.md](doc/kubernetes-support/2-gateway-api-scope.md) rejects. Supporting
+    it needs an exception for the HTTP-01 request: the controller treats HTTPRoutes on an `HTTP`
+    listener specially and does not translate them into Sensepitch routes (routing stays HTTPS
+    only), but into the special handling the port-80 pipeline needs, an ACME challenge entry
+    next to the redirect. That entry either forwards to the solver or answers from a token→key
+    map the controller takes from cert-manager's `Challenge` resources, to decide then.
+    Everything else on an HTTP listener keeps `Accepted: False`.
+  - HTTP-01 is expected to be the only such exception: it is the only exchange that by nature
+    happens before HTTPS exists. Hence the edge must start and answer port 80 for a host that
+    has no certificate yet, which it cannot today (item 18 in [TODO.md](TODO.md)).
+  - Alternatives in the draft: a stateless answer for the standalone host setup (option A), a
+    separate ingress controller for port 80 only (option G).
 
 ## Protection, admission
 

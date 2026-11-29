@@ -22,7 +22,9 @@ route over an `HTTP` listener are expected to fail.
 ## Gateway
 
 - HTTPS listeners, multiple listeners and ports. `HTTP` listeners redirect to HTTPS only, an
-  `HTTPRoute` attached to one that does more than that gets `Accepted: False`.
+  `HTTPRoute` attached to one that does more than that gets `Accepted: False`. The one planned
+  exception is cert-manager's HTTP-01 solver route, turned into special handling in the port-80
+  pipeline instead of a route, parked as item 17 in [NOT-YET.md](../../NOT-YET.md).
 - Listener hostname matching, including wildcard hostnames.
 - TLS termination with SNI, certificates from Secrets, certificate updates without restart.
 - Route attachment via `parentRefs` (including `sectionName` and `port`).

@@ -77,37 +77,36 @@ done or merged. Items after item 3 build on its deployment check on a local kind
 - [ ] 12. certificates on Kubernetes, today an ACME client on the host writes the Let's Encrypt
   directory `listen.letsEncrypt` reads.
   - P1.
-  - Decided: cert-manager with HTTP-01. Not chosen: cert-manager with DNS-01 (needs a DNS
-    provider with an API), an ACME client in the edge (account and keys shared by all nodes).
-  - BLOCKED: implementation awaits the route choice and, for stateless mode, the thumbprint
-    source choice below; the choice awaits the research of the next point.
-  - Research first, before the route choice: read in detail how others answer HTTP-01 and add
-    the findings to "Comparable products" in the draft, with versions and sources. For each:
-    where the answer comes from (own ACME client, cert-manager solver, stateless), how several
-    replicas or nodes all answer a challenge, concurrent challenges, the cert-manager self check.
-    - ingress-nginx and Traefik with cert-manager: how they serve the solver Ingresses (read
-      the code, the draft only assumes it).
-    - Traefik's and Caddy's built-in ACME clients, HAProxy 3.2's native client and HAProxy
-      Ingress, Envoy Gateway or Contour with cert-manager.
-    - acme.sh stateless mode in practice, and whether anyone runs cert-manager with a stateless
-      responder: search the cert-manager issues and discussions (e.g.
-      `gh search issues --repo cert-manager/cert-manager stateless`).
-  - Research (2026-11-28, cert-manager 1.21.3) in
+  - Decided (2026-11-29): cert-manager with DNS-01. The edge needs no code for it, wildcards
+    become possible, and none of the HTTP-01 problems of the research below arise. A DNS
+    provider with an API is needed anyway for external-dns in the Gateway API plan; the write
+    access of the credentials can be narrowed by a CNAME of `_acme-challenge.<host>` to a
+    separate zone or acme-dns. Not chosen: an ACME client in the edge (account and keys shared
+    by all nodes).
+  - Parked: HTTP-01, see "ACME HTTP-01 on the HTTP listener" in [NOT-YET.md](NOT-YET.md). The
+    research (2026-11-28, cert-manager 1.21.3 and comparable products) is in
     [acme-http01-route-draft.md](doc/design/acme-http01-route-draft.md): a fixed route to "the
-    solver" does not work. cert-manager starts one solver pod and Service with a generated name
-    per challenge, which answers 404 for every other token; a certificate with two names has two
-    at once, and every node must answer every challenge (several CA network paths, DNS
-    spreading). Choose how the port-80 pipeline answers:
-    - [ ] stateless: answer `<token>.<account thumbprint>` itself, like acme.sh's stateless mode
-      and HAProxy 3.2; cert-manager's solver objects serve nothing
-    - [ ] forward to the solver pods through a headless Service, trying each pod
-    - [ ] watch the solver Ingresses of a reserved class through the Kubernetes API, forward
-    - [ ] back to DNS-01
-  - If stateless, the thumbprint:
-    - [ ] configured strings, a list for several accounts and rotation
-    - [ ] computed from the mounted account key Secret
-  - Then: the chart mounts one TLS Secret (`tls.existingSecret`), many hosts need a list of
-    Secrets or the `letsEncrypt` directory layout from one volume.
+    solver" does not work, cert-manager starts one solver pod per challenge.
+  - Left: get the certificates of many hosts from cert-manager's `kubernetes.io/tls` Secrets
+    into the edge pods, without edge code.
+    1. Confirm that cert-manager supports the production DNS provider (built in or webhook) and
+       decide on the CNAME delegation of `_acme-challenge`.
+    2. Chart: a value such as `tls.hostSecrets: [{host, secretName}]` builds a projected volume,
+       one `secret` source per host with `items` mapping `tls.key` to `<host>/privkey.pem` and
+       `tls.crt` to `<host>/fullchain.pem`, the layout `ListenConfig.letsEncryptSsl` reads (a
+       wildcard from the directory of its suffix). When set, the default config uses
+       `listen.letsEncrypt` with the mount path as `letsEncryptPrefix`; otherwise the single
+       `tls.existingSecret` as today. No `subPath`, kubelet does not update it, so a renewal
+       arrives by kubelet's symlink swap and the file watcher reloads it, as item 3 verifies.
+       The sources are not `optional` until item 18 is done: a missing Secret keeps the pod
+       from starting.
+    3. The operator creates the `Certificate`s and the `Issuer` with the DNS-01 solver, the chart
+       does not (no cert-manager CRD dependency); an example in the chart README (item 15).
+    4. Verify on kind, extending item 3's script: cert-manager with a self-signed CA
+       `ClusterIssuer`, two `Certificate`s (one a wildcard), the chart with `tls.hostSecrets`;
+       HTTPS serves both certificates, and after `cmctl renew` of one the new certificate
+       without restart. The DNS-01 exchange is cert-manager's, checked once against Let's
+       Encrypt staging with the production provider, not on kind.
 - [ ] 13. IP database on the pods: production reads the IPinfo database (`ipLookup.ipInfoPath`).
   - P1.
   - Decided: option A of
@@ -148,6 +147,14 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   upstreams become Service names, the upstream still served by old infrastructure
   (`127.0.0.1:3080`) a host address on the private network; list what does not fit.
   - P1: shows early what the chart or the edge lacks.
+- [ ] 18. a missing certificate of one host fails the startup and rejects the whole reload:
+  `SslSetup.build` loads a bundle for every known host with `listen.letsEncrypt`. So a new host
+  can only be added after cert-manager has written its Secret, and the reload carries no other
+  change until then. Decide whether a known host without a certificate is accepted (HTTPS for
+  it falls back, picked up when the files appear); then the chart's Secret sources of item 12
+  can be `optional`.
+  - P2: with DNS-01 the workaround is the order of the changes; required for HTTP-01, item 17
+    in [NOT-YET.md](NOT-YET.md).
 
 ## Protection, admission
 

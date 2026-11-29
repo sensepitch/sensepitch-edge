@@ -144,9 +144,11 @@ the client asked for itself, but a forged `Host` could put a redirect to a forei
 cache in front of port 80, scanners got a plausible answer, and the client spent a TLS handshake
 on a host the edge has no site for.
 
-An ACME HTTP-01 responder, needed to issue certificates without DNS (Kubernetes plan item 12, see
-[`3-gap-analysis.md`](../kubernetes-support/3-gap-analysis.md)), belongs into this pipeline as
-well, next to the redirect, not into routing.
+An ACME HTTP-01 responder, needed to issue certificates without DNS, belongs into this pipeline
+as well, next to the redirect, not into routing. It is parked: Kubernetes item 12 in
+[`TODO.md`](../../TODO.md) uses DNS-01, the responder is item 17 in
+[`NOT-YET.md`](../../NOT-YET.md), the research is in
+[acme-http01-route-draft.md](acme-http01-route-draft.md).
 
 ### Port 80 is counted, not logged
 
