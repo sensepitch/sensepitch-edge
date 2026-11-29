@@ -56,3 +56,7 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   directory created after a rejected reload retries it without `POST /reload`. Operators, low
   importance, the directory usually exists before the edge starts. From the
   `reload-known-crawler-zips` turn, 2026-11-28.
+- `IpLabelLookup` and `TrieIpLabelLookup` keep a list of string labels per network, which
+  only `KnownCrawlerLists` uses now that the embedded crawler lists are gone; a trie typed by
+  the feed would avoid the label strings. Maintainers, low importance, a cleanup without
+  operator effect. From the `remove-embedded-crawler-ip-lists` turn, 2026-11-28.

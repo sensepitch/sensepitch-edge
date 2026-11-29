@@ -1,5 +1,0 @@
-google/googlebot.json
-google/special-crawlers.json
-google/user-triggered-fetchers-google.json
-google/user-triggered-fetchers.json
-amazon/amazonbot.json

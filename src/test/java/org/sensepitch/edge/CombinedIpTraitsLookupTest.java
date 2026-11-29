@@ -23,27 +23,6 @@ public class CombinedIpTraitsLookupTest {
 
   ProxyMetrics metrics = new ProxyMetrics();
 
-  /// The shipped crawler lists, IPv4 and IPv6. The only test of the lists, the others pass
-  /// [#crawlerIpLists()], so the lists are not parsed for each of them.
-  @Test
-  public void crawlerName() throws IOException {
-    var lookup =
-        CombinedIpTraitsLookup.create(
-            IpLookupConfig.builder().build(),
-            metrics,
-            new ConfigFiles(),
-            CombinedIpTraitsLookup.readCrawlerIpLists());
-    IpTraits amazonbot = lookup(lookup, "3.210.223.61");
-    assertThat(amazonbot.crawlerName()).isEqualTo("amazon:amazonbot");
-    IpTraits googlebot = lookup(lookup, "192.178.4.1");
-    assertThat(googlebot.crawlerName()).isEqualTo("google:googlebot");
-    IpTraits other = lookup(lookup, "1.2.3.4");
-    assertThat(other.isCrawler()).isFalse();
-    assertThat(other.crawlerName()).isNull();
-    assertThat(lookup(lookup, "2001:4860:4801:10::1").crawlerName()).isEqualTo("google:googlebot");
-    assertThat(lookup(lookup, "2001:db8::1").isCrawler()).isFalse();
-  }
-
   /// A crawler address of the test lists from [#crawlerIpLists()]
   static final String CRAWLER_ADDRESS = "192.0.2.1";
 
@@ -52,15 +31,23 @@ public class CombinedIpTraitsLookupTest {
   /// Crawler lists with one network, [#CRAWLER_ADDRESS] is in it
   static CrawlerIpLists crawlerIpLists() {
     TrieIpLabelLookup lists = new TrieIpLabelLookup();
-    lists.insertIpv4("192.0.2.0/24", CombinedIpTraitsLookup.CRAWLER_LABEL_PREFIX + CRAWLER_NAME);
-    return new CombinedIpTraitsLookup.EmbeddedCrawlerIpLists(lists);
+    lists.insertIpv4("192.0.2.0/24", CRAWLER_NAME);
+    return address ->
+        address.getAddress().length == 4 && lists.lookupIpv4(address.getAddress()) != null
+            ? CRAWLER_NAME
+            : null;
   }
 
+  /// [CrawlerIpLists#NONE] names no crawler, the databases still set their traits
   @Test
-  public void crawlerListName() {
-    assertThat(CombinedIpTraitsLookup.crawlerListName("crawler-ips/google/googlebot.json"))
-        .isEqualTo("google:googlebot");
-    assertThat(CombinedIpTraitsLookup.crawlerListName("crawler-ips/plain")).isEqualTo("plain");
+  public void noCrawlerIpLists() throws IOException {
+    var lookup =
+        new CombinedIpTraitsLookup(
+            List.of((builder, address) -> builder.isoCountry("DE")), metrics, CrawlerIpLists.NONE);
+    IpTraits traits = lookup(lookup, CRAWLER_ADDRESS);
+    assertThat(traits.isoCountry()).isEqualTo("DE");
+    assertThat(traits.isCrawler()).isFalse();
+    assertThat(traits.crawlerName()).isNull();
   }
 
   /// Country and ASN from the databases are combined with the crawler label from the lists.

@@ -36,10 +36,10 @@ record EdgeState(
 
   private static final ProxyLogger LOG = ProxyLogger.get(EdgeState.class);
 
-  /// Logged when the embedded crawler IP lists are read, see [#buildIpTraitsLookup]
-  static final String EMBEDDED_CRAWLER_LISTS_WARNING =
-      "ipLookup.knownCrawlers is not configured, using the crawler IP lists embedded in the"
-          + " edge, which go stale and will be removed";
+  /// Logged when the IP lookup is built without crawler IP lists, see [#buildIpTraitsLookup]
+  static final String NO_CRAWLER_IP_LISTS_WARNING =
+      "ipLookup.knownCrawlers is not configured, crawlers are detected by their User-Agent only,"
+          + " not by their IP address";
 
   /// Length of the config id in hex characters, 64 bits
   static final int CONFIG_ID_LENGTH = 16;
@@ -54,8 +54,7 @@ record EdgeState(
   /// so on an exception the previous state can stay active.
   ///
   /// @param previous the active state, or `null` at startup. Unchanged upstreams, SSL contexts
-  ///   and an unchanged IP lookup are taken over from it, a rebuilt IP lookup takes over its parsed
-  ///   embedded crawler IP lists.
+  ///   and an unchanged IP lookup are taken over from it.
   /// @param files reads the referenced files and records them, also those of a taken over IP
   ///   lookup
   static EdgeState build(
@@ -113,9 +112,9 @@ record EdgeState(
 
   /// Builds the IP lookup of a new state. Configured lists of the Sensepitch Known Crawlers
   /// release are read again, they may have changed; a failed read is counted in
-  /// [ProxyMetrics#knownCrawlersRejectedCounter]. The embedded crawler IP lists are shipped and
-  /// immutable, so they are parsed only when `previous` has none, which saves the parse on a
-  /// reload; parsing them logs that they are used, a warning, as they go stale.
+  /// [ProxyMetrics#knownCrawlersRejectedCounter]. Without them no address is a crawler; that is
+  /// logged as a warning when it starts, not again on a reload whose `previous` has no lists
+  /// either.
   ///
   /// @param previous the lookup of the active state, [IpTraitsLookup#NONE] at startup
   /// @throws RuntimeException if a database or the configured crawler lists cannot be read
@@ -128,13 +127,12 @@ record EdgeState(
       CrawlerIpLists crawlerIpLists;
       if (cfg.knownCrawlers() != null) {
         crawlerIpLists = readKnownCrawlers(cfg.knownCrawlers(), metrics, files);
-      } else if (previous instanceof CombinedIpTraitsLookup combined
-          && combined.crawlerIpLists()
-              instanceof CombinedIpTraitsLookup.EmbeddedCrawlerIpLists embedded) {
-        crawlerIpLists = embedded;
       } else {
-        LOG.warn(EMBEDDED_CRAWLER_LISTS_WARNING);
-        crawlerIpLists = CombinedIpTraitsLookup.readCrawlerIpLists();
+        if (!(previous instanceof CombinedIpTraitsLookup combined
+            && combined.crawlerIpLists() == CrawlerIpLists.NONE)) {
+          LOG.warn(NO_CRAWLER_IP_LISTS_WARNING);
+        }
+        crawlerIpLists = CrawlerIpLists.NONE;
       }
       return CombinedIpTraitsLookup.create(cfg, metrics, files, crawlerIpLists);
     } catch (IOException e) {

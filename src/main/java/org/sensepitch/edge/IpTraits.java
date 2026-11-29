@@ -6,9 +6,10 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
-/// Typical properties we want to look up for an IP address. `crawlerName` names the published
-/// crawler IP list the address belongs to, e.g. `google:googlebot` or `amazon:amazonbot`, `unknown`
-/// if the crawler has no name, and is `null` if the address is not a known crawler.
+/// Typical properties we want to look up for an IP address. `crawlerName` names the admitted
+/// crawler IP list of the Sensepitch Known Crawlers release the address belongs to,
+/// `<vendor>:<list name>`, e.g. `example-search:crawler`, and is `null` if the address is not a
+/// known crawler.
 /// `notAdmittedCrawlerName` names the best matching list of the Sensepitch Known Crawlers release
 /// that is not admitted, see [KnownCrawlersConfig]: it is reported as `crawler-not-admitted` but
 /// grants no bypass, see [DetectCrawler].

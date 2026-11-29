@@ -11,9 +11,9 @@ class ResourceLoaderTest {
 
   @Test
   void fileList() {
-    assertThat(ResourceLoader.getFileList("crawler-ips/"))
+    assertThat(ResourceLoader.getFileList("challenge/files/"))
         .isNotEmpty()
-        .allSatisfy(name -> assertThat(name).startsWith("crawler-ips/"));
+        .allSatisfy(name -> assertThat(name).startsWith("challenge/files/"));
   }
 
   @Test

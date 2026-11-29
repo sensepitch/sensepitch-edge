@@ -1,7 +1,5 @@
 package org.sensepitch.edge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.file.Path;
@@ -18,10 +16,6 @@ import java.util.List;
 ///
 /// @author Jens Wilke
 public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
-
-  static final String CRAWLER_IPS_DIRECTORY = "crawler-ips/";
-  static final String CRAWLER_LABEL_PREFIX = "crawler:";
-  static final String UNKNOWN_CRAWLER_NAME = "unknown";
 
   private static final ProxyLogger LOG = ProxyLogger.get(CombinedIpTraitsLookup.class);
 
@@ -72,8 +66,7 @@ public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
 
   /// @param collectors queried in order for each address, a later one overwrites what an earlier
   ///   one found, and closed by [#close()]. Tests pass fakes here instead of databases.
-  /// @param crawlerIpLists the crawler IP lists, tests pass their own, so they do not parse the
-  ///   shipped lists each time
+  /// @param crawlerIpLists the crawler IP lists, tests pass their own
   CombinedIpTraitsLookup(
       List<IpTraitsCollector> collectors, ProxyMetrics metrics, CrawlerIpLists crawlerIpLists) {
     this.collectors = List.copyOf(collectors);
@@ -81,73 +74,10 @@ public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
     this.crawlerIpLists = crawlerIpLists;
   }
 
-  /// The crawler IP lists, which a rebuilt lookup takes over instead of parsing them again if they
-  /// are the embedded ones, see [EdgeState#build]. They are immutable and not released by
-  /// [#close()].
+  /// The crawler IP lists, [CrawlerIpLists#NONE] without `ipLookup.knownCrawlers`, see
+  /// [EdgeState#build]. They are immutable and not released by [#close()].
   CrawlerIpLists crawlerIpLists() {
     return crawlerIpLists;
-  }
-
-  /// The crawler IP lists embedded in the edge, used when `ipLookup.knownCrawlers` is not
-  /// configured. To be replaced by [KnownCrawlerLists], see the TODO entry "Crawler detection from
-  /// the Sensepitch Known Crawlers release".
-  ///
-  /// @param labels the addresses labeled `crawler:<list name>`
-  public record EmbeddedCrawlerIpLists(IpLabelLookup labels) implements CrawlerIpLists {
-
-    /// @return the name of the last matching label, `null` if none matches
-    @Override
-    public String crawlerName(InetAddress address) {
-      byte[] addressBytes = address.getAddress();
-      List<String> labelList =
-          addressBytes.length == 4
-              ? labels.lookupIpv4(addressBytes)
-              : labels.lookupIpv6(addressBytes);
-      String crawlerName = null;
-      if (labelList != null) {
-        for (String label : labelList) {
-          if (label.startsWith(CRAWLER_LABEL_PREFIX)) {
-            String name = label.substring(CRAWLER_LABEL_PREFIX.length());
-            crawlerName = name.isEmpty() ? UNKNOWN_CRAWLER_NAME : name;
-          }
-        }
-      }
-      return crawlerName;
-    }
-  }
-
-  /// Reads the published crawler IP lists named in `crawler-ips/index.txt`. Each address is labeled
-  /// `crawler:<list name>`. The list name is the path below `crawler-ips/` without `.json`, with
-  /// the directory as namespace separated by `:`, e.g. `google/googlebot.json` becomes
-  /// `google:googlebot`. Entries without a prefix length are single addresses.
-  public static EmbeddedCrawlerIpLists readCrawlerIpLists() throws IOException {
-    TrieIpLabelLookup lookup = new TrieIpLabelLookup();
-    ObjectMapper mapper = new ObjectMapper();
-    for (var file : ResourceLoader.getFileList(CRAWLER_IPS_DIRECTORY)) {
-      String label = CRAWLER_LABEL_PREFIX + crawlerListName(file);
-      JsonNode root = mapper.readTree(ResourceLoader.loadBinaryFile(file));
-      for (JsonNode prefix : root.path("prefixes")) {
-        if (prefix.has("ipv4Prefix")) {
-          lookup.insertIpv4(withPrefixLength(prefix.get("ipv4Prefix").asText(), 32), label);
-        } else if (prefix.has("ipv6Prefix")) {
-          lookup.insertIpv6(withPrefixLength(prefix.get("ipv6Prefix").asText(), 128), label);
-        }
-      }
-    }
-    LOG.info("IP lookup nodes: " + lookup.getNodeCount());
-    return new EmbeddedCrawlerIpLists(lookup);
-  }
-
-  static String crawlerListName(String file) {
-    String name = file.substring(CRAWLER_IPS_DIRECTORY.length());
-    if (name.endsWith(".json")) {
-      name = name.substring(0, name.length() - ".json".length());
-    }
-    return name.replace('/', ':');
-  }
-
-  private static String withPrefixLength(String prefix, int addressBits) {
-    return prefix.contains("/") ? prefix : prefix + "/" + addressBits;
   }
 
   @Override

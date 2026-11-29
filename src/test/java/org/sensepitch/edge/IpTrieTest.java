@@ -32,6 +32,20 @@ public class IpTrieTest {
         .containsExactly("crawler:google:googlebot", "crawler:google:special");
   }
 
+  /// The node count, a diagnostic of the size of the lookup: a root per address family plus one
+  /// node per prefix bit; a prefix inside an inserted one adds only the bits below it
+  @Test
+  public void nodeCountGrowsByPrefixBits() {
+    TrieIpLabelLookup lookup = new TrieIpLabelLookup();
+    Assertions.assertThat(lookup.getNodeCount()).isEqualTo(2);
+    lookup.insertIpv4("10.0.0.0/8", "a");
+    lookup.insertIpv4("10.1.0.0/16", "b");
+    lookup.insertIpv6("2001:db8::/32", "c");
+    Assertions.assertThat(lookup.getIpv4LookupStructure().getNodeCount()).isEqualTo(1 + 16);
+    Assertions.assertThat(lookup.getIpv6LookupStructure().getNodeCount()).isEqualTo(1 + 32);
+    Assertions.assertThat(lookup.getNodeCount()).isEqualTo(17 + 33);
+  }
+
   static class IpTrieWrapper implements AnyVersionIpLookup {
     IpTrie trie = new IpTrie();
 

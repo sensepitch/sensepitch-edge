@@ -262,11 +262,11 @@ class ConfigReloadTest {
     assertThat(steps.proxy.state().ipTraitsLookup()).isSameAs(lookup);
   }
 
-  /// The configured known crawler lists name the crawler of an address instead of the embedded
-  /// lists. A reload with a directory without lists is rejected and the active lists stay. Without
-  /// the configuration the embedded lists are used again, with a warning.
+  /// The configured known crawler lists name the crawler of an address. A reload with a directory
+  /// without lists is rejected and the active lists stay. Without the configuration no address is
+  /// a crawler, with a warning.
   @Test
-  void knownCrawlerListsReplaceTheEmbeddedLists(@TempDir Path empty) throws Exception {
+  void knownCrawlerListsNameTheCrawlerOfAnAddress(@TempDir Path empty) throws Exception {
     InetAddress crawler = InetAddress.ofLiteral("192.0.2.1");
     ProxyConfig withKnownCrawlers =
         CONFIG.toBuilder()
@@ -297,10 +297,9 @@ class ConfigReloadTest {
     assertThat(steps.proxy.metrics().knownCrawlersRejectedCounter.get()).isEqualTo(1);
     assertThat(reload(CONFIG.toBuilder().ipLookup(IpLookupConfig.builder().build()).build()))
         .isTrue();
-    assertThat(((CombinedIpTraitsLookup) steps.proxy.state().ipTraitsLookup()).crawlerIpLists())
-        .isInstanceOf(CombinedIpTraitsLookup.EmbeddedCrawlerIpLists.class);
+    assertThat(steps.proxy.state().ipTraitsLookup().lookup(crawler).crawlerName()).isNull();
     assertThat(logs.messages(EdgeState.class))
-        .containsExactly(EdgeState.EMBEDDED_CRAWLER_LISTS_WARNING);
+        .containsExactly(EdgeState.NO_CRAWLER_IP_LISTS_WARNING);
   }
 
   /// The configuration watcher reloads the known crawler lists when a zip is renamed into their
@@ -405,9 +404,9 @@ class ConfigReloadTest {
     assertThat(reload(withDatabase)).isTrue();
     assertThat(steps.proxy.state().ipTraitsLookup()).isNotSameAs(first);
     assertThat(steps.proxy.state().ipTraitsLookup().lookup(address).isoCountry()).isEqualTo("FR");
-    assertThat(((CombinedIpTraitsLookup) steps.proxy.state().ipTraitsLookup()).crawlerIpLists())
-        .as("the rebuilt lookup takes the parsed crawler lists over")
-        .isSameAs(((CombinedIpTraitsLookup) first).crawlerIpLists());
+    assertThat(logs.messages(EdgeState.class))
+        .as("warned when the lookup without crawler lists started, not again on the rebuild")
+        .containsExactly(EdgeState.NO_CRAWLER_IP_LISTS_WARNING);
   }
 
   /// A reload that replaces the IP lookup keeps the old one open for now, so a connection

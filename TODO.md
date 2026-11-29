@@ -152,7 +152,7 @@ done or merged. Items after item 3 build on its deployment check on a local kind
 ## Protection, admission
 
 - [ ] Crawler detection from the Sensepitch Known Crawlers release: replace the embedded IP lists
-  (`src/main/resources/crawler-ips/`) by the release zips read from a directory. Decisions and
+  (removed) by the release zips read from a directory. Decisions and
   the operator-visible changes are in
   [known-crawlers-draft.md](doc/design/known-crawlers-draft.md).
   - P2: the embedded lists go stale between releases. Breaking change allowed.
@@ -160,7 +160,8 @@ done or merged. Items after item 3 build on its deployment check on a local kind
     against the fixture's `expectations.json`. `ipLookup.knownCrawlers` (directory,
     `admittedTierLevel`, `excludeTypes`) names the crawler of an address by the first admitted
     feed in the existing `crawler` trait; a missing or empty directory or a broken zip refuses
-    the start; unset, the embedded lists stay in use with a `WARNING`. `DetectCrawler` checks the
+    the start; unset, no address is a crawler, with a `WARNING` (the embedded lists and their
+    `update.sh` are removed, migration note in the README). `DetectCrawler` checks the
     address before the User-Agent (`crawler-ip-match` when both match); the best match that is
     not admitted (tier level, excluded tags) is reported as the `crawler-not-admitted` trait
     without a bypass; full-pipeline scenarios from the fixture in `KnownCrawlersBDDTest`. A zip
@@ -171,9 +172,10 @@ done or merged. Items after item 3 build on its deployment check on a local kind
       `crawler` and `crawler-not-admitted` traits; README sections and a migration note
     - [ ] `sensepitch_crawler_requests_total{ingress,vendor,tier,tag,admitted}`, after recording
       the number of vendors, tiers and tags of the current release
-    - [ ] remove `src/main/resources/crawler-ips/`, `readCrawlerIpLists`,
-      `EmbeddedCrawlerIpLists` and its `update.sh`; unset then means no IP detection
+    - [ ] Double check against code anitpatterns and IP lookup is done only once per connection 
+      in the crawler database and in the maxmind database
     - [ ] delivery in the chart, the same mechanism as the IP database (item 13)
+      - BLOCKED: needs the init container and sidecar downloader of Kubernetes item 13.
 - [ ] restrict admissions per solved challenge; see the
   [replay draft](doc/design/admission-replay-draft.md) and
   [PoW admission design](doc/design/pow-admission.md)

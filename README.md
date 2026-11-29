@@ -446,10 +446,15 @@ When several admitted lists match, the lowest tier decides, then vendor and list
 that is not admitted is not dropped: the best one, in the same order, is reported as the
 `crawler-not-admitted` IP trait, e.g. `crawler-not-admitted=example-seo:audit`, and gets the
 challenge unless its `User-Agent` is listed. An address can carry both traits. A later release
-of the edge replaces both by the list of all matches. Without
-`ipLookup.knownCrawlers`, the edge uses the IP lists embedded in its jar, which go stale; it
-logs a warning at startup, and the embedded lists will be removed. IP crawler detection needs
-`ipLookup`, a block without databases is enough.
+of the edge replaces both by the list of all matches. Without `ipLookup.knownCrawlers` no
+address is a crawler, crawlers are detected by their `User-Agent` only; the edge logs a warning
+at startup. IP crawler detection needs `ipLookup`, a block without databases is enough.
+
+Upgrading: earlier releases used IP lists of Google and Amazon embedded in the jar when
+`ipLookup.knownCrawlers` was not set, with crawler names like `google:googlebot`. They are
+removed. To keep detecting crawlers by their address, download the release's zips and set
+`ipLookup.knownCrawlers.directory`; the crawler names then are the vendor and list names of the
+release. Check rules of the upstream that match the old `crawler=` values of `Sp-Ip-Traits`.
 
 
 ## Headers sent to the upstream

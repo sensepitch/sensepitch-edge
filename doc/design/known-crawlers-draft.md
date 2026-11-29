@@ -2,13 +2,12 @@
 
 **Draft, partly implemented.** The edge recognises crawlers by their User-Agent
 ([`DetectCrawler`](../../src/main/java/org/sensepitch/edge/DetectCrawler.java), `crawlers.tsv`) and
-by their address: today from IP lists embedded in the JAR
-(`src/main/resources/crawler-ips/`, read by
-[`CombinedIpTraitsLookup.readCrawlerIpLists`](../../src/main/java/org/sensepitch/edge/CombinedIpTraitsLookup.java)).
-This document records how the embedded lists are replaced by the release of
+by their address. The IP lists embedded in the JAR (`src/main/resources/crawler-ips/`) were
+removed on 2026-11-28. This document records how the release of
 [sensepitch-known-crawlers](https://github.com/sensepitch/sensepitch-known-crawlers), read from a
-directory. [`KnownCrawlerLists`](../../src/main/java/org/sensepitch/edge/KnownCrawlerLists.java)
-reads that release; configured with `ipLookup.knownCrawlers`
+directory, replaces them.
+[`KnownCrawlerLists`](../../src/main/java/org/sensepitch/edge/KnownCrawlerLists.java) reads that
+release; configured with `ipLookup.knownCrawlers`
 ([`KnownCrawlersConfig`](../../src/main/java/org/sensepitch/edge/KnownCrawlersConfig.java)) it
 names the crawler of an address, the first admitted match, in today's single `crawler` trait,
 and reports the first match that is not admitted in the `crawler-not-admitted` trait.
@@ -37,8 +36,9 @@ Decided on 2026-11-27, completed on 2026-11-28.
 ### Configuration: a directory, a tier level and excluded tags
 
 - The directory of the zip files in the local file system. Not set: no IP crawler detection,
-  one `WARNING` at startup; the User-Agent list still applies. Until the embedded lists are
-  removed, not set uses them, with the `WARNING`.
+  one `WARNING` at startup; the User-Agent list still applies. Implemented: without the key the
+  IP lookup uses `CrawlerIpLists.NONE`; the warning is not repeated on a reload that stays
+  without the key.
 - The keys are in `ipLookup.knownCrawlers`, because the IP traits, the crawler trait among them,
   are only looked up with `ipLookup` configured.
 - `admittedTierLevel`, default `1`: feeds of tier 1 up to this level are admitted as crawlers.
@@ -116,7 +116,8 @@ release before the counter is added.
 
 ## Operator-visible changes
 
-- The embedded lists are gone: without a configured directory there is no IP crawler detection.
+- The embedded lists are gone: without a configured directory there is no IP crawler detection
+  (implemented, with a migration note in the README section "Crawler IP lists").
 - The new `crawler-not-admitted=` trait in `Sp-Ip-Traits` and `sensepitch.ip_traits` names the
   best match that is not admitted, until the list of matches replaces it.
 - The `crawler=` trait in `Sp-Ip-Traits` and `sensepitch.ip_traits` changes from one name, e.g.
