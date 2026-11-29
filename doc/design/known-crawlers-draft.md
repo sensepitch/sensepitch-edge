@@ -89,9 +89,10 @@ Each property of the list is its own upstream header (`Sp-Crawler-Vendor`, `-Lis
 `-Types`) and its own request log field (`sensepitch.crawler.*`), decided 2026-11-29. A query
 selects on `sensepitch.crawler.vendor` directly, an upstream reads a header without a parser,
 and no escaping is needed: the names are checked when the release is read (visible ASCII without
-whitespace, `,` or `:`), so a bad release is refused at load. The types use the list syntax of
-HTTP headers, comma separated. `Sp-Ip-Traits` and `sensepitch.ip_traits` are removed; country
-and ASN had their own headers and fields already. Custom IP labels, which only that header
+whitespace, `,` or `/`, the separator of vendor and list name in the plain text request log),
+so a bad release is refused at load. The types use the list syntax of HTTP headers, comma
+separated. `Sp-Ip-Traits` and `sensepitch.ip_traits` are removed; country and ASN had their own
+headers and fields already. Custom IP labels, which only that header
 carried, are removed with it: no collector set one. A client sending `Sp-Ip-Traits` is still
 stripped of it, like of every `Sp-` header, so an upstream that was not migrated cannot be
 fooled.

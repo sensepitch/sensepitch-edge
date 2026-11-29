@@ -533,16 +533,17 @@ class CompleteTest {
       return this;
     }
 
-    /// The known crawler the upstream got for the last request, `vendor:list`, `null` for none
+    /// The known crawler the upstream got for the last request, `vendor/list`, `null` for none
     @Step
     Steps then_the_request_crawler_is(String crawler) {
       String vendor = lastRequest.headers().get(IpTraitsHandler.CRAWLER_VENDOR_HEADER);
       String list = lastRequest.headers().get(IpTraitsHandler.CRAWLER_LIST_HEADER);
-      assertThat(vendor == null ? null : vendor + ":" + list).isEqualTo(crawler);
+      assertThat(vendor == null ? null : vendor + KnownCrawler.NAME_SEPARATOR + list)
+          .isEqualTo(crawler);
       return this;
     }
 
-    /// The known crawler, `vendor:list`, and the bypass reason in the request log line of the last
+    /// The known crawler, `vendor/list`, and the bypass reason in the request log line of the last
     /// request, `null` for an absent field
     @Step
     Steps then_the_request_log_has_crawler_and_bypass(String crawler, String bypass) {
@@ -554,7 +555,8 @@ class CompleteTest {
       }
       String vendor = logField(line, SensepitchLogFields.CRAWLER_VENDOR);
       String list = logField(line, SensepitchLogFields.CRAWLER_LIST);
-      assertThat(vendor == null ? null : vendor + ":" + list).isEqualTo(crawler);
+      assertThat(vendor == null ? null : vendor + KnownCrawler.NAME_SEPARATOR + list)
+          .isEqualTo(crawler);
       assertThat(logField(line, SensepitchLogFields.BYPASS)).isEqualTo(bypass);
       return this;
     }

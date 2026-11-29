@@ -203,10 +203,10 @@ public class ReleasedListsKnownCrawlerIpLookupTest {
   @CsvSource(
       nullValues = "-",
       value = {
-        "192.0.2.1, example-search:crawler",
-        "192.0.2.64, example-ai:user-fetcher",
-        "198.51.100.128, example-seo:audit",
-        "2001:db8:4::abcd, example-train:bot",
+        "192.0.2.1, example-search/crawler",
+        "192.0.2.64, example-ai/user-fetcher",
+        "198.51.100.128, example-seo/audit",
+        "2001:db8:4::abcd, example-train/bot",
         "192.0.2.128, -"
       })
   void lookupGivesTheMostRelevantCrawler(String ip, String expectedName) {
@@ -223,7 +223,7 @@ public class ReleasedListsKnownCrawlerIpLookupTest {
         ReleasedListsKnownCrawlerIpLookup.read(
             KnownCrawlersConfig.builder().directory(fixtureDirectory().toString()).build(), files);
     assertThat(lists.lookup(InetAddress.ofLiteral("198.51.100.1")).name())
-        .isEqualTo("example-seo:audit");
+        .isEqualTo("example-seo/audit");
     assertThat(files.snapshot().files())
         .containsOnlyKeys(fixtureDirectory().toAbsolutePath().resolve("*.zip"));
   }
@@ -286,16 +286,16 @@ public class ReleasedListsKnownCrawlerIpLookupTest {
         // names go into upstream headers and the plain text log as they are
         Arguments.of(
             "info/example-v/bot.json",
-            "{\"vendor\": \"v:w\", \"listname\": \"bot\"}",
-            "vendor 'v:w' is not visible ASCII without whitespace, ',' or ':'"),
+            "{\"vendor\": \"v/w\", \"listname\": \"bot\"}",
+            "vendor 'v/w' is not visible ASCII without whitespace, ',' or '/'"),
         Arguments.of(
             "info/example-v/bot.json",
             "{\"vendor\": \"v\", \"listname\": \"my bot\"}",
-            "listname 'my bot' is not visible ASCII without whitespace, ',' or ':'"),
+            "listname 'my bot' is not visible ASCII without whitespace, ',' or '/'"),
         Arguments.of(
             "info/example-v/bot.json",
             "{\"vendor\":\"v\",\"listname\":\"bot\",\"tags\":[\"a,b\"]}",
-            "tags 'a,b' is not visible ASCII without whitespace, ',' or ':'"),
+            "tags 'a,b' is not visible ASCII without whitespace, ',' or '/'"),
         Arguments.of(
             "lists/example-v/bot.json",
             prefixes("{\"ipv4Prefix\": \"2001:db8::/32\"}"),

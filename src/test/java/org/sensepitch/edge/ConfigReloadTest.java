@@ -281,7 +281,7 @@ class ConfigReloadTest {
             .build();
     assertThat(reload(withKnownCrawlers)).isTrue();
     IpTraitsLookup known = steps.proxy.state().ipTraitsLookup();
-    assertThat(known.lookup(crawler).crawler().name()).isEqualTo("example-search:crawler");
+    assertThat(known.lookup(crawler).crawler().name()).isEqualTo("example-search/crawler");
     assertThat(logs.messages(EdgeState.class)).isEmpty();
     ReloadResult rejected =
         steps.proxy.reload(
@@ -340,7 +340,7 @@ class ConfigReloadTest {
       assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
           .isEqualTo(ReloadResult.APPLIED);
       IpTraitsLookup withTier2 = steps.proxy.state().ipTraitsLookup();
-      assertThat(withTier2.lookup(tier2Crawler).crawler().name()).isEqualTo("example-seo:audit");
+      assertThat(withTier2.lookup(tier2Crawler).crawler().name()).isEqualTo("example-seo/audit");
       Path broken = renameInto(crawlers, "tier3.zip", "not a zip".getBytes(UTF_8));
       ReloadResult rejected = results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS);
       assertThat(rejected).isNotNull();
@@ -352,7 +352,7 @@ class ConfigReloadTest {
       assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
           .isEqualTo(ReloadResult.APPLIED);
       assertThat(steps.proxy.state().ipTraitsLookup().lookup(tier2Crawler).crawler().name())
-          .isEqualTo("example-seo:audit");
+          .isEqualTo("example-seo/audit");
     }
   }
 

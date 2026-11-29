@@ -49,7 +49,7 @@ public class PlainTextRequestLogger implements RequestLogger {
     String crawler =
         info.crawlerVendor() == null
             ? sanitize(null)
-            : sanitize(info.crawlerVendor() + ":" + info.crawlerList());
+            : sanitize(info.crawlerVendor() + KnownCrawler.NAME_SEPARATOR + info.crawlerList());
     String error = null;
     if (info.error() != null) {
       error = sanitize(info.error().getMessage());

@@ -57,7 +57,7 @@ split each feed on `:` …, decode vendor, list name and tags as UTF-8 form data
 - Use the list syntax HTTP already has, comma separated, for a list value.
 - Validate the values where they enter, so none needs escaping: the names of a crawler list are
   checked when the release is read, and a release with a name that is not visible ASCII
-  without whitespace, `,` or `:` is refused at load.
+  without whitespace, `,` or `/` is refused at load.
 
 ## Related
 

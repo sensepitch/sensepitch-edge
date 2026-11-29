@@ -45,7 +45,7 @@ public final class ReleasedListsKnownCrawlerIpLookup implements KnownCrawlerIpLo
   static final String JSON_SUFFIX = ".json";
 
   /// A vendor, list name or type, see [#checkName]
-  private static final Pattern NAME = Pattern.compile("[!-~&&[^,:]]+");
+  private static final Pattern NAME = Pattern.compile("[!-~&&[^,/]]+");
 
   private static final int IPV4_BITS = 32;
   private static final int IPV6_BITS = 128;
@@ -199,12 +199,13 @@ public final class ReleasedListsKnownCrawlerIpLookup implements KnownCrawlerIpLo
 
   /// Rejects a vendor, list name or type that cannot be sent as it is: they go into upstream
   /// headers, a types header is comma separated and the plain text request log joins vendor and
-  /// list name with `:`, see [IpTraitsHandler]. Checked when the release is read, so a bad
-  /// release is refused at load and not sent malformed with each request.
+  /// list name with [KnownCrawler#NAME_SEPARATOR], see [IpTraitsHandler]. Checked when the
+  /// release is read, so a bad release is refused at load and not sent malformed with each
+  /// request.
   private static String checkName(String field, String name) throws IOException {
     if (!NAME.matcher(name).matches()) {
       throw new IOException(
-          field + " '" + name + "' is not visible ASCII without whitespace, ',' or ':'");
+          field + " '" + name + "' is not visible ASCII without whitespace, ',' or '/'");
     }
     return name;
   }

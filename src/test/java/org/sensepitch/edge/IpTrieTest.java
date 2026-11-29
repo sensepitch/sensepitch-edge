@@ -26,10 +26,10 @@ public class IpTrieTest {
   @Test
   public void samePrefixInTwoListsKeepsBothLabels() throws UnknownHostException {
     IpTrieWrapper trie = new IpTrieWrapper();
-    trie.insert("66.249.64.0/19", "crawler:google:googlebot");
-    trie.insert("66.249.64.0/19", "crawler:google:special");
+    trie.insert("66.249.64.0/19", "crawler/google/googlebot");
+    trie.insert("66.249.64.0/19", "crawler/google/special");
     Assertions.assertThat(trie.find("66.249.64.1"))
-        .containsExactly("crawler:google:googlebot", "crawler:google:special");
+        .containsExactly("crawler/google/googlebot", "crawler/google/special");
   }
 
   /// The node count, a diagnostic of the size of the lookup: a root per address family plus one

@@ -25,9 +25,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 @ExtendWith(SerenityJUnit5Extension.class)
 class KnownCrawlersBDDTest {
 
-  static final String SEARCH = "example-search:crawler";
-  static final String SEO = "example-seo:audit";
-  static final String AI = "example-ai:user-fetcher";
+  static final String SEARCH = "example-search/crawler";
+  static final String SEO = "example-seo/audit";
+  static final String AI = "example-ai/user-fetcher";
   static final String IP_MATCH = BypassCheck.REASON_CRAWLER_IP_MATCH;
 
   /// A browser that pretends to be an admitted crawler with the headers of the edge
@@ -42,7 +42,7 @@ class KnownCrawlersBDDTest {
           // removed by StripEdgeHeadersHandler with every other edge header, so an upstream that
           // still reads the former traits header cannot be fooled
           SensepitchHeaders.PREFIX + "Ip-Traits",
-          "crawler=forged:bot");
+          "crawler=forged/bot");
 
   /// A User-Agent of the built-in `crawlers.tsv`
   static final Map<String, String> LISTED_AGENT =
@@ -53,7 +53,7 @@ class KnownCrawlersBDDTest {
   CompleteTest.Steps steps;
 
   /// Tier level, excluded types, client address, request headers, expected status, crawler
-  /// `vendor:list` and bypass reason, `null` for none
+  /// `vendor/list` and bypass reason, `null` for none
   static Stream<Arguments> scenarios() {
     List<String> none = List.of();
     return Stream.of(

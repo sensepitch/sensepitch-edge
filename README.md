@@ -485,7 +485,7 @@ protection:
   written under a temporary name, are ignored. A zip added, removed or renamed into place reloads
   the configuration, see [Configuration reload](#configuration-reload). A missing directory, one
   without zip files, a broken zip, one of an unknown format version or with a vendor, list name or
-  type that is not visible ASCII without whitespace, `,` or `:` refuses the start; a reload with
+  type that is not visible ASCII without whitespace, `,` or `/` refuses the start; a reload with
   it is rejected, counted in `sensepitch_known_crawlers_rejected_total`, and the active lists
   stay.
 - `detectCrawler.admittedTierLevel`: lists of tier 1, the most trustworthy, up to this tier are
@@ -504,7 +504,7 @@ Without `ipLookup.knownCrawlers` the edge logs a warning at startup and detects 
 only by their `User-Agent`. IP crawler detection needs `ipLookup`, a block without databases is enough.
 
 Upgrading: earlier releases used IP lists of Google and Amazon embedded in the jar when
-`ipLookup.knownCrawlers` was not set, with crawler names like `google:googlebot`. They are
+`ipLookup.knownCrawlers` was not set, with crawler names like `google/googlebot`. They are
 removed. To keep detecting crawlers by their address, download the release's zips and set
 `ipLookup.knownCrawlers.directory`; the crawler is then named by the vendor and list name of the
 release.
@@ -514,7 +514,7 @@ move both keys to `detectCrawler` of the protection (`protection.deflector.detec
 `protection.deflector.bypass.detectCrawler`, also of a site); the old keys are rejected as
 unknown. `Sp-Ip-Traits` and the request log field `sensepitch.ip_traits` are removed: read the
 crawler from `Sp-Crawler-Vendor` and `Sp-Crawler-List` or `sensepitch.crawler.vendor` and
-`sensepitch.crawler.list` instead of `crawler=<vendor>:<list name>`, the country and ASN from
+`sensepitch.crawler.list` instead of `crawler=<vendor>/<list name>`, the country and ASN from
 `Sp-Country` and `Sp-Asn`. A client sending `Sp-Ip-Traits` is still stripped of it, like of every
 `Sp-` header. The former `crawler-not-admitted` trait has no successor: the crawler headers name
 the list whether it is admitted or not. Only the most relevant list is admitted or not; before,

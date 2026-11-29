@@ -22,12 +22,16 @@ public record KnownCrawler(String vendor, String listName, int tier, List<String
           .thenComparing(KnownCrawler::vendor)
           .thenComparing(KnownCrawler::listName);
 
+  /// Joins vendor and list name in [#name] and the plain text request log, never part of either,
+  /// see [ReleasedListsKnownCrawlerIpLookup]
+  public static final String NAME_SEPARATOR = "/";
+
   public KnownCrawler {
     types = List.copyOf(types);
   }
 
-  /// `<vendor>:<list name>`, how the plain text request log and the tests name the crawler
+  /// `<vendor>/<list name>`, how the plain text request log and the tests name the crawler
   public String name() {
-    return vendor + ":" + listName;
+    return vendor + NAME_SEPARATOR + listName;
   }
 }
