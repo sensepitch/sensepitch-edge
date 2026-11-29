@@ -60,3 +60,10 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   only `KnownCrawlerLists` uses now that the embedded crawler lists are gone; a trie typed by
   the feed would avoid the label strings. Maintainers, low importance, a cleanup without
   operator effect. From the `remove-embedded-crawler-ip-lists` turn, 2026-11-28.
+- A value refused by a config record's compact constructor (e.g. `listen.connection.maxHeaderSize:
+  0`) reaches `Main.parseConfig` callers as an exception whose message is only
+  `java.lang.reflect.InvocationTargetException`; the reason is in the root cause
+  (`RecordConstructor` calls `build()` by reflection). Unwrapping it there would put the record's
+  message and the YAML line first. Operators, low importance, the stack trace still has it
+  (inferred, not checked in the startup log). From the `configurable-http-decoder-limits` turn,
+  2026-11-28.

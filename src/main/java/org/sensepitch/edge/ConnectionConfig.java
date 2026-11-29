@@ -17,21 +17,41 @@ import lombok.Builder;
 ///   is aborted with a status 408 response and the connection is closed. Unlike
 ///   `readTimeoutSeconds`, receiving does not move it, so a client that trickles the body cannot
 ///   hold the connection and an upstream connection open without end. `0` switches it off.
+/// @param maxInitialLineLength the longest request line in bytes the HTTP codec accepts, on both
+///   listeners; a longer one is answered with 414 (TLS listener, see [DecoderFailureHandler]) or
+///   400 (plain HTTP listener). At least 1, default 4096, Netty's default.
+/// @param maxHeaderSize the largest request header in bytes, all header lines together, the HTTP
+///   codec accepts, on both listeners; a larger one is answered with 431 (TLS listener) or 400
+///   (plain HTTP listener). At least 1, default 8192, Netty's default.
 /// @author Jens Wilke
 @Builder(toBuilder = true)
 public record ConnectionConfig(
     int readTimeoutSeconds,
     int writeTimeoutSeconds,
     int responseTimeoutSeconds,
-    int requestTimeoutSeconds) {
+    int requestTimeoutSeconds,
+    int maxInitialLineLength,
+    int maxHeaderSize) {
 
   public static final ConnectionConfig DEFAULT =
       builder().readTimeoutSeconds(30).writeTimeoutSeconds(30).responseTimeoutSeconds(15).build();
+
+  /// Presets the decoder limits so callers can keep specifying only the timeouts they need.
+  public static Builder builder() {
+    return new Builder().maxInitialLineLength(4096).maxHeaderSize(8192);
+  }
 
   public ConnectionConfig {
     if (requestTimeoutSeconds < 0) {
       throw new IllegalArgumentException(
           "requestTimeoutSeconds must be 0 (off) or positive, was " + requestTimeoutSeconds);
+    }
+    if (maxInitialLineLength < 1) {
+      throw new IllegalArgumentException(
+          "maxInitialLineLength must be at least 1, was " + maxInitialLineLength);
+    }
+    if (maxHeaderSize < 1) {
+      throw new IllegalArgumentException("maxHeaderSize must be at least 1, was " + maxHeaderSize);
     }
   }
 }

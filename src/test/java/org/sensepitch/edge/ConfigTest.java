@@ -263,6 +263,33 @@ public class ConfigTest {
     assertThat(ex).hasMessageContaining("Unknown parameter in ConnectionPoolConfig: maxSize");
   }
 
+  /// The head size limits of `listen.connection` default to Netty's values, also when only some
+  /// keys are given, are read from YAML, and a value below 1 refuses the configuration.
+  @Test
+  public void headSizeLimitsOfTheConnection() {
+    ConnectionConfig defaults =
+        Main.parseConfig("listen:\n  connection:\n    readTimeoutSeconds: 5\n")
+            .listen()
+            .connection();
+    assertEquals(4096, defaults.maxInitialLineLength());
+    assertEquals(8192, defaults.maxHeaderSize());
+    ConnectionConfig raised =
+        Main.parseConfig(
+                "listen:\n  connection:\n    maxInitialLineLength: 8000\n"
+                    + "    maxHeaderSize: 16384\n")
+            .listen()
+            .connection();
+    assertEquals(8000, raised.maxInitialLineLength());
+    assertEquals(16384, raised.maxHeaderSize());
+    assertThatThrownBy(() -> Main.parseConfig("listen:\n  connection:\n    maxHeaderSize: 0\n"))
+        .rootCause()
+        .hasMessage("maxHeaderSize must be at least 1, was 0");
+    assertThatThrownBy(
+            () -> Main.parseConfig("listen:\n  connection:\n    maxInitialLineLength: 0\n"))
+        .rootCause()
+        .hasMessage("maxInitialLineLength must be at least 1, was 0");
+  }
+
   /// A nested record starts from its `DEFAULT`, so the YAML only needs the values that differ.
   @Test
   public void nestedRecordStartsFromDefault() {

@@ -29,7 +29,8 @@ import io.netty.util.ReferenceCountUtil;
 ///
 /// Place it after [RequestLoggingHandler] and [IngressTimeoutHandler], so the request is logged
 /// and counted and the timeouts see the response, and before every handler that looks at the
-/// request. The limits are Netty's defaults, see `doc/design/request-body-limit-draft.md`.
+/// request. The limits are [ConnectionConfig#maxInitialLineLength()] and
+/// [ConnectionConfig#maxHeaderSize()], see `doc/design/request-body-limit-draft.md`.
 ///
 /// @author Jens Wilke
 @ChannelHandler.Sharable

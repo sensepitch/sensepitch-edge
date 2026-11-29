@@ -442,7 +442,7 @@ public class Proxy implements ProxyContext {
                   pipeline.addLast(new SniHandler(hostToContext));
                   pipeline.addLast(new TlsSessionHandler());
                   pipeline.addLast(new CountByteIoHandler());
-                  pipeline.addLast(new HttpServerCodec());
+                  pipeline.addLast(newHttpServerCodec());
                   addHttpHandlers(pipeline);
                 }
               });
@@ -478,17 +478,30 @@ public class Proxy implements ProxyContext {
             new ChannelInitializer<SocketChannel>() {
               @Override
               protected void initChannel(SocketChannel ch) {
-                ChannelPipeline pipeline = ch.pipeline();
-                pipeline.addLast(trackIngressConnectionsHandler);
-                pipeline.addLast(new HttpServerCodec());
-                pipeline.addLast(
-                    new HttpToHttpsRedirectHandler(
-                        config.listen().httpsPort(), () -> state.knownHosts(), metrics));
+                addPlainHttpHandlers(ch.pipeline());
               }
             });
     ChannelFuture httpFuture = httpSb.bind(new InetSocketAddress(addr, httpPort)).sync();
     httpServerChannel = httpFuture.channel();
     LOG.info("Proxy redirecting HTTP to HTTPS on " + addr + ":" + httpPort);
+  }
+
+  /// The HTTP codec of both listeners, with the size limits of the request head from
+  /// [ConnectionConfig#maxInitialLineLength()] and [ConnectionConfig#maxHeaderSize()]
+  HttpServerCodec newHttpServerCodec() {
+    return new HttpServerCodec(
+        new HttpDecoderConfig()
+            .setMaxInitialLineLength(connectionConfig.maxInitialLineLength())
+            .setMaxHeaderSize(connectionConfig.maxHeaderSize()));
+  }
+
+  /// Tracks a plain HTTP connection and installs the codec and [HttpToHttpsRedirectHandler].
+  void addPlainHttpHandlers(ChannelPipeline pipeline) {
+    pipeline.addLast(trackIngressConnectionsHandler);
+    pipeline.addLast(newHttpServerCodec());
+    pipeline.addLast(
+        new HttpToHttpsRedirectHandler(
+            config.listen().httpsPort(), () -> state.knownHosts(), metrics));
   }
 
   /// Reports shutdown as soon as it starts, before the listener closes, for admin readiness probes.

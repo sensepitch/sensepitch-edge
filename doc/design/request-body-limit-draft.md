@@ -269,7 +269,7 @@ Not ticked separately; entry 6 of the plan proposes the first two and notes that
   connection while the head is parsed.
 - [x] Make them configurable in `listen.connection` (`maxInitialLineLength`, `maxHeaderSize`),
   passed to `HttpServerCodec` with `HttpDecoderConfig`, Netty's defaults kept. Entry 2 of the
-  plan.
+  plan, implemented on 2026-11-28 in `Proxy#newHttpServerCodec` for both listeners.
 
 ### Slow uploads
 

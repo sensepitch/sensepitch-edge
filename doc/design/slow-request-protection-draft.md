@@ -384,6 +384,11 @@ This is the Slowloris attack of "Purpose and scope", on the port that also carri
 
 ### 2. Configurable header and request line limits
 
+Implemented on 2026-11-28: `Proxy#newHttpServerCodec` builds the codec of both listeners from the
+two keys; tested in `DecoderFailureHandlerTest` (raised and lowered limits, the plain listener)
+and `ConfigTest.headSizeLimitsOfTheConnection` (defaults, YAML, `0` refused). The description
+below is the state before.
+
 `Proxy.start()` and `bindPlainHttpListener` add `new HttpServerCodec()`; Netty 4.2.21 has
 `HttpServerCodec(HttpDecoderConfig)` and `HttpDecoderConfig.setMaxInitialLineLength` and
 `setMaxHeaderSize` (`javap` on `netty-codec-http-4.2.21.Final.jar`, 2026-11-28).

@@ -204,11 +204,12 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   [slow-request-protection-draft.md](doc/design/slow-request-protection-draft.md) and
   [request-body-limit-draft.md](doc/design/request-body-limit-draft.md).
   - P2. Today (read and measured 2026-11-20 to 2026-11-28): no body limit, the body streams with
-    backpressure (64 KiB water mark); Netty's header (8192 bytes) and request line (4096) limits
-    are answered 431 and 414 by `DecoderFailureHandler`, outcome `request_too_large`; the head and
-    the keep-alive wait share one total of `readTimeoutSeconds` (30 s), which is also the idle body
-    timeout; `requestTimeoutSeconds` (total body time, phase `request_total`) is `0`, off. The plain
-    HTTP listener has no receive timer at all (read from the code).
+    backpressure (64 KiB water mark); the header (`maxHeaderSize`, 8192 bytes) and request line
+    (`maxInitialLineLength`, 4096) limits are answered 431 and 414 by `DecoderFailureHandler`,
+    outcome `request_too_large`. The head and the keep-alive wait share one total of
+    `readTimeoutSeconds` (30 s), which is also the idle body timeout. `requestTimeoutSeconds`
+    (total body time, phase `request_total`) is `0`, off. The plain HTTP listener has no receive
+    timer at all (read from the code).
   - The draft needs to be simplified, previous decisions cost too much performance overhead.
     We need to ensure robust operation, with minimal overhead and additional setup options.
     - [ ] remove `requestHeadTimeoutSeconds`, one tight timer for the next request header is enough
