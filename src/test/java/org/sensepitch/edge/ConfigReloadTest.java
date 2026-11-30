@@ -7,7 +7,10 @@ import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 import static org.sensepitch.edge.TestingParameters.EVENT_TIMEOUT;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.netty.handler.codec.http.DefaultHttpRequest;
+import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpVersion;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -150,6 +153,44 @@ class ConfigReloadTest {
     assertThat(reload(CONFIG.toBuilder().sites(sites("a.com", response("B"))).build())).isTrue();
     steps.when_requesting("a.com", "/").then_expect_content("B");
     assertThat(steps.ingressChannel).isSameAs(channel);
+  }
+
+  /// A header group switched off by a reload is left out from the next request on the same
+  /// connection on, and switched on again by the next reload, without a restart warning. What is
+  /// left out is tested in [UpstreamHeadersTest].
+  @Test
+  void upstreamHeaderGroupSwitchedOffByReload() {
+    steps.when_requesting("a.com", "/").then_expect_content("A");
+    var channel = steps.ingressChannel;
+    assertThat(removedHeadersOfTheLastRequest()).isEmpty();
+    UpstreamHeaderGroupConfig off = UpstreamHeaderGroupConfig.builder().disabled(true).build();
+    assertThat(
+            reload(
+                CONFIG.toBuilder()
+                    .sites(sites("a.com", response("A"), "b.com", upstream(target("b:80"))))
+                    .upstreamHeaders(UpstreamHeadersConfig.builder().crawler(off).build())
+                    .build()))
+        .isTrue();
+    steps.when_requesting("a.com", "/").then_expect_content("A");
+    assertThat(steps.ingressChannel).isSameAs(channel);
+    assertThat(removedHeadersOfTheLastRequest())
+        .containsExactlyElementsOf(UpstreamHeadersConfig.CRAWLER_HEADERS);
+    // a site with an upstream target, without connecting to it
+    var request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+    var handler =
+        steps.proxy.state().siteSelector().getSuppliers(request, "b.com").proxySupplier().get();
+    assertThat(((DownstreamHandler) handler).removedHeaders())
+        .containsExactlyElementsOf(UpstreamHeadersConfig.CRAWLER_HEADERS);
+    assertThat(reload(CONFIG)).isTrue();
+    steps.when_requesting("a.com", "/");
+    assertThat(removedHeadersOfTheLastRequest()).isEmpty();
+    assertThat(logs.messages(Proxy.class)).noneSatisfy(m -> assertThat(m).contains("restart"));
+  }
+
+  /// The headers the [DownstreamHandler] the site selection added for the last request does not
+  /// send to the upstream
+  private List<String> removedHeadersOfTheLastRequest() {
+    return steps.ingressChannel.pipeline().get(DownstreamHandler.class).removedHeaders();
   }
 
   @Test

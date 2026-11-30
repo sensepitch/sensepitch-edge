@@ -1,6 +1,7 @@
 # Headers sent to the upstream (draft)
 
-**Draft, researched 2026-11-29, decided by the maintainer on 2026-11-30, not implemented.** This is
+**Draft, researched 2026-11-29, decided by the maintainer on 2026-11-30, implemented on
+2026-11-30, see "Per-group enable flags".** This is
 the research for the `TODO.md` entry "Headers sent to the upstream: research what edge proxies add"
 under "Ingress, HTTP". It covers the headers the edge adds to a request before it forwards it, today
 set by [`IpTraitsHandler`](../../src/main/java/org/sensepitch/edge/IpTraitsHandler.java),
@@ -256,6 +257,21 @@ switchable. Only the header is switched: the lookup still runs and the request l
 fields. The keys go into a record with a `DEFAULT`; a reload test shows that a switched-off group
 is no longer sent while the request log keeps its fields.
 
+Implemented on 2026-11-30 in
+[`UpstreamHeadersConfig`](../../src/main/java/org/sensepitch/edge/UpstreamHeadersConfig.java).
+Each group is a record with a `disabled` flag, `upstreamHeaders.crawler.disabled: true`, not
+`upstreamHeaders.crawler: false`: a setting that is on by default is switched off by a `disabled`
+flag in this project, like `metrics.disabled` and `connectionPool.disabled`. The handlers that
+set the headers are unchanged, the values stay on the HTTP request of the exchange, where the
+request log and the protection read them. Only
+[`DownstreamHandler`](../../src/main/java/org/sensepitch/edge/DownstreamHandler.java) leaves them
+out: with a group switched off it sends a copy of the HTTP request without the group's headers,
+a request with its content in one message passes the content on to the copy; with every group on
+the request goes as before, without a copy. A retry on a new connection sends the same copy.
+The list of headers to leave out is computed once per configuration by `SiteSelector`, which a
+reload rebuilds, so the next request, also on an open connection, gets the new setting. The
+description above is the state before.
+
 ### On by default as today
 
 Address, traffic type, admission, bypass, country, ASN and crawler are sent; fingerprints stay
@@ -292,4 +308,4 @@ of the products read sends `Forwarded` by default.
 
 ## Planned improvements
 
-The group flags and their README section are in `TODO.md`, "Headers sent to the upstream".
+None; the group flags and their README section were implemented on 2026-11-30.

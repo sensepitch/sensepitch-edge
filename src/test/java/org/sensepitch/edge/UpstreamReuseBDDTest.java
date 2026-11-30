@@ -122,6 +122,21 @@ class UpstreamReuseBDDTest {
     }
   }
 
+  /// The retry sends the request without the headers of a disabled group as well, see
+  /// [UpstreamHeadersTest]
+  @Test
+  void retryLeavesOutTheDisabledHeaders() {
+    try (Steps steps = new Steps(UpstreamHeadersConfig.LOCATION_HEADERS)) {
+      steps
+          .given_a_pooled_connection()
+          .when_the_client_sends_a_get_with_edge_header(IpTraitsHandler.COUNTRY_HEADER, "DE")
+          .when_the_upstream_closes()
+          .then_the_request_was_sent_again_without(IpTraitsHandler.COUNTRY_HEADER)
+          .when_the_upstream_responds()
+          .then_the_client_received(200);
+    }
+  }
+
   @Test
   void failedWriteOnAPooledConnectionIsRetried() {
     try (Steps steps = new Steps()) {
@@ -320,15 +335,21 @@ class UpstreamReuseBDDTest {
         new UpstreamConnectionPool(
             ConnectionPoolConfig.DEFAULT, metrics, UpstreamFailureBDDTest.UPSTREAM, 1);
 
-    private final EmbeddedChannel ingress =
-        new EmbeddedChannel(
-            TestTls.HANDLER,
-            new RequestLoggingHandler(metrics, requestLog.plainText()),
-            new IngressTimeoutHandler(ConnectionConfig.DEFAULT, metrics),
-            new DownstreamHandler(upstream, metrics),
-            new ExceptionHandler(metrics));
+    private final EmbeddedChannel ingress;
 
     Steps() {
+      this(List.of());
+    }
+
+    /// @param removedHeaders not sent to the upstream, see [UpstreamHeadersConfig]
+    Steps(List<String> removedHeaders) {
+      ingress =
+          new EmbeddedChannel(
+              TestTls.HANDLER,
+              new RequestLoggingHandler(metrics, requestLog.plainText()),
+              new IngressTimeoutHandler(ConnectionConfig.DEFAULT, metrics),
+              new DownstreamHandler(upstream, metrics, removedHeaders),
+              new ExceptionHandler(metrics));
       ingress.runPendingTasks();
     }
 
@@ -370,6 +391,14 @@ class UpstreamReuseBDDTest {
       return fromClient(
           new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/data"),
           LastHttpContent.EMPTY_LAST_CONTENT);
+    }
+
+    /// A `GET` with a header as the edge sets it before the [DownstreamHandler]
+    @Step
+    Steps when_the_client_sends_a_get_with_edge_header(String name, String value) {
+      HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/data");
+      request.headers().set(name, value);
+      return fromClient(request, LastHttpContent.EMPTY_LAST_CONTENT);
     }
 
     @Step
@@ -562,6 +591,17 @@ class UpstreamReuseBDDTest {
       HttpRequest sent = upstream.current.readOutbound();
       assertThat(sent.method()).isEqualTo(HttpMethod.GET);
       assertThat(sent.uri()).isEqualTo("/data");
+      assertThat(retries()).isOne();
+      return this;
+    }
+
+    /// The request sent on the new connection lacks the header `name`
+    @Step
+    Steps then_the_request_was_sent_again_without(String name) {
+      assertThat(upstream.opened).hasSize(1);
+      HttpRequest sent = upstream.current.readOutbound();
+      assertThat(sent.uri()).isEqualTo("/data");
+      assertThat(sent.headers().contains(name)).as(name).isFalse();
       assertThat(retries()).isOne();
       return this;
     }

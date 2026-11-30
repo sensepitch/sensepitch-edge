@@ -635,18 +635,42 @@ The edge adds these request headers for the upstream. They all start with `Sp-`,
 Cloudflare's `Cf-*`. Any incoming header starting with `Sp-` (case insensitive) is removed first, so
 a client cannot pretend to be a crawler or human traffic.
 
-| Header | Content |
-|---|---|
-| `Sp-Traffic-Type` | `human`: valid admission cookie or accepted challenge answer; `bot`: crawler bypass by admitted IP list or User-Agent; `unknown`: a configured bypass. Absent if no protection handled the request |
-| `Sp-Ingress-Pattern` | the configured wildcard when the host matched one |
-| `Sp-Admission-Token` | the validated admission token |
-| `Sp-Admission-Original-Token`, `Sp-Admission-Revisits` | the original admission token and revisit count from verified admission history |
-| `Sp-Protection-Bypass` | reason the protection was bypassed, see `sensepitch.protection.bypass` |
-| `Sp-Country`, `Sp-Asn` | ISO country code and autonomous system number of the client address, if the IP lookup knows it |
-| `Sp-Crawler-Vendor`, `Sp-Crawler-List`, `Sp-Crawler-Tier` | the most relevant [known crawler](#crawler-ip-lists) whose list holds the client address, admitted or not, e.g. `example-search`, `crawler`, `1`. Absent if it matches none |
-| `Sp-Crawler-Types` | the types of that list, comma separated, e.g. `search-engine-crawler, seo-tool`. Absent if the list has none |
-| `Sp-Ja4`, `Sp-Ja4-Raw` | JA4 TLS fingerprint, if enabled, the raw one only if configured |
-| `Sp-Fingerprint-Sp1`, `Sp-Fingerprint-Sp1-Raw` | fingerprint of the request headers, version 1, if `fingerprint.sp1.enable` is set, the raw one only with `fingerprint.sp1.raw`, see [Fingerprinting](#fingerprinting) |
+| Header | Content | Switched off by |
+|---|---|---|
+| `X-Forwarded-For`, `X-Forwarded-Proto` | the client address and `https`, replacing what the client sent | always sent |
+| `Sp-Traffic-Type` | `human`: valid admission cookie or accepted challenge answer; `bot`: crawler bypass by admitted IP list or User-Agent; `unknown`: a configured bypass. Absent if no protection handled the request | always sent |
+| `Sp-Ingress-Pattern` | the configured wildcard when the host matched one | always sent |
+| `Sp-Admission-Token` | the validated admission token | `upstreamHeaders.admission` |
+| `Sp-Admission-Original-Token`, `Sp-Admission-Revisits` | the original admission token and revisit count from verified admission history | `upstreamHeaders.admission` |
+| `Sp-Protection-Bypass` | reason the protection was bypassed, see `sensepitch.protection.bypass` | `upstreamHeaders.admission` |
+| `Sp-Country`, `Sp-Asn` | ISO country code and autonomous system number of the client address, if the IP lookup knows it | `upstreamHeaders.location` |
+| `Sp-Crawler-Vendor`, `Sp-Crawler-List`, `Sp-Crawler-Tier` | the most relevant [known crawler](#crawler-ip-lists) whose list holds the client address, admitted or not, e.g. `example-search`, `crawler`, `1`. Absent if it matches none | `upstreamHeaders.crawler` |
+| `Sp-Crawler-Types` | the types of that list, comma separated, e.g. `search-engine-crawler, seo-tool`. Absent if the list has none | `upstreamHeaders.crawler` |
+| `Sp-Ja4`, `Sp-Ja4-Raw` | JA4 TLS fingerprint, if enabled, the raw one only if configured | opt-in, `fingerprint.ja4` |
+| `Sp-Fingerprint-Sp1`, `Sp-Fingerprint-Sp1-Raw` | fingerprint of the request headers, version 1, if `fingerprint.sp1.enable` is set, the raw one only with `fingerprint.sp1.raw`, see [Fingerprinting](#fingerprinting) | opt-in, `fingerprint.sp1` |
+
+The groups `location`, `crawler` and `admission` are sent by default. An upstream that does not
+use a group can switch it off, which saves header lines and bytes on every forwarded request:
+
+````yaml
+upstreamHeaders:
+  crawler:
+    disabled: true   # default false
+  location:
+    disabled: true   # default false
+  admission:
+    disabled: false  # default
+````
+
+Only the header is left out: the edge still looks the values up, uses them for the protection,
+e.g. to admit a known crawler, and the request log keeps its fields (`geo.country.iso_code`,
+`sensepitch.client.asn`, `sensepitch.crawler.*`, `sensepitch.protection.admission_*` and
+`sensepitch.protection.bypass`). A reload applies the setting to
+the next request, also on an open connection. The choice of the groups is explained in
+[upstream-headers-draft.md](doc/design/upstream-headers-draft.md).
+
+New on 2026-11-30: `upstreamHeaders` switches off a header group. Without it every group is sent as
+before, no change is needed.
 
 Before, these headers were named `X-Sensepitch-Ja4`, `X-Sensepitch-Ja4-Raw`,
 `X-Sensepitch-Ip-Traits`, `X-Sensepitch-Country`, `X-Sensepitch-Asn`,
@@ -945,7 +969,8 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
   each event only checks the configuration's hash and the files' fingerprints. The admin endpoint
   also reloads when nothing changed.
 - **What is reloaded:** sites, upstreams, protection, fallback, `unservicedHost`, `listen.hosts`,
-  certificates (`listen.ssl`, `snis`, Let's Encrypt), `ipLookup` and `requestLog`. The IP lookup
+  certificates (`listen.ssl`, `snis`, Let's Encrypt), `ipLookup`, `upstreamHeaders` and
+  `requestLog`. The IP lookup
   databases are only read again if `ipLookup`, a database file or a known crawler zip changed;
   the known crawler lists (`ipLookup.knownCrawlers`) are read again with them.
   Upstreams with unchanged configuration are kept. Request log destinations with unchanged name,

@@ -13,7 +13,9 @@ import java.util.List;
 /// upstream, each in its own header, so the upstream and the request log need not parse a
 /// combined value. The headers a client sends with these names are removed, so no client can
 /// pretend to have traits, e.g. to pass as a crawler. Other handlers read the traits from the
-/// connection, see [#ipTraits(Channel)].
+/// connection, see [#ipTraits(Channel)]. The headers stay on the HTTP request of the exchange, for
+/// the request log; [UpstreamHeadersConfig] may leave groups of them out of the request that goes
+/// upstream.
 ///
 /// @author Jens Wilke
 public class IpTraitsHandler extends ChannelInboundHandlerAdapter {

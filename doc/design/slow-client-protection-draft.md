@@ -794,7 +794,7 @@ is refused at load. The description below is the state before.
 
 Fixed on 2026-11-29 (review of the `minimum-receive-body-rate` turn): the rate deadline counted
 the time in which the edge itself holds the client's reads, the wait for the upstream connect
-(`DownstreamHandler.augmentHeadersAndForwardRequest` turns `autoRead` off) and the backpressure of
+(`DownstreamHandler.forwardRequest` turns `autoRead` off) and the backpressure of
 an upstream that does not take the body fast enough (`ForwardHandler.channelWritabilityChanged`).
 A fast client behind such an upstream got a `408` with `receive_body_rate`, reproduced in
 `TimeoutsTest.upstreamBackpressureDoesNotCountAgainstTheRate` (closed at 30 s of a 35 s pause)

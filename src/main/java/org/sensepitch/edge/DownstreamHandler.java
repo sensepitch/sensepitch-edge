@@ -7,6 +7,7 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
+import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpContent;
@@ -25,6 +26,7 @@ import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.FutureListener;
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.Set;
 
 /// Sends a request upstream and forwards the response to the client. Informational responses (1xx)
@@ -36,6 +38,10 @@ import java.util.Set;
 /// final response allows keep-alive. Every other end closes it. Hop-by-hop headers are removed in
 /// both directions, see [#stripHopByHopHeaders], so a client's `Connection: close` does not end a
 /// pooled connection.
+///
+/// The headers of the groups switched off in [UpstreamHeadersConfig] are removed from a copy of the
+/// HTTP request that goes upstream, see [#upstreamRequest]. The request of the exchange keeps
+/// them, so the request log still has their values.
 ///
 /// A connection taken from a pool may have been closed by the upstream just as the request was
 /// sent (RFC 9112, section 9.5). If it fails before any response arrived, and the request is
@@ -65,6 +71,9 @@ public class DownstreamHandler extends ChannelDuplexHandler {
   private final Upstream upstream;
   private final ProxyMetrics metrics;
 
+  /// Not sent to the upstream, see [UpstreamHeadersConfig#removedHeaders()]
+  private final List<String> removedHeaders;
+
   /// The upstream connection of the active exchange, `null` when no exchange is active. A listener
   /// compares it with the future it was added to, to tell whether its exchange is still active.
   private Future<Channel> upstreamChannelFuture;
@@ -92,9 +101,22 @@ public class DownstreamHandler extends ChannelDuplexHandler {
   /// `null` otherwise.
   private HttpRequest retryableRequest;
 
+  /// A handler that sends every header group, see [UpstreamHeadersConfig#DEFAULT]
   public DownstreamHandler(Upstream upstream, ProxyMetrics metrics) {
+    this(upstream, metrics, List.of());
+  }
+
+  /// @param removedHeaders the headers not sent to the upstream, see
+  ///   [UpstreamHeadersConfig#removedHeaders()]
+  DownstreamHandler(Upstream upstream, ProxyMetrics metrics, List<String> removedHeaders) {
     this.upstream = upstream;
     this.metrics = metrics;
+    this.removedHeaders = removedHeaders;
+  }
+
+  /// The headers this handler does not send to the upstream, for tests of the configuration
+  List<String> removedHeaders() {
+    return removedHeaders;
   }
 
   @Override
@@ -111,9 +133,12 @@ public class DownstreamHandler extends ChannelDuplexHandler {
       informationalResponse = false;
       requestForwarded = false;
       upstreamKeepAlive = true;
-      retryableRequest = retryable(request) ? request : null;
+      // decided on the request as the client sent it, before the hop-by-hop headers are removed
+      boolean retryable = retryable(request);
+      HttpRequest forwarded = upstreamRequest(ctx, request);
+      retryableRequest = retryable ? forwarded : null;
       upstreamChannelFuture = upstream.connect(ctx);
-      augmentHeadersAndForwardRequest(ctx, request);
+      forwardRequest(ctx, forwarded);
     } else if (msg instanceof LastHttpContent) {
       // upstream might complete the response before the client sent the LastHttpContent request
       // e.g. for a get request that has no body
@@ -221,7 +246,7 @@ public class DownstreamHandler extends ChannelDuplexHandler {
   }
 
   /// Forwards a part of the request body; after a failed connect it is dropped, the failure is
-  /// answered when the last content arrives, see [#augmentHeadersAndForwardRequest]. Called by the
+  /// answered when the last content arrives, see [#forwardRequest]. Called by the
   /// listener of the upstream connect, on the event loop of the client channel. Uses no state of
   /// this handler, so the upstream channel may run on another loop.
   void forwardContent(Future<Channel> future, HttpContent msg) {
@@ -349,13 +374,35 @@ public class DownstreamHandler extends ChannelDuplexHandler {
     return true;
   }
 
+  /// The HTTP request as it goes upstream: without the hop-by-hop headers, with the proxy headers,
+  /// both changed on `request` itself, as the request log has seen them so far. Without the
+  /// [#removedHeaders], which only a copy loses, so the request log keeps their values. A
+  /// [FullHttpRequest] passes its content on to the copy, the copy is then the one to release.
+  private HttpRequest upstreamRequest(ChannelHandlerContext ctx, HttpRequest request) {
+    stripHopByHopHeaders(request.headers());
+    addProxyHeaders(ctx, request);
+    if (removedHeaders.isEmpty()) {
+      return request;
+    }
+    HttpRequest copy =
+        request instanceof FullHttpRequest full
+            ? full.replace(full.content())
+            : new DefaultHttpRequest(
+                request.protocolVersion(),
+                request.method(),
+                request.uri(),
+                request.headers().copy());
+    removedHeaders.forEach(copy.headers()::remove);
+    return copy;
+  }
+
   /// Send the HTTP request, which may include content, upstream. For a request with a body the
   /// client's reads are off while the upstream connects, so the body does not pile up in memory.
   /// The connect turns them on again, also when it fails: the body is then read and dropped, see
   /// [#forwardContent], and the failure is answered after the last content, see
   /// [#forwardLastContentAndFlush], so the client gets the 502 or 503 without unread data.
   /// The receive timeouts of [IngressTimeoutHandler] bound a client that sends no more.
-  void augmentHeadersAndForwardRequest(ChannelHandlerContext ctx, HttpRequest request) {
+  void forwardRequest(ChannelHandlerContext ctx, HttpRequest request) {
     boolean contentExpected =
         (HttpUtil.isContentLengthSet(request) || HttpUtil.isTransferEncodingChunked(request))
             && !(request instanceof FullHttpRequest);
@@ -369,8 +416,6 @@ public class DownstreamHandler extends ChannelDuplexHandler {
     if (pausedForConnect) {
       IngressTimeoutHandler.receivePaused(ctx.channel(), true);
     }
-    stripHopByHopHeaders(request.headers());
-    addProxyHeaders(ctx, request);
     upstreamChannelFuture.addListener(
         (FutureListener<Channel>)
             future -> {

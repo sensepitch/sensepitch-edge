@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -147,6 +148,29 @@ class KnownCrawlersBDDTest {
             .then_the_response_status_is(expectedStatus)
             .then_the_request_crawler_is(expectedCrawler)
             .then_the_request_log_has_crawler_and_bypass(expectedCrawler, expectedBypass);
+  }
+
+  /// With the crawler and admission headers switched off, the crawler is still detected and
+  /// admitted and the request log keeps crawler and bypass; only the upstream does not get the
+  /// headers, see [UpstreamHeadersTest]
+  @Test
+  void crawlerHeadersSwitchedOff() {
+    UpstreamHeaderGroupConfig off = UpstreamHeaderGroupConfig.builder().disabled(true).build();
+    ProxyConfig config =
+        configWithKnownCrawlers(1, List.of()).toBuilder()
+            .upstreamHeaders(UpstreamHeadersConfig.builder().crawler(off).admission(off).build())
+            .build();
+    steps =
+        new CompleteTest.Steps()
+            .given_initialized_proxy_with(config)
+            .given_the_client_address("192.0.2.1")
+            .when_requesting_with_headers("withprotection.com", "/", BROWSER)
+            .then_the_response_status_is(OK)
+            .then_the_request_log_has_crawler_and_bypass(SEARCH, IP_MATCH);
+    List<String> removed = new ArrayList<>(UpstreamHeadersConfig.CRAWLER_HEADERS);
+    removed.addAll(UpstreamHeadersConfig.ADMISSION_HEADERS);
+    assertThat(steps.ingressChannel.pipeline().get(DownstreamHandler.class).removedHeaders())
+        .containsExactlyElementsOf(removed);
   }
 
   /// The policy may also be set in `bypass.detectCrawler` alone, it is honoured there

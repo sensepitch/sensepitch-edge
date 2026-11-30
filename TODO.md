@@ -199,14 +199,6 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
     7. Benchmark: run it twice, with HTTP/1.1 and with QUIC.
        - BLOCKED: needs steps 1 and 2.
 
-- [ ] Headers sent to the upstream: one header per property as today, switchable per group
-  (`upstreamHeaders.location`, `.crawler`, `.admission`), all on by default; see
-  [upstream-headers-draft.md](doc/design/upstream-headers-draft.md).
-  - P3.
-  - The config keys in a record with a `DEFAULT`, a reload test that a switched-off group is no
-    longer sent while the request log keeps its fields.
-  - README: the header table with the groups.
-
 ## Evergreen / Cleanups
 
 - [ ] Review this file and CI regularly: suggest removals or a lower priority for entries without

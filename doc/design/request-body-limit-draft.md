@@ -78,7 +78,7 @@ What happens at the limits:
 - The decoder emits the body as it arrives, in `HttpContent` pieces of at most 8192 bytes.
   Experiment with the bare codec: 1 body byte gave a `DefaultHttpContent` of 1 byte, 20000 bytes
   gave 8192 + 8192 + 3616.
-- `DownstreamHandler.augmentHeadersAndForwardRequest` turns `autoRead` off on the client
+- `DownstreamHandler.forwardRequest` turns `autoRead` off on the client
   connection while the upstream connects, if a body is announced (`Content-Length` or chunked),
   and on again after the request head is written upstream.
 - `DownstreamHandler.channelRead` queues each `HttpContent` on the upstream connect future;

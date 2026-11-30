@@ -47,12 +47,16 @@ public class SiteSelector {
   /// Reads the response pages and secrets of this build
   private final ConfigFiles files;
 
+  /// Not sent to the upstreams, see [UpstreamHeadersConfig#removedHeaders()]
+  private final List<String> removedHeaders;
+
   /// @param upstreams creates or takes over the upstreams, see [UpstreamRegistry] for the naming
   /// @param files reads the referenced files: response pages and secrets
   public SiteSelector(
       ProxyContext ctx, ProxyConfig config, UpstreamRegistry upstreams, ConfigFiles files) {
     this.upstreams = upstreams;
     this.files = files;
+    removedHeaders = config.upstreamHeaders().removedHeaders();
     if (config.sites() == null || config.sites().isEmpty()) {
       throw new IllegalArgumentException("sites missing");
     }
@@ -135,7 +139,7 @@ public class SiteSelector {
             new Suppliers(
                 fallbackSupplier,
                 protectionSupplier,
-                () -> new DownstreamHandler(upstream, ctx.metrics()),
+                () -> new DownstreamHandler(upstream, ctx.metrics(), removedHeaders),
                 siteRoute);
     BiFunction<String, ResponseConfig, Suppliers> responseLeaf =
         (name, response) -> {
@@ -143,7 +147,7 @@ public class SiteSelector {
           return new Suppliers(
               () -> NO_FALLBACK,
               protectionSupplier,
-              () -> new DownstreamHandler(upstream, ctx.metrics()),
+              () -> new DownstreamHandler(upstream, ctx.metrics(), removedHeaders),
               siteRoute);
         };
     Suppliers defaultTarget;

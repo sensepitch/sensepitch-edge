@@ -11,6 +11,8 @@ import lombok.Builder;
 /// @param traceContext handling of the W3C trace context, see [TraceContextConfig]
 /// @param fingerprint client fingerprints and header samples, see [FingerprintConfig]. Always
 ///   set in a built record.
+/// @param upstreamHeaders which groups of request headers are sent to the upstream, see
+///   [UpstreamHeadersConfig]. Always set in a built record.
 /// @param shutdownTimeoutMillis upper limit of the time a shutdown takes, e.g. after `SIGTERM`.
 ///   The shutdown first keeps accepting for `shutdownAcceptGraceMillis`, then stops accepting
 ///   connections, waits for the requests in flight, then sends the request log, and ends as soon
@@ -31,6 +33,7 @@ public record ProxyConfig(
     UnservicedHostConfig unservicedHost,
     IpLookupConfig ipLookup,
     FingerprintConfig fingerprint,
+    UpstreamHeadersConfig upstreamHeaders,
     FallbackConfig fallback,
     UpstreamConfig upstream,
     Map<String, UpstreamConfig> upstreams,
@@ -90,6 +93,8 @@ public record ProxyConfig(
       RequestLogConfig log = requestLog != null ? requestLog : RequestLogConfig.DEFAULT;
       FingerprintConfig fingerprints =
           fingerprint != null ? fingerprint : FingerprintConfig.DEFAULT;
+      UpstreamHeadersConfig headers =
+          upstreamHeaders != null ? upstreamHeaders : UpstreamHeadersConfig.DEFAULT;
       if (log.drainTimeoutMillis() == null) {
         log = log.toBuilder().drainTimeoutMillis(Math.max(1, shutdownTimeoutMillis / 3)).build();
       }
@@ -100,6 +105,7 @@ public record ProxyConfig(
           unservicedHost,
           ipLookup,
           fingerprints,
+          headers,
           fallback,
           upstream,
           upstreams,
