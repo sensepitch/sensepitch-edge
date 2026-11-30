@@ -859,7 +859,10 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
   the rejected configuration tried to read are watched as well, a missing one too, so fixing or
   creating such a file, e.g. a certificate written in two steps, retries the reload without
   touching the configuration file. A key that does not belong to its certificate is invalid
-  too: each newly loaded TLS key and certificate pair must pass a handshake in memory.
+  too: each newly loaded TLS key and certificate pair must pass a handshake in memory. A value a
+  setting refuses is reported with the setting's record, the line of its block and the reason, e.g.
+  `Invalid ConnectionConfig in line 3: maxHeaderSize must be at least 1, was 0`, never with the
+  value of another key; set by environment variables, the variable prefix replaces the line.
 - **Log:** a reload logs the configuration changes as a diff, and added, changed or removed
   certificates with subject, serial and expiry.
 

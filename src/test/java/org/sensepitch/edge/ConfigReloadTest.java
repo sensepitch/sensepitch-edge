@@ -197,6 +197,31 @@ class ConfigReloadTest {
     steps.when_requesting("a.com", "/").then_expect_content("A");
   }
 
+  /// A value a record refuses in the configuration file names the record, its line and the reason
+  /// in the rejected reload: as the watcher, wired as in [Main], reports it, and as `POST /reload`
+  /// answers it through [ConfigFileWatcher#forceReload()]. The active configuration stays.
+  @Test
+  void refusedValueIsNamedInTheRejectedReload(@TempDir Path dir) throws Exception {
+    Path configFile =
+        Files.writeString(
+            dir.resolve("config.yaml"),
+            "listen:\n  connection:\n    maxHeaderSize: 0\n" + ConfigFileWatcher.END_MARKER);
+    String expected =
+        "Configuration reload failed: java.lang.IllegalArgumentException: "
+            + "Invalid ConnectionConfig in line 3: maxHeaderSize must be at least 1, was 0";
+    try (ConfigFileWatcher watcher = new ConfigFileWatcher(configFile)) {
+      watcher.start(
+          content -> steps.proxy.reload(Main.parseConfig(content)), steps.proxy::referencedFiles);
+      assertThat(watcher.forceReload()).isEqualTo(ReloadResult.rejected(expected));
+    }
+    assertThat(logs.errors())
+        .extracting(LogCapture.Entry::message)
+        .containsOnly(
+            "Configuration reload failed, keeping the active configuration: "
+                + expected.substring("Configuration reload failed: ".length()));
+    steps.when_requesting("a.com", "/").then_expect_content("A");
+  }
+
   @Test
   void unchangedUpstreamsAreKept() {
     ProxyConfig cfg =

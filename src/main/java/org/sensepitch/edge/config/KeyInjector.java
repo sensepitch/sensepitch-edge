@@ -21,6 +21,8 @@ public class KeyInjector {
   /// @param <R> record type
   /// @return a brand-new record of type R with all nested maps updated
   /// @throws IllegalArgumentException if the map key of a [HasKey] value is not a string
+  /// @throws IllegalArgumentException if a record refuses its key, see
+  ///   [RecordConstructor#build(Object, String)]
   /// @throws IllegalStateException if a [HasKey] record has no key(String) builder setter
   @SuppressWarnings("unchecked")
   public static <R> R injectAllMapKeys(R obj) {
@@ -60,16 +62,16 @@ public class KeyInjector {
             Object valueBuilder = valueToBuilder.invoke(val);
             Method keySetter = valueBuilder.getClass().getMethod("key", String.class);
             keySetter.invoke(valueBuilder, key);
-            Method build = valueBuilder.getClass().getMethod("build");
-            val = build.invoke(valueBuilder);
+            val =
+                RecordConstructor.build(
+                    valueBuilder, "Invalid " + val.getClass().getSimpleName() + " of key " + key);
           }
           newMap.put(key, val);
         }
         Method mapSetter = builder.getClass().getMethod(name, Map.class);
         mapSetter.invoke(builder, newMap);
       }
-      Method buildRoot = builder.getClass().getMethod("build");
-      return (R) buildRoot.invoke(builder);
+      return (R) RecordConstructor.build(builder, "Invalid " + clazz.getSimpleName());
     } catch (ReflectiveOperationException ex) {
       throw new IllegalStateException("Failed to inject keys via reflection", ex);
     }

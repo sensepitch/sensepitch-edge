@@ -159,6 +159,100 @@ public class ConfigTest {
         .hasMessage("number must be >= 0, was: -1");
   }
 
+  /// A value a nested record refuses names the record, the line of its mapping and the reason of
+  /// the record, not the reflection that built it
+  @Test
+  public void nestedRecordRefusalNamesRecordLineAndReason() {
+    assertThatThrownBy(
+            () ->
+                Main.parseConfig(
+                    "shutdownTimeoutMillis: 10000\nlisten:\n  connection:\n"
+                        + "    maxHeaderSize: 0\n"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Invalid ConnectionConfig in line 4: maxHeaderSize must be at least 1, was 0")
+        .hasStackTraceContaining("ConnectionConfig.<init>")
+        .hasMessageNotContaining("InvocationTargetException");
+  }
+
+  /// A refusal of the top level record names it with the line of the document. Only the record's
+  /// own reason is in the message, never a value of the YAML, which may be a secret.
+  @Test
+  public void topLevelRecordRefusalContainsNoOtherValue() {
+    Node root = new Yaml().compose(new StringReader("text: top-secret\nnumber: -1\n"));
+    assertThatThrownBy(() -> RecordConstructor.construct(AllFieldTypesConfig.class, root))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Invalid AllFieldTypesConfig in line 1: number must be >= 0, was: -1")
+        .hasMessageNotContaining("top-secret");
+  }
+
+  /// A record refusing a value set by an environment variable names the record and the prefix of
+  /// its variables, at startup without a configuration file
+  @Test
+  public void environmentValueRefusedByTheRecord() {
+    assertThatThrownBy(
+            () ->
+                EnvInjector.injectFromEnv(
+                    "XX_", Map.of("XX_NUMBER", "-1"), AllFieldTypesConfig.builder()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Invalid AllFieldTypesConfig from XX_*: number must be >= 0, was: -1");
+    Map<String, String> env = Map.of("SENSEPITCH_EDGE_LISTEN_CONNECTION_MAX_HEADER_SIZE", "0");
+    assertThatThrownBy(
+            () -> Main.Application.create(new String[0], env, new RequestLogCapture(), () -> {}))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            "Invalid ConnectionConfig from SENSEPITCH_EDGE_LISTEN_CONNECTION_*: "
+                + "maxHeaderSize must be at least 1, was 0");
+  }
+
+  /// A record refusing the key injected from its map entry names the record and the key
+  @Test
+  public void injectedKeyRefusedByTheRecord() {
+    var map = new LinkedHashMap<String, TestWithKeyConfig>();
+    map.put(TestWithKeyConfig.REFUSED_KEY, TestWithKeyConfig.builder().number(1).build());
+    AllFieldTypesConfig obj = AllFieldTypesConfig.builder().map(map).build();
+    assertThatThrownBy(() -> KeyInjector.injectAllMapKeys(obj))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Invalid TestWithKeyConfig of key refused: key refused is not allowed");
+  }
+
+  /// A record without a builder, which the loading cannot build
+  public record NoBuilderConfig(int number) {}
+
+  /// A failure of the reflection itself is no refusal of a value and keeps its cause
+  @Test
+  public void recordWithoutBuilderIsAReflectionFailure() {
+    Node root = new Yaml().compose(new StringReader("number: 1\n"));
+    assertThatThrownBy(() -> RecordConstructor.construct(NoBuilderConfig.class, root))
+        .isExactlyInstanceOf(RuntimeException.class)
+        .hasCauseInstanceOf(NoSuchMethodException.class);
+  }
+
+  /// A builder whose `build()` fails like a record without a message, or with an error
+  public static class FailingBuilder {
+    private final Throwable failure;
+
+    FailingBuilder(Throwable failure) {
+      this.failure = failure;
+    }
+
+    public Object build() throws Throwable {
+      throw failure;
+    }
+  }
+
+  /// A refusal without a message is named by its type; an error is no refusal and passed on
+  @Test
+  public void buildFailureWithoutMessageOrAsError() {
+    assertThatThrownBy(
+            () -> RecordConstructor.build(new FailingBuilder(new NullPointerException()), "Where"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Where: java.lang.NullPointerException");
+    StackOverflowError error = new StackOverflowError();
+    assertThatThrownBy(() -> RecordConstructor.build(new FailingBuilder(error), "Where"))
+        .isInstanceOf(java.lang.reflect.InvocationTargetException.class)
+        .hasCause(error);
+  }
+
   @Test
   public void injectKey() {
     String yaml =

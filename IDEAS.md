@@ -98,3 +98,10 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   the watcher's rejected reload and `POST /reload` with a `java.io.IOException: ` prefix from
   the `RuntimeException` wrap in `EdgeState`, like a missing file's `NoSuchFileException`. From
   the `name-file-in-ip-database-errors` turn, 2026-11-29.
+- Fixed the bullet "A value refused by a config record's compact constructor" above: the
+  refusal now reaches startup, the watcher's rejected reload and `POST /reload` as
+  `Invalid <Record> in line <n>: <reason>` (`from <PREFIX>*` for environment variables), see
+  `RecordConstructor#build`. Left open: an unparsable number, e.g. `maxHeaderSize: abc`, still
+  fails with the `NumberFormatException` of `Integer.valueOf`, without record or line, and its
+  message contains the value (read in the code, not tested). Operators, low importance. From the
+  `unwrap-config-validation-errors` turn, 2026-11-29.

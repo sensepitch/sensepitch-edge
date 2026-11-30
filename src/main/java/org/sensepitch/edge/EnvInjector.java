@@ -34,7 +34,9 @@ public class EnvInjector {
     return injectFromEnv(prefix, env, ProxyEnvironment.current(), targetBuilder);
   }
 
-  /// Injects the variables starting with `prefix` and builds the record
+  /// Injects the variables starting with `prefix` and builds the record. A value the record
+  /// refuses fails with an [IllegalArgumentException] naming the record and `<prefix>*`, see
+  /// [RecordConstructor#build(Object, String)].
   ///
   /// @param environment for the defaults of nested records that depend on it
   public static Object injectFromEnv(
@@ -74,7 +76,10 @@ public class EnvInjector {
             "Failed to inject env var " + envName + " into " + methodName, e);
       }
     }
-    return clazz.getMethod("build").invoke(targetBuilder);
+    // the builders are nested in their records
+    return RecordConstructor.build(
+        targetBuilder,
+        "Invalid " + clazz.getEnclosingClass().getSimpleName() + " from " + prefix + "*");
   }
 
   private static List<Object> handleList(

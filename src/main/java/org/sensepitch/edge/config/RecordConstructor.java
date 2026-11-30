@@ -1,6 +1,7 @@
 package org.sensepitch.edge.config;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
@@ -20,6 +21,10 @@ import org.yaml.snakeyaml.nodes.Tag;
 /// Builds config records from a YAML node via their builders, so the defaults the builders
 /// preset apply to omitted keys. A record whose defaults depend on the [ProxyEnvironment] is
 /// started with its `builder(ProxyEnvironment)`, see [#builder(Class, ProxyEnvironment)].
+///
+/// A value a record refuses in its compact constructor fails the loading with an
+/// [IllegalArgumentException] that names the record, the line of its mapping and the record's own
+/// reason, see [#build(Object, String)]; never the value of the YAML, which may be a secret.
 public class RecordConstructor {
 
   private RecordConstructor() {}
@@ -74,17 +79,21 @@ public class RecordConstructor {
     }
   }
 
+  /// Builds the record of an entry without settings, e.g. `api:`, from its defaults
+  ///
+  /// @param emptyNode the empty value, for the line in an error message
   static Object constructEmptyRecord(
-      Class<? extends Record> recordClass, ProxyEnvironment environment) {
-    return constructRecord(recordClass, null, environment);
+      Class<? extends Record> recordClass, Node emptyNode, ProxyEnvironment environment) {
+    return constructRecord(recordClass, emptyNode, environment);
   }
 
+  /// @param node the mapping of the settings, or the empty value of an entry without settings
   static Object constructRecord(
-      Class<? extends Record> recordClass, MappingNode node, ProxyEnvironment environment) {
+      Class<? extends Record> recordClass, Node node, ProxyEnvironment environment) {
     try {
       Object builder = builder(recordClass, environment);
-      if (node != null) {
-        for (NodeTuple t : node.getValue()) {
+      if (node instanceof MappingNode mappingNode) {
+        for (NodeTuple t : mappingNode.getValue()) {
           String key = scalarValue(t.getKeyNode());
           Node valueNode = t.getValueNode();
           Method setMethod = findMethod(builder.getClass(), key);
@@ -101,10 +110,34 @@ public class RecordConstructor {
           setMethod.invoke(builder, value);
         }
       }
-      Method buildMethod = builder.getClass().getMethod("build");
-      return buildMethod.invoke(builder);
+      return build(
+          builder,
+          "Invalid "
+              + recordClass.getSimpleName()
+              + " in line "
+              + (node.getStartMark().getLine() + 1));
     } catch (ReflectiveOperationException e) {
       throw new RuntimeException(e);
+    }
+  }
+
+  /// Calls `build()` of a record builder. A [RuntimeException] of the record's compact
+  /// constructor, its refusal of a value, is rethrown as an [IllegalArgumentException] with the
+  /// message `<where>: <the record's message>` and the refusal as cause, instead of the
+  /// [InvocationTargetException] of the reflective call, whose message is empty.
+  ///
+  /// @param where names the record and where its values come from, e.g. `Invalid ConnectionConfig
+  ///   in line 3`; not a value, which may be a secret
+  /// @throws InvocationTargetException if `build()` failed with an [Error]
+  public static Object build(Object builder, String where) throws ReflectiveOperationException {
+    try {
+      return builder.getClass().getMethod("build").invoke(builder);
+    } catch (InvocationTargetException e) {
+      if (e.getCause() instanceof RuntimeException refusal) {
+        String reason = refusal.getMessage() != null ? refusal.getMessage() : refusal.toString();
+        throw new IllegalArgumentException(where + ": " + reason, refusal);
+      }
+      throw e;
     }
   }
 
@@ -142,7 +175,7 @@ public class RecordConstructor {
                 t -> {
                   Object obj;
                   if (Tag.NULL.equals(t.getValueNode().getTag())) {
-                    obj = constructEmptyRecord((Class) elementType, environment);
+                    obj = constructEmptyRecord((Class) elementType, t.getValueNode(), environment);
                   } else {
                     obj = createValueObject(elementType, t.getValueNode(), environment);
                   }
