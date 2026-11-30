@@ -7,7 +7,8 @@ next to the TLS listener and the plain HTTP listener of
 requests would reach the request pipeline of
 [`Proxy#addHttpHandlers`](../../src/main/java/org/sensepitch/edge/Proxy.java). Nothing is
 built yet; the maintainer decided the choices on 2026-11-30, and the order of the work is in
-`TODO.md`. The sources were read on 2026-11-29; quotes are verbatim.
+`TODO.md`. The sources were read on 2026-11-29, the split of step 1 on 2026-11-30 (see "Step 1
+is split into three parts"); quotes are verbatim.
 
 ## Purpose and scope
 
@@ -23,9 +24,11 @@ Bounds that already hold:
   QUIC always runs TLS 1.3, so this rule is met. But `Proxy#addHttpHandlers` checks it by looking
   for an `SslHandler`, and a QUIC stream has none (see "Fitting a QUIC stream into the request
   pipeline").
-- The user owns the dependency set. QUIC and HTTP/3 need artifacts that `pom.xml` does not
-  declare and the offline Maven cache does not hold (checked 2026-11-29: `io/netty` in the cache
-  has no `quic` or `http3` artifact). So every step that compiles against them waits for the user.
+- The user owns the dependency set. QUIC and HTTP/3 need `netty-codec-http3`,
+  `netty-codec-classes-quic` and `netty-codec-native-quic`. On 2026-11-29 neither `pom.xml` nor
+  the offline Maven cache had them; on 2026-11-30 `pom.xml` declares them (see "Only the two Linux
+  native libraries are shipped"), and the offline cache of the agent sandbox holds the three
+  artifacts, the native one with the two Linux classifiers. So the steps can compile now.
 - HTTP/1.1 to the upstream stays as it is. HTTP/3 is only for the client side.
 
 ## Overview
@@ -143,7 +146,8 @@ Decided, all restart-only like the other listener keys:
 - `maxConcurrentStreams`, default 128 like NGINX `http3_max_concurrent_streams`
 
 QUIC's `max_idle_timeout` reuses `listen.connection.idleTimeoutSeconds`, one meaning for both
-transports. Not chosen: `altSvcMaxAgeSeconds` and `idleTimeoutSeconds` as keys of their own, and
+transports (that key does not exist, see "Step 1 is split into three parts"). Not chosen:
+`altSvcMaxAgeSeconds` and `idleTimeoutSeconds` as keys of their own, and
 a `retry` key before Retry exists (see the next section).
 
 Later, not now: 0-RTT (NGINX and HAProxy have it off by default, and replayed early data needs
@@ -257,6 +261,131 @@ Decided: build the QUIC contexts eagerly in `SslSetup`, next to the TCP ones, fr
 certificate bundles; a reload replaces both maps in one state atomically, one reload path. More
 memory per host. Not chosen: building them lazily per host at the first QUIC handshake.
 
+### Step 1 is split into three parts, the switch comes with the listener
+
+Step 1 of `TODO.md` bundled five pieces of work: the QUIC contexts in `SslSetup` with their
+reload, the UDP listener, the gauge of the pending handshakes with limits on them, a test client
+and a way to switch it on. The accepted turns of this project changed about 200 to 460 lines
+each (added plus removed), and step 1 is clearly more. Worse, the switch was in step 4
+(`listen.quic` keys), and step 4 waited for step 1: a listener without `listen.quic.enable`
+cannot be started from the configuration, so step 1 alone would be dead code.
+
+What the Netty 4.2.21.Final sources say (tag `netty-4.2.21.Final`, read on 2026-11-30):
+
+- No limit on connections or handshakes. `QuicCodecBuilder` and `QuicServerCodecBuilder` have
+  no such option; the nearest are `activeConnectionIdLimit` (connection IDs, not connections)
+  and `datagram(recvQueueLen, sendQueueLen)`. `QuicheQuicServerCodec` creates a channel for every
+  packet with `if (channel == null && type == QuicPacketType.INITIAL) {` and rejects only on the
+  version check, an invalid token, or when `quiche_conn_new_with_tls` fails.
+- Defaults that do not serve: `maxIdleTimeout`: "The default value is infinite, that is, no
+  timeout is used." `initialMaxData` and `initialMaxStreamsBidirectional`: "The default value is
+  0." `Http3.newQuicServerCodecBuilder()` sets only `initialMaxStreamsUnidirectional` and
+  `initialMaxStreamDataUnidirectional` (3 and 1024). So the listener must set the idle timeout,
+  the data limits and the stream limit itself.
+- One event loop per UDP socket: the codec registers each new connection with
+  `ctx.channel().eventLoop().register(channel);`, the loop of the datagram channel.
+- When a server connection becomes active: `QuicheQuicChannel.handlePendingChannelActive` checks
+  `if (state == ChannelState.OPEN && Quiche.quiche_conn_is_established(conn.address())) {` before
+  `pipeline().fireChannelActive()`. So `channelActive` means the handshake is complete. On
+  success it fires `SslHandshakeCompletionEvent.SUCCESS`, on failure a
+  `new SslHandshakeCompletionEvent(cause)`. It has no handshake timeout of its own; the timing is
+  quiche's, `quiche_conn_timeout_as_nanos`.
+- SNI: `QuicSslContextBuilder.buildForServerWithSni(mapping)` returns
+  `forServer(SNI_KEYMANAGER, null).sni(mapping).build()`. Its callback
+  `BoringSSLTlsextServernameCallback.selectCtx` calls `mapping.map(serverName)` each time and
+  caches nothing; a `null` result makes it `return -1;`.
+- `QuicSslContextBuilder.forServer` takes a key file and a chain file, a `PrivateKey` with
+  `X509Certificate...`, a `KeyManagerFactory` or a `KeyManager`, but no `InputStream`, unlike the
+  `SslContextBuilder.forServer(InputStream, InputStream)` that `SslSetup.createSslContext` uses.
+- The client side of a test, from the HTTP/3 example of the tag
+  (`codec-http3/src/test/.../example/Http3ClientExample.java`):
+  `QuicSslContextBuilder.forClient().trustManager(InsecureTrustManagerFactory.INSTANCE)`,
+  `Http3.newQuicClientCodecBuilder()` on a `NioDatagramChannel` bound to port 0,
+  `QuicChannel.newBootstrap(channel).handler(new Http3ClientConnectionHandler())`, then
+  `Http3.newRequestStream(quicChannel, handler)`, a `DefaultHttp3HeadersFrame` and
+  `QuicStreamChannel.SHUTDOWN_OUTPUT` to end the request.
+- `Http3ServerConnectionHandler(requestStreamHandler)`: the handler "that is used for each new
+  request stream"; `initBidirectionalStream` ends with `pipeline.addLast(requestStreamHandler);`.
+
+A probe, run on 2026-11-30 in the agent sandbox (Linux x86_64, Temurin 25, the jars of the offline
+cache, a throwaway program, not committed):
+
+- `Quic.isAvailable()` is `true`; the test JVMs already pass `--enable-native-access=ALL-UNNAMED`.
+- A server built as above, with `buildForServerWithSni` over a context from `ssl/test.key` and
+  `ssl/test.crt` of the test resources, and the example's client with `InsecureTrustManagerFactory`
+  and SNI `example.com` set by `sslEngineProvider(q -> ctx.newEngine(q.alloc(), host, port))`,
+  exchanged `GET /` and a fixed `200` on loopback UDP. The mapping was asked once for the
+  handshake. The server connection pipeline saw, in order: `handlerAdded` (not active),
+  `SniCompletionEvent`, `channelActive`, `SslHandshakeCompletionEvent(SUCCESS)`, and at the end
+  `QuicConnectionCloseEvent`, `channelInactive`, `channelUnregistered`.
+- A client with the default trust failed the handshake (`CERTIFICATE_VERIFY_FAILED`). The server
+  connection saw `handlerAdded`, `SniCompletionEvent`, `QuicConnectionCloseEvent` (error 336) and
+  `channelUnregistered`, but neither `channelActive` nor `channelInactive`. When exactly it was
+  unregistered was not determined; it printed after a 2.5 s wait, before the end of the program.
+- `QuicSslContextBuilder.forServer(PrivateKey, null, X509Certificate...)` worked with the key
+  parsed by the JDK (`PKCS8EncodedKeySpec`, `KeyFactory` "RSA") and the chain from
+  `CertificateFactory`; Netty's `PemPrivateKey.valueOf(bytes)` failed with "Key protection
+  algorithm not found". So the QUIC context can be built from the bytes `SslSetup` already reads.
+  An EC key or a non-PKCS#8 PEM (`BEGIN RSA PRIVATE KEY`) was not tried.
+
+Inferred from these, not tested:
+
+- A gauge of the pending handshakes counts up in `handlerAdded` of the connection handler and
+  down on the first of `channelActive` or `channelUnregistered`; `channelInactive` alone would
+  miss the failed handshakes.
+- A limit on pending handshakes has to be the edge's own: close a new connection in
+  `handlerAdded` when the gauge is at the limit, and close a connection not active after a
+  handshake time. RFC 9000 section 10.1 says the idle timeout is "the minimum of the two
+  advertised values" of `max_idle_timeout`, but says nothing about the handshake, so whether
+  quiche ends a silent half-open connection by the idle timeout is not known.
+- `listen.connection.idleTimeoutSeconds`, named in "A minimal set of `listen.quic` keys", does not
+  exist: [`ConnectionConfig`](../../src/main/java/org/sensepitch/edge/ConnectionConfig.java) has
+  `receiveTimeoutSeconds`, which bounds the wait for the next request on a keep-alive connection.
+
+Proposed split, each part one turn, reachable from the configuration and tested over loopback UDP
+with the Netty client above:
+
+- **1a, listener and switch**: `listen.quic.enable` (default `false`) and `listen.quic.port`
+  (default `listen.httpsPort`), restart-only. The UDP listener in `Proxy#bindListeners` with
+  `Http3.newQuicServerCodecBuilder()`, the idle timeout, data and stream limits set (the stream
+  limit from the decided default 128 until its key), one QUIC context of the default or
+  fallback bundle, a fixed answer on every request stream, closed on shutdown. Tests: disabled
+  binds no UDP port; enabled, a client completes a request and reads the fixed answer; the
+  restart warning; a README note.
+- **1b, a QUIC context per host**: `SslSetup` builds a `QuicSslContext` next to each
+  `SslContext` from the same bytes, the same exact and wildcard selection, only when QUIC is
+  enabled; the listener uses `buildForServerWithSni` with a mapping that reads the current
+  state, as `Proxy.hostToContext` does. Tests: two hosts get their own certificates, a reload
+  that changes a certificate is served by the next handshake, a key that cannot be converted
+  fails the build like a broken file.
+- **1c, pending handshakes**: the gauge and its limits as inferred above, counted in
+  `ProxyMetrics`, documented in the README metrics table. Tests: a failed handshake returns the
+  gauge to 0; with the limit reached a new connection is closed and counted.
+
+Steps 3 to 7 then wait for the part they use: step 4 keeps `advertisedPort` and
+`maxConcurrentStreams` and needs 1a only; step 3 needs step 2 as before.
+
+Open choices for the maintainer:
+
+- [ ] The switch: `enable` and `port` move from step 4 into 1a, as proposed; or step 4 lands
+  first, with keys that start nothing until 1a.
+- [ ] The fixed answer of 1a and 1b, before step 2 runs the request pipeline: `421 Misdirected
+  Request` (RFC 9110 section 15.5.20: the client "MAY retry the request, whether or not the
+  request method is idempotent", "over a different connection"); `503` ("currently unable to
+  handle the request", section 15.6.4); or `404`, as Netty's example server does. No client learns
+  about the listener before step 3's `Alt-Svc`, unless the operator publishes `h3` in an HTTPS DNS
+  record.
+- [ ] The QUIC idle timeout, since `listen.connection.idleTimeoutSeconds` does not exist:
+  `listen.connection.receiveTimeoutSeconds`; a fixed value; or a `listen.quic.idleTimeoutSeconds`
+  key after all.
+- [ ] The QUIC context: built from the bytes `SslSetup` reads (one read, the key parsed as PKCS#8
+  RSA or EC, other PEM forms refused when QUIC is on); or `forServer(File, null, File)`, which
+  reads the files a second time and may pair a key and a chain of different renewals.
+- [ ] The limits of 1c: fixed constants first, keys later; or `listen.quic` keys
+  (`maxPendingHandshakes`, `handshakeTimeoutSeconds`) in 1c.
+- [ ] The tests: `*IT` classes (failsafe, sequential, like `PlainHttpListenerIT`); or unit tests
+  on loopback UDP in surefire.
+
 ## Implementations investigated
 
 All read on 2026-11-29.
@@ -268,6 +397,11 @@ All read on 2026-11-29.
   `netty-codec-native-quic`. `Http3.newQuicServerCodecBuilder()` "has preconfigured for HTTP3"
   only the unidirectional stream limits (3 streams, 1024 bytes); everything else is left to the
   caller.
+- **Netty 4.2.21.Final**, read on 2026-11-30 for the split of step 1: `QuicCodecBuilder`,
+  `QuicServerCodecBuilder`, `QuicheQuicServerCodec`, `QuicheQuicChannel`, `QuicSslContextBuilder`,
+  `QuicheQuicSslContext`, `BoringSSLTlsextServernameCallback`, `Http3`,
+  `Http3ServerConnectionHandler`, `Http3ClientConnectionHandler` and the example
+  `Http3ClientExample` and `Http3ServerExample` under `codec-http3/src/test`.
 - **NGINX** `ngx_http_v3_module` (since 1.25.0; the page has no date and mentions 1.31.7):
   `http3` on, `quic_retry` off, `quic_gso` off, `http3_max_concurrent_streams` 128, Alt-Svc set
   by the operator.
@@ -278,8 +412,9 @@ All read on 2026-11-29.
 - **Envoy** "HTTP/3 overview" (1.41.0-dev): QUIC opt-in per listener; "Hot restart is not
   gracefully handled for HTTP/3 yet"; BPF "strongly advised" with several worker threads; a
   non-zero `downstream_rx_datagram_dropped` means the UDP receive buffer "isn't large enough".
-- **RFCs**: 9114 (HTTP/3, June 2022), 9000 (QUIC, May 2021), 7838 (Alt-Svc, April 2016), 9460
-  (SVCB/HTTPS, November 2023).
+- **RFCs**: 9114 (HTTP/3, June 2022), 9000 (QUIC, May 2021; section 10.1 read again on
+  2026-11-30), 7838 (Alt-Svc, April 2016), 9460 (SVCB/HTTPS, November 2023), 9110 (HTTP
+  Semantics, June 2022; sections 15.5.20 and 15.6.4 read on 2026-11-30).
 - **Kubernetes** Pod API (current docs; the version selector lists v1.37 last):
   `ContainerPort.protocol` "Must be UDP, TCP, or SCTP. Defaults to "TCP"". A `hostPort` 443
   for UDP is a second port entry next to the TCP one.
@@ -298,7 +433,8 @@ All read on 2026-11-29.
 
 ## Limitations
 
-- Nothing here was run beyond loading the native library. Every statement about how
+- Nothing here was run beyond loading the native library and the loopback probe of "Step 1 is
+  split into three parts" (one request, one failed handshake). Every other statement about how
   the Netty classes behave together is read from the source, not tested.
 - Only the server side towards the clients. The upstream stays HTTP/1.1.
 - JA4 for QUIC, 0-RTT, Retry, connection migration across nodes and BPF steering are out of
