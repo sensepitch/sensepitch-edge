@@ -1382,6 +1382,19 @@ listen:
 Before 2026-11-29 the redirect always used `listen.httpsPort`; such a setup redirected to
 `https://<host>:17443/...`.
 
+## Redirect of a bare host to `www.`
+
+A host listed in `listen.hosts` but served by no site, e.g. `example.org` next to the site
+`www.example.org`, is redirected to the `www.` host, keeping the path and the query:
+`https://example.org/products/42?utm=x` gets `https://www.example.org/products/42?utm=x`. `GET`
+and `HEAD` get `301`, other methods `308`, so a `POST` is repeated with its body. The target host
+is always the configured `www.` host, never one from the request. Any other host the edge does not
+serve gets a `307` to `unservicedHost.defaultLocation`, with every path but `/` sent to
+`/NOT_FOUND`. See [www-redirect-draft.md](doc/design/www-redirect-draft.md).
+
+Fixed on 2026-11-30: before, every path but `/` of the bare host, also `/` with a query, was
+redirected to `https://www.<host>/NOT_FOUND`, and every method got `301`. Nothing to migrate.
+
 ## Kubernetes
 
 The standalone Helm chart deploys the edge with health probes, a ConfigMap, mounted Secrets,

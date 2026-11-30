@@ -130,11 +130,6 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
   upstreams become Service names, the upstream still served by old infrastructure
   (`127.0.0.1:3080`) a host address on the private network; list what does not fit.
   - P1: shows early what the chart or the edge lacks.
-  - Redirect of a bare host to `www.` (a `listen.hosts` entry next to a `www.` site): keep the
-    path and the query, `301` for `GET`/`HEAD` and `308` for other methods, a README mention as a
-    bug fix, see [www-redirect-draft.md](doc/design/www-redirect-draft.md). Today's answers are
-    recorded by `CompleteTest.wwwRedirect*`; adjust them with the change, the README and the gap
-    analysis row.
 - [ ] 18. a missing certificate of one host fails the startup and rejects the whole reload:
   `SslSetup.build` loads a bundle for every known host with `listen.letsEncrypt`. Accept a known
   host whose files are missing: the default or fallback context answers it, a `WARN` per host and

@@ -101,10 +101,19 @@ public class HttpToHttpsRedirectHandler extends SimpleChannelInboundHandler<Http
 
   /// The redirect target for the normalized host and the raw request target.
   private String location(URI authority, String requestTarget) {
+    return authority + pathAndQuery(requestTarget);
+  }
+
+  /// The raw path and query of a request target in origin or absolute form, for a redirect that
+  /// keeps them; `/` for a target without a path that starts with `/`, e.g. `*`, or one
+  /// [URI#create] rejects. The host of an absolute-form target is never returned, and an origin
+  /// form `//host/x` is read as a path, so the caller's host stays the redirect target.
+  static String pathAndQuery(String requestTarget) {
     String path = "/";
     try {
       URI uri =
-          URI.create(requestTarget.startsWith("/") ? authority + requestTarget : requestTarget);
+          URI.create(
+              requestTarget.startsWith("/") ? "https://localhost" + requestTarget : requestTarget);
       String rawPath = uri.getRawPath();
       String rawQuery = uri.getRawQuery();
       if (rawPath != null && rawPath.startsWith("/")) {
@@ -116,6 +125,6 @@ public class HttpToHttpsRedirectHandler extends SimpleChannelInboundHandler<Http
     } catch (IllegalArgumentException invalidUri) {
       // Netty accepts some request targets that URI.create rejects, e.g. a bad percent escape
     }
-    return authority + path;
+    return path;
   }
 }

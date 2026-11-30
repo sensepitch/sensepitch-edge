@@ -1,6 +1,31 @@
 # Redirect of a bare host to `www.` (draft)
 
-**Draft, decided by the maintainer on 2026-11-30, not implemented.** This document covers the
+**Decided by the maintainer on 2026-11-30, implemented on 2026-11-30.**
+
+Implemented on 2026-11-30: `UnservicedHost` appends the raw path and query of the request to
+`https://www.<host>`, taken by `HttpToHttpsRedirectHandler.pathAndQuery` (the rule of the plain
+HTTP redirect: the path and query of an absolute-form target, its host ignored; `/` for a target
+without a path such as `*`). A result of exactly `/` adds nothing, so `GET /` keeps the target
+`https://www.example.org` without a trailing slash. `GET` and `HEAD` get `301`, the other methods
+`308`. `defaultLocation` is unchanged (`307`, `/NOT_FOUND`). Tests in `CompleteTest` through the
+production pipeline: `wwwRedirectKeepsPathAndQuery` (the `GET` rows below plus an escaped path,
+an absolute form with another host and an origin form `//other.example/x`, which stays a path of
+the `www.` host), `wwwRedirectStatusByMethod` (`HEAD` `301`; `PUT`, `DELETE`, `OPTIONS` `308`;
+`OPTIONS *` to the bare `www.` host), `wwwRedirectOfPostWithBody` and
+`wwwRedirectOfPostClosesAfterTheBody` (`308`, closed after the body). Now:
+
+| Request for `example.org` | Status | `Location` |
+|---|---|---|
+| `GET /` | 301 | `https://www.example.org` |
+| `GET /products/42` | 301 | `https://www.example.org/products/42` |
+| `GET /?utm=x` | 301 | `https://www.example.org/?utm=x` |
+| `GET https://example.org/x` | 301 | `https://www.example.org/x` |
+| `HEAD /a?b=c` | 301 | `https://www.example.org/a?b=c` |
+| `POST /form`, `PUT`, `DELETE`, `OPTIONS` | 308 | `https://www.example.org/form` (path kept) |
+
+The description below is the state before.
+
+This document covers the
 redirect that [`UnservicedHost`](../../src/main/java/org/sensepitch/edge/UnservicedHost.java) sends
 for a bare host such as `example.org` when only `www.example.org` is served: today every request
 path other than `/` is redirected permanently to `https://www.example.org/NOT_FOUND`, so the path
@@ -190,6 +215,5 @@ site-move page, which speaks of a site move, not of a bare host.
 
 ## Planned improvements
 
-The steps are in `TODO.md`, Kubernetes item 16, "Redirect of a bare host to `www.`". The
-reproducing tests exist (see the overview); they change with the code, together with the
-README note and the gap analysis row.
+None; the change is done, see the top. The `/NOT_FOUND` rule of `defaultLocation` is a separate
+question (an `IDEAS.md` bullet).

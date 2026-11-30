@@ -32,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import net.serenitybdd.annotations.Step;
@@ -166,55 +167,84 @@ class CompleteTest {
                       .build()))
           .build();
 
-  /// Known limitation, recorded as it is today: the bare host is redirected to `www.` with a
-  /// permanent `301`, but only `/` keeps its target; every other request target, also `/` with a
-  /// query and the absolute form, is sent to `/NOT_FOUND` and the path and query are lost. Each
-  /// answer closes the connection. Whether the path is kept is open, see
-  /// `doc/design/www-redirect-draft.md` and the BLOCKED step of Kubernetes item 16 in `TODO.md`.
+  /// The bare host is redirected to `www.` with a permanent `301` for `GET`, keeping the raw path
+  /// and query; the host is always the configured `www.` host, also for an absolute-form target
+  /// with another host and an origin form that starts with `//`. `/` keeps today's target without
+  /// a trailing slash. Each answer closes the connection. See `doc/design/www-redirect-draft.md`.
   @Test
-  void wwwRedirectDropsPathAndQuery() {
+  void wwwRedirectKeepsPathAndQuery() {
     steps = new Steps().given_initialized_proxy_with(WWW_REDIRECT_CONFIG);
-    steps
-        .when_requesting("example.org", "/")
-        .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
-        .then_the_response_location_header_is("https://www.example.org")
-        .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
-        .then_channel_closed();
-    for (String target : List.of("/products/42", "/?utm=x", "/a?b=c", "https://example.org/x")) {
-      steps
-          .when_requesting("example.org", target)
-          .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
-          .then_the_response_location_header_is("https://www.example.org/NOT_FOUND")
-          .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
-          .then_channel_closed();
-    }
+    Map<String, String> expected = new LinkedHashMap<>();
+    expected.put("/", "https://www.example.org");
+    expected.put("/products/42", "https://www.example.org/products/42");
+    expected.put("/?utm=x", "https://www.example.org/?utm=x");
+    expected.put("/a?b=c", "https://www.example.org/a?b=c");
+    expected.put("/a%20b?q=%2F", "https://www.example.org/a%20b?q=%2F");
+    expected.put("https://example.org/x", "https://www.example.org/x");
+    expected.put("https://other.example/y?z=1", "https://www.example.org/y?z=1");
+    expected.put("//other.example/x", "https://www.example.org//other.example/x");
+    expected.forEach(
+        (target, location) ->
+            steps
+                .when_requesting("example.org", target)
+                .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
+                .then_the_response_location_header_is(location)
+                .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
+                .then_channel_closed());
     steps.then_the_request_log_is(
         "GET / 301",
         "GET /products/42 301",
         "GET / 301",
         "GET /a 301",
-        "GET https://example.org/x 301");
+        "GET /a%20b 301",
+        "GET https://example.org/x 301",
+        "GET https://other.example/y 301",
+        "GET //other.example/x 301");
   }
 
-  /// Known limitation, as [#wwwRedirectDropsPathAndQuery]: a `POST` to the bare host gets the same
-  /// `301` to `/NOT_FOUND`, which a client may follow with a `GET` (RFC 9110, section 15.4.2), see
-  /// `doc/design/www-redirect-draft.md`. The head is answered before the body is read, so with the
-  /// body right behind the head the connection closes once the body is read, as in
-  /// [#wwwRedirectOfPostClosesAfterTheBody].
+  /// `HEAD` gets the same `301` as `GET`; the other methods get `308`, which keeps the method and
+  /// the body. A target without a path, `OPTIONS *`, leads to the `www.` host itself.
+  @Test
+  void wwwRedirectStatusByMethod() {
+    steps = new Steps().given_initialized_proxy_with(WWW_REDIRECT_CONFIG);
+    steps
+        .when_requesting_with_method(HttpMethod.HEAD, "example.org", "/a?b=c")
+        .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
+        .then_the_response_location_header_is("https://www.example.org/a?b=c")
+        .then_channel_closed();
+    for (HttpMethod method : List.of(HttpMethod.PUT, HttpMethod.DELETE, HttpMethod.OPTIONS)) {
+      steps
+          .when_requesting_with_method(method, "example.org", "/a?b=c")
+          .then_the_response_status_is(HttpResponseStatus.PERMANENT_REDIRECT)
+          .then_the_response_location_header_is("https://www.example.org/a?b=c")
+          .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
+          .then_channel_closed();
+    }
+    steps
+        .when_requesting_with_method(HttpMethod.OPTIONS, "example.org", "*")
+        .then_the_response_status_is(HttpResponseStatus.PERMANENT_REDIRECT)
+        .then_the_response_location_header_is("https://www.example.org")
+        .then_channel_closed();
+  }
+
+  /// A `POST` to the bare host gets `308`, so a client repeats the `POST` with its body at the
+  /// `www.` host, instead of the `GET` it may send after a `301` (RFC 9110, section 15.4.2). The
+  /// head is answered before the body is read, so with the body right behind the head the
+  /// connection closes once the body is read, as in [#wwwRedirectOfPostClosesAfterTheBody].
   @Test
   void wwwRedirectOfPostWithBody() {
     steps = new Steps().given_initialized_proxy_with(WWW_REDIRECT_CONFIG);
     steps
-        .when_sending_head(HttpMethod.POST, "example.org", "/form", 5, "hello")
-        .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
-        .then_the_response_location_header_is("https://www.example.org/NOT_FOUND")
+        .when_sending_head(HttpMethod.POST, "example.org", "/form?x=1", 5, "hello")
+        .then_the_response_status_is(HttpResponseStatus.PERMANENT_REDIRECT)
+        .then_the_response_location_header_is("https://www.example.org/form?x=1")
         .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
         .then_channel_closed()
         .then_no_further_response()
-        .then_the_request_log_is("POST /form 301");
+        .then_the_request_log_is("POST /form 308");
   }
 
-  /// A `POST` whose body arrives after the head gets the `301` on the head. The connection stays
+  /// A `POST` whose body arrives after the head gets the `308` on the head. The connection stays
   /// open until the request is complete: [IngressTimeoutHandler] closes it after the request, and
   /// [UnservicedHost.Handler] drops the body, so no site answers it.
   @Test
@@ -222,8 +252,8 @@ class CompleteTest {
     steps = new Steps().given_initialized_proxy_with(WWW_REDIRECT_CONFIG);
     steps
         .when_sending_head(HttpMethod.POST, "example.org", "/form", 10)
-        .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
-        .then_the_response_location_header_is("https://www.example.org/NOT_FOUND")
+        .then_the_response_status_is(HttpResponseStatus.PERMANENT_REDIRECT)
+        .then_the_response_location_header_is("https://www.example.org/form")
         .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
         .then_channel_open()
         .when_sending_body("hello")
@@ -231,10 +261,10 @@ class CompleteTest {
         .when_sending_body("world", true)
         .then_channel_closed()
         .then_no_further_response()
-        .then_the_request_log_is("POST /form 301");
+        .then_the_request_log_is("POST /form 308");
   }
 
-  /// Known limitation of `unservicedHost.defaultLocation`, as for the www redirect: only the exact
+  /// Known limitation of `unservicedHost.defaultLocation`, unlike the www redirect: only the exact
   /// target `/` keeps it, `/` with a query gets `/NOT_FOUND`, see the IDEAS.md bullet of the
   /// `www-redirect-path-research` turn.
   @Test
@@ -640,8 +670,19 @@ class CompleteTest {
 
     @Step
     Steps when_requesting_with_headers(String host, String uri, Map<String, String> headers) {
+      return when_requesting_with_method_and_headers(GET, host, uri, headers);
+    }
+
+    @Step
+    Steps when_requesting_with_method(HttpMethod method, String host, String uri) {
+      return when_requesting_with_method_and_headers(method, host, uri, Map.of());
+    }
+
+    @Step
+    Steps when_requesting_with_method_and_headers(
+        HttpMethod method, String host, String uri, Map<String, String> headers) {
       newChannelIfNeeded();
-      DefaultHttpRequest req = new DefaultHttpRequest(HTTP_1_1, GET, uri);
+      DefaultHttpRequest req = new DefaultHttpRequest(HTTP_1_1, method, uri);
       if (host != null) {
         req.headers().set(HttpHeaderNames.HOST, host);
       }
