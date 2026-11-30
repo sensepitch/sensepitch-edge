@@ -4,16 +4,31 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
+import io.netty.handler.codec.http.DefaultHttpResponse;
+import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.FullHttpResponse;
+import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http.InvalidChunkTerminationException;
+import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.handler.codec.http.TooLongHttpHeaderException;
+import io.netty.util.concurrent.Future;
+import io.netty.util.concurrent.Promise;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
@@ -23,7 +38,9 @@ import org.junit.jupiter.api.Test;
 /// Requests the HTTP codec cannot decode, sent as bytes through the codec of
 /// [Proxy#newHttpServerCodec] and the handlers of [Proxy#addHttpHandlers], see
 /// [DecoderFailureHandler]. The codec has the default limits of [ConnectionConfig#DEFAULT], 4096
-/// bytes for the request line and 8192 for the header, unless a test configures others.
+/// bytes for the request line and 8192 for the header, unless a test configures others. What an
+/// upstream gets of a body the codec cannot decode runs on the same codec in front of a
+/// [DownstreamHandler] whose upstream records what is forwarded, see [#upstreamPipeline()].
 ///
 /// @author Jens Wilke
 class DecoderFailureHandlerTest {
@@ -82,9 +99,17 @@ class DecoderFailureHandlerTest {
             : tlsChannel();
   }
 
+  /// What the upstream of [#upstreamPipeline()] got, in order: `head`, `content:<bytes>`, `last`
+  final List<String> forwarded = new ArrayList<>();
+
+  EmbeddedChannel upstreamChannel;
+
   @AfterEach
   void tearDown() {
     channel.finishAndReleaseAll();
+    if (upstreamChannel != null) {
+      upstreamChannel.finishAndReleaseAll();
+    }
     proxy.shutdown();
   }
 
@@ -202,6 +227,146 @@ class DecoderFailureHandlerTest {
         .doesNotContainIgnoringCase("strict-transport-security");
   }
 
+  // a body the codec cannot decode, see HttpObjectDecoder#invalidChunk
+
+  /// A chunked request whose second chunk has a size that is no hex number. The site already
+  /// answered the head, so the exchange is over: the connection is closed, no second response
+  @Test
+  void malformedChunkSizeAfterTheSiteAnsweredCloses() {
+    String response = send(chunkedHead() + "5\r\nhello\r\nzz\r\n");
+    assertThat(response).startsWith("HTTP/1.1 200 OK\r\n").endsWith("a test response");
+    assertThat(response).doesNotContain("400");
+    assertThat(channel.isOpen()).isFalse();
+    assertLogged(200, RequestOutcome.COMPLETED);
+  }
+
+  /// A malformed chunk size: the upstream got the head and the valid chunk, never the end of the
+  /// body, and the client gets one 400, then the connection is closed
+  @Test
+  void malformedChunkSizeIs400AndNotForwarded() {
+    useUpstream();
+    String response = send(chunkedHead() + "5\r\nhello\r\nzz\r\n");
+    assertBodyRejected(response);
+  }
+
+  /// A chunk not followed by CRLF, Netty's [InvalidChunkTerminationException]
+  @Test
+  void missingChunkDelimiterIs400AndNotForwarded() {
+    useUpstream();
+    String response = send(chunkedHead() + "5\r\nhelloXX\r\n0\r\n\r\n");
+    assertBodyRejected(response);
+  }
+
+  /// A trailer field larger than the header limit, which ends the trailer section with a failure
+  @Test
+  void invalidTrailerIs400AndNotForwarded() {
+    useUpstream();
+    String response =
+        send(
+            chunkedHead()
+                + "5\r\nhello\r\n0\r\nX-Trailer: "
+                + "a".repeat(TOO_LARGE_HEADER_BYTES)
+                + "\r\n\r\n");
+    assertBodyRejected(response);
+  }
+
+  /// The failed content the codec passes on is released, not forwarded
+  @Test
+  void failedContentIsReleased() {
+    useUpstream();
+    channel.writeInbound(Unpooled.copiedBuffer(chunkedHead(), StandardCharsets.US_ASCII));
+    LastHttpContent failed = new DefaultLastHttpContent(Unpooled.copiedBuffer(new byte[3]));
+    failed.setDecoderResult(DecoderResult.failure(new InvalidChunkTerminationException()));
+    // as the codec passes it on, from the handler in front of the DecoderFailureHandler
+    channel.pipeline().context(IngressTimeoutHandler.class).fireChannelRead(failed);
+    assertThat(failed.refCnt()).isZero();
+    assertThat(forwarded).containsExactly("head");
+    assertThat(readAll()).startsWith("HTTP/1.1 400 Bad Request\r\n");
+    assertThat(channel.isOpen()).isFalse();
+  }
+
+  /// Without a [RequestLoggingHandler], e.g. in a pipeline of a test, the 400 is sent
+  @Test
+  void withoutRequestLogAFailedBodyIs400() {
+    EmbeddedChannel handlerChannel = new EmbeddedChannel(new DecoderFailureHandler());
+    LastHttpContent failed = new DefaultLastHttpContent();
+    failed.setDecoderResult(DecoderResult.failure(new InvalidChunkTerminationException()));
+    try {
+      assertThat(handlerChannel.writeInbound(failed)).isFalse();
+      FullHttpResponse response = handlerChannel.readOutbound();
+      try {
+        assertThat(response.status()).isEqualTo(HttpResponseStatus.BAD_REQUEST);
+      } finally {
+        response.release();
+      }
+      assertThat(handlerChannel.isOpen()).isFalse();
+    } finally {
+      handlerChannel.finishAndReleaseAll();
+    }
+  }
+
+  /// The upstream answered early, so a 400 would corrupt the response: the connection is closed
+  /// without a second response, the upstream never gets the end of the body
+  @Test
+  void malformedChunkAfterTheResponseStartedCloses() {
+    useUpstream();
+    send(chunkedHead() + "5\r\nhello\r\n");
+    DefaultHttpResponse early =
+        new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+    HttpUtil.setTransferEncodingChunked(early, true);
+    upstreamChannel.writeInbound(early);
+    // ForwardHandler writes the head without a flush, flushed here to read it
+    channel.flush();
+    String response = readAll();
+    assertThat(response).startsWith("HTTP/1.1 200 OK\r\n");
+    assertThat(send("zz\r\n")).isEmpty();
+    assertThat(forwarded).containsExactly("head", "content:5");
+    assertThat(channel.isOpen()).isFalse();
+    assertThat(upstreamChannel.isOpen()).isFalse();
+  }
+
+  /// A valid chunked body is forwarded complete and the connection stays open
+  @Test
+  void validChunkedBodyIsForwarded() {
+    useUpstream();
+    send(chunkedHead() + "5\r\nhello\r\n3\r\nabc\r\n0\r\n\r\n");
+    assertThat(forwarded).containsExactly("head", "content:5", "content:3", "last");
+    assertThat(channel.isOpen()).isTrue();
+  }
+
+  private void assertBodyRejected(String response) {
+    assertThat(forwarded).containsExactly("head", "content:5");
+    assertThat(response).startsWith("HTTP/1.1 400 Bad Request\r\n");
+    assertThat(response.split("HTTP/1.1 ", -1)).hasSize(2);
+    assertThat(response.toLowerCase(Locale.ROOT)).contains("\r\nconnection: close\r\n");
+    assertThat(channel.isOpen()).isFalse();
+    assertThat(upstreamChannel.isOpen()).isFalse();
+    assertThat(requestLog.lines()).singleElement().asString().contains(" POST / HTTP/1.1 400 ");
+    assertThat(requestLog.outcomes()).containsExactly(RequestOutcome.COMPLETED);
+    assertThat(requestLog.sources()).containsExactly(ResponseSource.EDGE);
+  }
+
+  static String chunkedHead() {
+    return "POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n";
+  }
+
+  /// Replaces the channel by the production codec in front of the request logging, the timeouts,
+  /// the [DecoderFailureHandler] and a [DownstreamHandler] with a [RecordingUpstream], the order
+  /// of [Proxy#addHttpHandlers]
+  private void useUpstream() {
+    channel.finishAndReleaseAll();
+    ProxyMetrics metrics = proxy.metrics();
+    channel =
+        new EmbeddedChannel(
+            TestTls.HANDLER,
+            proxy.newHttpServerCodec(),
+            new RequestLoggingHandler(metrics, requestLog.plainText()),
+            new IngressTimeoutHandler(ConnectionConfig.DEFAULT, metrics),
+            new DecoderFailureHandler(),
+            new DownstreamHandler(new RecordingUpstream(metrics), metrics),
+            new ExceptionHandler(metrics));
+  }
+
   /// The decoder discards the head, so the request has no host: counted as a missing host
   private void assertRejected(String response, int status, RequestOutcome outcome) {
     assertThat(response.toLowerCase(Locale.ROOT)).contains("\r\nconnection: close\r\n");
@@ -227,6 +392,11 @@ class DecoderFailureHandlerTest {
   /// Sends the bytes and returns everything written back
   private String send(String request) {
     channel.writeInbound(Unpooled.copiedBuffer(request, StandardCharsets.US_ASCII));
+    return readAll();
+  }
+
+  /// Everything written back so far
+  private String readAll() {
     StringBuilder sb = new StringBuilder();
     ByteBuf buf;
     while ((buf = channel.readOutbound()) != null) {
@@ -243,5 +413,41 @@ class DecoderFailureHandlerTest {
         .filter(p -> ingress.equals(p.getLabels().get("ingress")))
         .forEach(p -> counts.put(p.getLabels().get("outcome"), (long) p.getValue()));
     return counts;
+  }
+
+  /// Connects an embedded upstream channel that records what it gets in [#forwarded] and
+  /// forwards what it receives to the client, see [FlowAndExceptionTest]
+  class RecordingUpstream implements Upstream {
+
+    private final ProxyMetrics metrics;
+
+    RecordingUpstream(ProxyMetrics metrics) {
+      this.metrics = metrics;
+    }
+
+    @Override
+    public Future<Channel> connect(ChannelHandlerContext downstreamContext) {
+      Promise<Channel> promise = downstreamContext.executor().newPromise();
+      upstreamChannel =
+          new EmbeddedChannel(
+              new ChannelOutboundHandlerAdapter() {
+                @Override
+                public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise p)
+                    throws Exception {
+                  if (msg instanceof HttpRequest) {
+                    forwarded.add("head");
+                  }
+                  if (msg instanceof LastHttpContent) {
+                    forwarded.add("last");
+                  } else if (msg instanceof HttpContent content) {
+                    forwarded.add("content:" + content.content().readableBytes());
+                  }
+                  super.write(ctx, msg, p);
+                }
+              },
+              new ForwardHandler(downstreamContext.channel(), metrics, "upstream"));
+      promise.setSuccess(upstreamChannel);
+      return promise;
+    }
   }
 }

@@ -1,10 +1,12 @@
 package org.sensepitch.edge;
 
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.FullHttpResponse;
+import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpRequest;
@@ -27,6 +29,15 @@ import io.netty.util.ReferenceCountUtil;
 /// the codec discards everything the client sends after a failure, so the connection cannot be
 /// reused.
 ///
+/// A body the codec cannot decode, a malformed chunk size, a chunk not followed by CRLF or an
+/// invalid trailer, ends the request too. The codec passes it on as an empty last content with the
+/// failure and discards everything after it (`HttpObjectDecoder#invalidChunk` in Netty 4.2). That
+/// content is dropped and released, so an upstream never sees the truncated body as complete. While
+/// no final response has started the client gets a 400 with `Connection: close` and the connection
+/// is closed when it is written; otherwise a second response would corrupt the stream, so the
+/// connection is closed at once, as [DownstreamHandler#completeWithError] does. The outcome is the
+/// one of the 400 for a head.
+///
 /// Place it after [RequestLoggingHandler] and [IngressTimeoutHandler], so the request is logged
 /// and counted and the timeouts see the response, and before every handler that looks at the
 /// request. The limits are [ConnectionConfig#maxInitialLineLength()] and
@@ -46,7 +57,23 @@ public class DecoderFailureHandler extends ChannelInboundHandlerAdapter {
         return;
       }
     }
+    if (msg instanceof HttpContent content && content.decoderResult().isFailure()) {
+      ReferenceCountUtil.release(content);
+      rejectBody(ctx);
+      return;
+    }
     super.channelRead(ctx, msg);
+  }
+
+  /// Ends the request whose body could not be decoded, see the class doc
+  private static void rejectBody(ChannelHandlerContext ctx) {
+    RequestLoggingHandler requestLog = RequestLoggingHandler.find(ctx);
+    if (requestLog != null && requestLog.isResponseStarted()) {
+      ctx.close();
+      return;
+    }
+    ctx.writeAndFlush(response(HttpResponseStatus.BAD_REQUEST))
+        .addListener(ChannelFutureListener.CLOSE);
   }
 
   /// Sends the status for the decoder failure `cause`, the connection is closed after it
@@ -55,9 +82,14 @@ public class DecoderFailureHandler extends ChannelInboundHandlerAdapter {
     if (status != HttpResponseStatus.BAD_REQUEST) {
       RequestLoggingHandler.reportOutcome(ctx, RequestOutcome.REQUEST_TOO_LARGE);
     }
+    ctx.writeAndFlush(response(status));
+  }
+
+  /// A response without content and with `Connection: close`
+  private static FullHttpResponse response(HttpResponseStatus status) {
     FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status);
     response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-    ctx.writeAndFlush(response);
+    return response;
   }
 
   /// The response status for a decoder failure, see the class doc

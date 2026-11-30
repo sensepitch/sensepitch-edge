@@ -168,6 +168,12 @@ listener a client can make the edge buffer one incomplete TLS record of up to 16
 head is even decoded, more than the two defaults together. See
 [slow-client-protection-draft.md](doc/design/slow-client-protection-draft.md).
 
+A request body the edge cannot decode, e.g. a malformed chunk size, a chunk not followed by CRLF
+or an invalid trailer, ends the request: the upstream never gets the end of the body, so it cannot
+take the truncated body as complete. The client gets `400` with `Connection: close`, or, when the
+response has already started, the connection is closed. Before 2026-11-29 the upstream got the end
+of the body.
+
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/408
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Keep-Alive
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Connection_management_in_HTTP_1.x

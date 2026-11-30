@@ -129,3 +129,11 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   silently (`receive_after_send`). The `408` of a stalled body to an upstream still passes the
   handler only by inference, since the production pipeline cannot be given a stub upstream. From
   the `test-hsts-on-timeout-responses` turn, 2026-11-29.
+- Confirmed and fixed the bullet "Answer a decoder failure in the request body too" above: Netty
+  4.2.21 passes a malformed chunk size, a missing chunk CRLF and an invalid trailer on as an empty
+  `LastHttpContent` with a failed `decoderResult()`, and the upstream got the end of the
+  truncated body (seen in `DecoderFailureHandlerTest`); `DecoderFailureHandler` now drops it and
+  answers `400` or closes. Left open: like the 413 of `RequestBodyLimitHandler`, the `400` is
+  written while the upstream is still attached, so an upstream response arriving between the
+  write and the close could follow it on the wire (inferred, not reproduced). Operators, low
+  importance. From the `reject-malformed-chunked-body` turn, 2026-11-29.
