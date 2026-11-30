@@ -238,3 +238,9 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   during the response; when the pending write failed, the first request was even logged as
   `200`. `RequestLoggingHandler` now drops such a request and logs the first one with the result
   of its write. From the `skip-log-of-request-after-close` turn, 2026-11-29.
+- The gap analysis row for `unservicedHost.defaultLocation` maps `/` to a Gateway API `Exact /`
+  rule, but the edge compares the whole request target: `/?utm=x` gets `/NOT_FOUND` from the
+  edge, while a path match ignores the query and would redirect it to `/` (inferred from the
+  code and the Gateway API path match, not tested). The same `"/".equals(request.uri())` check
+  decides the bare-host redirect, see `doc/design/www-redirect-draft.md`. Operators, low
+  importance. From the `www-redirect-path-research` turn, 2026-11-29.

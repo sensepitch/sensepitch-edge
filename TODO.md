@@ -149,6 +149,15 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   upstreams become Service names, the upstream still served by old infrastructure
   (`127.0.0.1:3080`) a host address on the private network; list what does not fit.
   - P1: shows early what the chart or the edge lacks.
+  - Redirect of a bare host to `www.` (a `listen.hosts` entry next to a `www.` site): the edge
+    sends every path but `/` to `https://www.…/NOT_FOUND` with a `301` and drops the query, the
+    gap analysis assumed the path is kept. Options and sources in
+    [www-redirect-draft.md](doc/design/www-redirect-draft.md).
+    1. A test through the production pipeline (`CompleteTest`) that records today's answer for
+       `/`, `/path?query` and a `POST`: status, `Location`, connection closed.
+    2. The change, the README note and the gap analysis row, as chosen in the draft.
+       - BLOCKED: waits for the unchecked choices of the draft (path kept or not, status for
+         non-`GET`, breaking change note).
 - [ ] 18. a missing certificate of one host fails the startup and rejects the whole reload:
   `SslSetup.build` loads a bundle for every known host with `listen.letsEncrypt`. So a new host
   can only be added after cert-manager has written its Secret, and the reload carries no other
@@ -204,23 +213,79 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   - Entry 7: refuse a body in `GET`, `HEAD` and `DELETE`.
     - BLOCKED (entry 7): the answer is not decided, 400 with outcome `completed` or 413 with
       `request_too_large`, see the draft's entry 7.
-  - Entry 8: slow read. First a test that reproduces it, then a bound for sending.
-    - BLOCKED (send bound only): the policy, default and definition of send progress are open.
+  - Entry 8: slow read, researched on 2026-11-29, see the draft's entry 8.
+    - First characterize the current behaviour with a simulated clock in `TimeoutsTest`.
+    - BLOCKED (send bound only): idle only, a total or a minimum send rate, its default and what
+      counts as progress are open in the draft's entry 8.
 
-- [ ] QUIC support, HTTP/3 to the clients
+- [ ] Close a connection in stages after an early answer, P2: every answer that ends the
+  connection (408, the 400/414/431 of a bad head, `completeWithError`, the plain HTTP redirect,
+  the 413 of `maxRequestBodyBytes`) closes the socket while the client may still be sending, so
+  the client gets a reset (RFC 9112 section 9.6). Seen on 2026-11-29 on loopback: an 8 MB `POST`
+  answered with 308 or 431 fails the client's write every time. Research, measurements and the
+  open choices are in [lingering-close-draft.md](doc/design/lingering-close-draft.md).
+  - A reproducing `*IT` with real sockets: a client that writes an 8 MB body and then reads, to
+    the plain listener's 308 (`PlainHttpListenerIT`) and to a TLS 431; it records today's failed
+    write and is turned around by the next step.
+  - One helper that closes in stages (`shutdownOutput`, reads and drops what follows with reads
+    on, closes on the client's FIN or a bound), used by the answers listed in the draft's table,
+    with a unit test on a `DuplexChannel` test channel and the simulated clock.
+    - BLOCKED: the default (on or off), the bounds and which answers linger are open in the
+      draft.
+  - The `listen.connection` keys, README (timeouts, shutdown, migration note) and the shutdown
+    drain behaviour.
+    - BLOCKED: waits for the same choices.
+
+- [ ] QUIC support, HTTP/3 to the clients. Research, sources and the open choices (`[ ]`) are in
+  [quic-http3-draft.md](doc/design/quic-http3-draft.md) (2026-11-29, Netty 4.2.21.Final).
   - The [benchmark](performance-test/benchmark/README.md) can measure it: `shb` speaks HTTP/3.
   - Fits the rule that only encrypted traffic enters the request pipeline: QUIC always runs
     TLS 1.3, see [encrypted-transport.md](doc/design/encrypted-transport.md).
-  - enabled by default, listener gets quic.disable. QuickConfig just has disable for now, maybe we need more protocol options (ideas?)
-  - Do some IT tests with a minimal Netty client, if that is possible, shb otherwise
-  - Add QUIC to the benchmarks, meaning benchmark needs to run twice the time with HTTP1.1 and QUIC
+  - Proposed: enabled by default, the listener gets `quic.disable`; opt-in is the other option,
+    see the draft. More `listen.quic` keys are proposed there.
+  - Steps, in this order; each fits one turn:
+    1. The user declares the dependency and fills the offline cache: `io.netty:netty-codec-http3`
+       (it brings `netty-codec-classes-quic` and the native `netty-codec-native-quic`), and
+       decides which native classifiers to ship (draft, "Dependencies").
+    2. A UDP listener with the QUIC handshake (`Http3.newQuicServerCodecBuilder`, a
+       `QuicSslContext` with SNI from the `SslSetup` bundles), answering a fixed response; an IT
+       test with a minimal Netty QUIC/HTTP/3 client (`shb` otherwise).
+       - BLOCKED: needs `netty-codec-http3`, the QUIC transport and HTTP/3 codec (step 1).
+    3. Run the request pipeline on a QUIC stream: a client address helper used by the five
+       `remoteAddress() instanceof InetSocketAddress` places, the TLS check from
+       `QuicChannel.sslEngine()`, per-connection state on the `QuicChannel`, the timeouts per
+       stream, GOAWAY on shutdown; tests through `Http3FrameToHttpObjectCodec`.
+       - BLOCKED: needs `netty-codec-http3` for the stream and codec classes (step 1).
+    4. `Alt-Svc` on HTTPS responses over TCP, with the advertised port, if the user chooses that
+       the edge sends it.
+       - BLOCKED: needs steps 2 and 3, and the unchecked Alt-Svc choice in the draft.
+    5. `listen.quic` config keys, README (keys, metrics, the UDP port and firewall, migration
+       note if on by default).
+       - BLOCKED: needs the unchecked default and key choices in the draft.
+    6. Address validation: a `QuicTokenHandler` of our own (Netty's only one is insecure), Retry
+       always or above a threshold.
+       - BLOCKED: needs step 2 and the unchecked Retry choice in the draft.
+    7. Chart: a UDP `containerPort` and `hostPort` 443 next to the TCP one (with Kubernetes item
+       9), and the UDP firewall rule in the operator docs (item 15).
+       - BLOCKED: nothing listens on UDP before step 2.
+    8. Benchmark: run it twice, with HTTP/1.1 and with QUIC.
+       - BLOCKED: needs steps 2 and 3.
 
-- [ ] Headers sent to the upstream: research what edge proxies add, before more `Sp-` headers
-  are added. One header per property (the new `Sp-Crawler-*`) costs on both sides; a compact
-  form may be better. Questions, scope and bounds in
+- [ ] Headers sent to the upstream: decide their form, configuration and defaults before more
+  `Sp-` headers are added. The research (2026-11-29: Cloudflare, CloudFront, Akamai, Fastly,
+  Google Cloud LB, Envoy, NGINX, RFC 9651, upstream header limits) and the open choices are in
   [upstream-headers-draft.md](doc/design/upstream-headers-draft.md).
   - P3: decide before the `Sp-Crawler-*` headers are released, they are a breaking change
     already.
+  - Next, each waits for the choices marked `[ ]` in the draft:
+    - choose the form (one header per property, an RFC 9651 dictionary, or both), the
+      configuration (group flags, per-header flags, a prefix, none) and the defaults
+    - if a dictionary is chosen: require a leading letter for vendor, list and type names in the
+      release check, so they are RFC 9651 Tokens, or send them as Strings; a test that the
+      header parses with RFC 9651 rules for every value of the test fixture
+    - if flags are chosen: the config keys in a record with a `DEFAULT`, a reload test that a
+      switched-off group is no longer sent while the request log keeps its fields
+    - README: the header table, and an upgrade note for any name, format or default change
 
 ## Evergreen / Cleanups
 

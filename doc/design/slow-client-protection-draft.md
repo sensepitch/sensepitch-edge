@@ -40,7 +40,7 @@ A summary of "Implementation plan"; the reasons are in "Design decisions" and in
 | 5 | a minimum receive body rate, 500 bytes/s after 20 s, phase `receive_body_rate` | done 2026-11-29 | nothing |
 | 6 | an optional `maxRequestBodyBytes` | done 2026-11-29 | nothing |
 | 7 | refuse a body in `GET`, `HEAD` and `DELETE` | to do | 400 or 413 |
-| 8 | a bound for a slow read, phase `send_body_total` or `send_body_rate` | reproduce, then research | a total or a minimum send rate |
+| 8 | a bound for a slow read, phase `send_body_total` or `send_body_rate` | researched 2026-11-29, reproduce next | idle only, a total or a minimum send rate; the default; what counts as progress |
 
 Not covered: the number of connections one client address holds. Each entry bounds how long a
 connection is held, not how many there are, see "Planned improvements".
@@ -374,6 +374,58 @@ URLs are in the research notes of 2026-11-29. Not every page shows a date or ver
   idempotent requests in that case.
 - None of these documents a minimum data rate.
 
+### Send-side timeouts (read 2026-11-29)
+
+For entry 8: how the same products bound sending the response to a client that reads slowly. The
+pages show no version unless one is named.
+
+- NGINX, `ngx_http_core_module` (nginx.org/en/docs): `send_timeout`, default 60 s, context `http`,
+  `server`, `location`: "The timeout is set only between two successive write operations, not
+  for the transmission of the whole response. If the client does not receive anything within this
+  time, the connection is closed." The page has no total for sending and no minimum send rate;
+  `limit_rate` is a maximum ("Limits the rate of response transmission to a client").
+- Apache httpd 2.4, `core` `TimeOut`, default 60, server config and virtual host: "When writing
+  data to the client, the length of time to wait for an acknowledgment of a packet if the send
+  buffer is full." `mod_reqtimeout` covers only reading (see above), so Apache has an idle bound
+  only.
+- HAProxy 3.2 (`doc/configuration.txt` at tag `v3.2.0`), `timeout client`: "The inactivity timeout
+  applies when the client is expected to acknowledge or send data", in HTTP mode also "during the
+  response while it is reading data sent by the server." Not set: "An unspecified timeout results
+  in an infinite timeout, which is not recommended" (the summary of the page reader says HAProxy
+  warns at startup). No total and no rate for sending were found in the parts read.
+- Envoy, timeouts FAQ (docs for 1.41.0-dev-d5904b): `stream_idle_timeout` "is the amount of time
+  that the connection manager will allow a stream to exist with no upstream or downstream
+  activity" and "defends against a peer that does not open the stream window once an entire
+  response has been buffered to be sent to a downstream client." `max_stream_duration`: "the
+  maximum time that a stream's lifetime will span", a total of the whole exchange; its default was
+  not read. The edge best practices page sets `stream_idle_timeout: 300s` ("must be disabled for
+  long-lived and streaming requests") and the listener and cluster buffer limits to 32 KiB.
+- Caddy, global options `timeouts`: `write` "sets how long to allow a write to a client", "Defaults
+  to no timeout". `write_idle`: "The deadline is reset before every write, so large or streamed
+  responses, and responses that pause between writes (like server-sent events), are not affected
+  as long as each write makes progress", "Defaults to 1m". Its optional `<min_rate>` "works like
+  the one for read_body_idle, but for writes to the client", and: "Because the rate is averaged
+  from the start of the response, pauses between writes count against it, so avoid it for
+  long-lived streaming responses." The allowance is "the idle duration plus the time it would take
+  to send the bytes received so far at min_rate" (worded for `read_body_idle`). No minimum rate by
+  default.
+- Go net/http (pkg.go.dev, go1.27.4): `WriteTimeout` "is the maximum duration before timing out
+  writes of the response", a total, restarted when the head of the next request is read; zero or
+  negative means none, so it is off in a zero `Server` (the comment as summarised by the page
+  reader). `ResponseController.SetWriteDeadline` "sets the deadline for writing the response",
+  per request.
+- Attack catalogues: the OWASP Denial of Service Cheat Sheet names a minimum ingress rate and an
+  absolute connection timeout, nothing on slow reading or a minimum egress rate. The
+  `slowhttptest` README (github.com/shekyan/slowhttptest, no version shown) lists "slow read
+  (`-X`)" as a supported attack, without describing it.
+
+Netty 4.2.21 facts the bound can use (`javap` on `netty-transport` and `netty-handler`):
+`WriteBufferWaterMark.DEFAULT` is 32768 and 65536 bytes (low and high mark);
+`ChannelOutboundBuffer` has `totalPendingWriteBytes()` and `currentProgress()`, the bytes written
+of the message at the head of the buffer. `IdleStateHandler` with `observeOutput` reads
+`current()`, `totalPendingWriteBytes()` and `currentProgress()` in `hasOutputChanged` (`javap -c`),
+so it sees progress within one large message, which a write listener does not.
+
 ### What they have in common
 
 Every server separates the head from the body. The head gets a total timeout (NGINX 60 s, Apache
@@ -383,6 +435,12 @@ minimum rate. The keep-alive wait is separate from the head timeout in NGINX, HA
 Go, and in the GCP load balancer. Browsers keep an idle connection for 115 s (Firefox) or 300 s
 (Chromium), longer than most server keep-alive defaults (5-120 s). Only Cloudflare and GCP keep
 it longer than the browsers, so there the browser closes first.
+
+For sending, every product has an idle bound (NGINX and Caddy 60 s, Apache 60 s, Envoy 300 s in
+its edge example, HAProxy infinite unless set; the edge has 30 s). A total exists only as an
+opt-in (Go `WriteTimeout`, Caddy `write`, Envoy `max_stream_duration`), and a minimum send rate
+only in Caddy, opt-in and with a warning for streaming responses. None of the products read bounds
+a slow reader by default beyond the idle timeout.
 
 ## Design decisions
 
@@ -588,7 +646,7 @@ calls `ConnectionConfig.builder()`, e.g. `TimeoutsTest`, gets `0` for every key 
 | 5 | minimum receive body rate, phase `receive_body_rate`, done 2026-11-29 | default, label value | nothing |
 | 6 | optional `maxRequestBodyBytes`, done 2026-11-29 | no | nothing |
 | 7 | refuse a body in `GET`, `HEAD`, `DELETE` | behaviour | the status |
-| 8 | bound for a slow read | likely a default and a label value | research |
+| 8 | bound for a slow read | a label value, a default if on | the reproducing test, then the choice |
 
 Entry 4 renamed the counter and all its phases at once, so dashboards changed once. Within entry
 5 the rate and its phase value land together. No entry needs another: entry 1 counts with
@@ -789,26 +847,70 @@ reading the rest of the body. The description below is the state before.
 
 ### 8. A bound for a slow read
 
-Added on 2026-11-29. Read from the code, not tested: `IngressTimeoutHandler` starts
-`sendTimeoutSeconds` (30 s) with the response and moves it with every completed write
-(`task.touch()` in the write listener). A client that keeps its receive window small and accepts
-a few bytes before each 30 s elapse holds the connection, the upstream connection and the
-response without end. Backpressure stops reading from the upstream while the client channel is
-not writable, so the upstream connection stays held (inferred).
+Added on 2026-11-29 and researched the same day, see "Send-side timeouts" above. Read from the
+code, not tested: `IngressTimeoutHandler` starts `sendTimeoutSeconds` (30 s) with the response
+and moves it with every completed write (`task.touch()` in the write listener). A client that
+keeps its receive window small and accepts a few bytes before each 30 s elapse holds the
+connection, the upstream connection and the response without end. Backpressure stops reading from
+the upstream while the client channel is not writable, so the upstream connection stays held
+(inferred).
 
-- First a test that reproduces it: in `TimeoutsTest` with the `MockTicker`, a response written in
-  parts, each write completing just before the write timeout. It shows that the connection stays
-  open beyond any total today.
-- Research before choosing: what NGINX (`send_timeout`, "only between two successive write
-  operations"), Apache (`mod_reqtimeout` covers only reading), HAProxy (`timeout client`), Envoy
-  and Caddy do for writing. Not read yet.
-- Change, open:
+What the timer sees today (code read on `main` at `ea1b05a`, Netty facts from `javap`):
+
+- Progress is the completion of a write promise. Netty completes it when the bytes of the message
+  were written to the socket, that is, taken by the kernel send buffer, not acknowledged by the
+  client (inferred from Netty's transport, not measured). With the send buffer full, a write
+  completes only as the client acknowledges data, the event Apache's `TimeOut` waits for.
+- A message is one `HttpContent` as the upstream delivered it. A large one written to a slow but
+  steady reader completes only at its end, so it can end with `send_body_idle` although bytes flow
+  (inferred, not tested). `ChannelOutboundBuffer.currentProgress()` sees that progress, as
+  Netty's `IdleStateHandler` with `observeOutput` does.
+- While the client channel is not writable (above 64 KiB pending, `WriteBufferWaterMark.DEFAULT`),
+  `DownstreamHandler.channelWritabilityChanged` stops reading from the upstream and writes and
+  flushes an empty buffer in a loop. That write passes `IngressTimeoutHandler.write`, so its
+  completion moves the timer too; it completes after the data queued before it (inferred from the
+  order of the outbound buffer), so it should not count as progress of its own. The reproducing
+  test checks this.
+- What a slow reader holds: the connection, the upstream connection, up to the high water mark in
+  Netty's outbound buffer and the kernel send buffer (its size not measured).
+
+Comparison, from "Send-side timeouts":
+
+| Product | Idle bound for sending | Total | Minimum send rate |
+| --- | --- | --- | --- |
+| NGINX | `send_timeout` 60 s | none | none (`limit_rate` is a maximum) |
+| Apache httpd 2.4 | `TimeOut` 60 s, waiting for an ACK | none | none |
+| HAProxy 3.2 | `timeout client`, infinite unless set | none found | none found |
+| Envoy | `stream_idle_timeout`, 300 s in the edge example | `max_stream_duration`, default not read | none |
+| Caddy | `write_idle` 1 min | `write`, off | `write_idle <min_rate>`, off |
+| Go net/http | none | `WriteTimeout`, off | none |
+| the edge | `sendTimeoutSeconds` 30 s | none | none |
+
+- First a test that reproduces it, before a bound is built: in `TimeoutsTest` with the
+  `MockTicker`, a response written in parts, each write completing just before
+  `sendTimeoutSeconds`; the connection stays open well beyond any total that would be chosen,
+  e.g. 10 parts over 290 s, and nothing is counted.
+- Change, open (one bound or none; each caps the write timer and schedules no task of its own, one
+  timer per connection):
+  - [ ] idle only, as today, like NGINX, Apache and HAProxy; the README names the limit. No
+    compatibility change.
   - [ ] a total for sending the response, from the response head, key `sendBodyTimeoutSeconds`
-    (proposed), phase `send_body_total`, like `receiveBodyTimeoutSeconds` for the body
+    (proposed), phase `send_body_total`, like `receiveBodyTimeoutSeconds` for the body, Go's
+    `WriteTimeout` and Caddy's `write`. Ends long downloads and streamed responses (e.g.
+    server-sent events) at the same value as a slow reader.
   - [ ] a minimum send rate after a grace time, keys `minSendBodyBytesPerSecond` and
-    `sendBodyGraceSeconds` (proposed), phase `send_body_rate`, like entry 5
-  - Either caps the write timer and schedules no task of its own (one timer per connection).
-- Compatibility: a large download over a slow link can hit the bound. A default that is on
+    `sendBodyGraceSeconds` (proposed), phase `send_body_rate`, like entry 5 and Caddy's
+    `write_idle <min_rate>`. Caddy warns that pauses between writes count against it; an upstream
+    that pauses (streaming) would hit it unless the time counts only while the client channel is
+    not writable, which no product read does (a variant, not verified).
+- Open, the default of the chosen bound:
+  - [ ] off by default, no compatibility note; matches every product read.
+  - [ ] on by default, value open; a migration note in the README, like entries 3 and 5.
+- Open, what counts as progress for the idle timer and the chosen bound:
+  - [ ] completed writes, as today
+  - [ ] the bytes taken from Netty's outbound buffer (`currentProgress()`), so a large part to a
+    slow but steady reader is not cut off by the idle timeout
+- Compatibility: a large download over a slow link can hit a total or a rate. A default that is on
   changes existing setups, so it is reported like entries 3 and 5.
 
 ## Alternatives considered
@@ -838,7 +940,10 @@ not writable, so the upstream connection stays held (inferred).
   plain text at tag `v3.2.0` was read instead. RFC 9110 sections 15.5.9 (408) and 15.5.14 (413)
   were read on 2026-11-28 for the implementation plan.
 - The plan's entry 1 (no timer on the plain HTTP listener) is read from the code, not measured.
-- Entry 8 (slow read) is read from the code, not tested, and its research is not done.
+- Entry 8 (slow read) is read from the code and Netty's bytecode, not tested. Its research read
+  documentation only, no product was run against a slow reader; HAProxy's `configuration.txt`
+  was read in parts, so a send bound elsewhere in it is not excluded. The default of Envoy's
+  `max_stream_duration` and the size of the kernel send buffer were not read.
 - HTTP/1.1 only; HTTP/2 and QUIC (`NOT-YET.md`) have their own flow control.
 
 ## Planned improvements

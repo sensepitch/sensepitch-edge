@@ -45,7 +45,7 @@ The connection to the upstream is a separate matter, see
 | HTTP/2 cleartext (h2c) | not supported | done, nothing listens for it |
 | HTTP/1.1 over TLS | full request processing | done |
 | HTTP/2 over TLS | full request processing | planned, needs ALPN |
-| HTTP/3 over QUIC | full request processing | not started |
+| HTTP/3 over QUIC | full request processing | not started, see [quic-http3-draft.md](quic-http3-draft.md) |
 
 ```text
 TCP listen.httpPort (80)
