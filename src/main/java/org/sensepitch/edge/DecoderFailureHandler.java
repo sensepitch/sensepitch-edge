@@ -36,7 +36,10 @@ import io.netty.util.ReferenceCountUtil;
 /// no final response has started the client gets a 400 with `Connection: close` and the connection
 /// is closed when it is written; otherwise a second response would corrupt the stream, so the
 /// connection is closed at once, as [DownstreamHandler#completeWithError] does. The outcome is the
-/// one of the 400 for a head.
+/// one of the 400 for a head. With a [DownstreamHandler] in the pipeline the 400 is its
+/// [DownstreamHandler#completeWithError]: the upstream, which already got the head and maybe a
+/// part of the body, is dropped before the 400 is written, so a response it sends while the write
+/// is pending, e.g. to a slow client, cannot follow the 400 on the wire.
 ///
 /// Place it after [RequestLoggingHandler] and [IngressTimeoutHandler], so the request is logged
 /// and counted and the timeouts see the response, and before every handler that looks at the
@@ -70,6 +73,13 @@ public class DecoderFailureHandler extends ChannelInboundHandlerAdapter {
     RequestLoggingHandler requestLog = RequestLoggingHandler.find(ctx);
     if (requestLog != null && requestLog.isResponseStarted()) {
       ctx.close();
+      return;
+    }
+    ChannelHandlerContext exchange = ctx.pipeline().context(DownstreamHandler.class);
+    if (exchange != null) {
+      // drops the upstream before the 400 is written, so no upstream response can follow it
+      ((DownstreamHandler) exchange.handler())
+          .completeWithError(exchange, HttpResponseStatus.BAD_REQUEST);
       return;
     }
     ctx.writeAndFlush(response(HttpResponseStatus.BAD_REQUEST))

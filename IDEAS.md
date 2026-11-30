@@ -137,3 +137,12 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   written while the upstream is still attached, so an upstream response arriving between the
   write and the close could follow it on the wire (inferred, not reproduced). Operators, low
   importance. From the `reject-malformed-chunked-body` turn, 2026-11-29.
+- Reproduced and fixed the open race of the bullet above for the `400`: with the write of the
+  `400` still pending, an upstream response was forwarded after it (seen in
+  `DecoderFailureHandlerTest.upstreamResponseDuringThe400WriteIsNotForwarded`, `400` followed by
+  the upstream's `200` on the wire). `DecoderFailureHandler` now ends the exchange through
+  `DownstreamHandler#completeWithError`, which drops the upstream before the `400` is written.
+  The `413` of `RequestBodyLimitHandler` (branches `claude/optional-max-request-body-bytes` and
+  `claude/terminal-request-body-refusal`) is still written from its own context in front of
+  `DownstreamHandler` and very likely has the same window (inferred, not reproduced there).
+  Operators, medium importance. From the `drop-upstream-before-body-400` turn, 2026-11-29.

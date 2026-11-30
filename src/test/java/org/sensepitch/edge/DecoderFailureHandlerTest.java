@@ -12,6 +12,7 @@ import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
+import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.DefaultHttpResponse;
 import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.FullHttpResponse;
@@ -325,6 +326,30 @@ class DecoderFailureHandlerTest {
     assertThat(upstreamChannel.isOpen()).isFalse();
   }
 
+  /// A slow client: the 400 is still being written when the upstream, which got the head and the
+  /// valid chunk, answers. The upstream is dropped before the 400 is written, so its response does
+  /// not follow the 400 on the wire; the connection is closed once the 400 is written.
+  @Test
+  void upstreamResponseDuringThe400WriteIsNotForwarded() {
+    useUpstream();
+    HeldWrites held = new HeldWrites();
+    channel.pipeline().addFirst(held);
+    channel.writeInbound(
+        Unpooled.copiedBuffer(chunkedHead() + "5\r\nhello\r\nzz\r\n", StandardCharsets.US_ASCII));
+    assertThat(held.promises).isNotEmpty();
+    boolean upstreamOpenDuringThe400 = upstreamChannel.isOpen();
+    // the response of the upstream, read while the 400 is pending; a closed embedded channel
+    // keeps it in its inbound queue, released at the tear down
+    FullHttpResponse late =
+        new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+    HttpUtil.setContentLength(late, 0);
+    upstreamChannel.pipeline().fireChannelRead(late);
+    assertThat(channel.isOpen()).isTrue();
+    held.complete();
+    assertBodyRejected(readAll());
+    assertThat(upstreamOpenDuringThe400).isFalse();
+  }
+
   /// A valid chunked body is forwarded complete and the connection stays open
   @Test
   void validChunkedBodyIsForwarded() {
@@ -413,6 +438,35 @@ class DecoderFailureHandlerTest {
         .filter(p -> ingress.equals(p.getLabels().get("ingress")))
         .forEach(p -> counts.put(p.getLabels().get("outcome"), (long) p.getValue()));
     return counts;
+  }
+
+  /// Passes every write on but completes its promise only in [#complete()], like a client that
+  /// reads slowly: the bytes are queued, the write is not done yet
+  static class HeldWrites extends ChannelOutboundHandlerAdapter {
+
+    final List<ChannelPromise> promises = new ArrayList<>();
+    private ChannelHandlerContext ctx;
+
+    @Override
+    public void handlerAdded(ChannelHandlerContext ctx) {
+      this.ctx = ctx;
+    }
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+      promises.add(promise);
+      ctx.write(msg);
+    }
+
+    /// Completes the held writes in their order. They complete within a flush of the channel, as
+    /// writes to a socket do, so a close by a listener waits until all listeners ran.
+    void complete() {
+      List<ChannelPromise> held = List.copyOf(promises);
+      promises.clear();
+      ChannelPromise flushed = ctx.newPromise();
+      flushed.addListener(future -> held.forEach(ChannelPromise::setSuccess));
+      ctx.writeAndFlush(Unpooled.EMPTY_BUFFER, flushed);
+    }
   }
 
   /// Connects an embedded upstream channel that records what it gets in [#forwarded] and
