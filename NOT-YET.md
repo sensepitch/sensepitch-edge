@@ -56,7 +56,9 @@ from the standalone chart. The numbers continue those of the Kubernetes section 
     Everything else on an HTTP listener keeps `Accepted: False`.
   - HTTP-01 is expected to be the only such exception: it is the only exchange that by nature
     happens before HTTPS exists. Hence the edge must start and answer port 80 for a host that
-    has no certificate yet, which it cannot today (item 18 in [TODO.md](TODO.md)).
+    has no certificate yet, which it can since 2026-11-30 (see "A known host without a
+    certificate is accepted" in
+    [direct-node-ingress.md](doc/design/direct-node-ingress.md)).
   - Alternatives in the draft: a stateless answer for the standalone host setup (option A), a
     separate ingress controller for port 80 only (option G).
 

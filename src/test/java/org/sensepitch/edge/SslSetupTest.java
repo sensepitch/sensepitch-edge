@@ -3,6 +3,7 @@ package org.sensepitch.edge;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.handler.ssl.SslContext;
@@ -10,12 +11,15 @@ import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.SslProvider;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.util.ReferenceCountUtil;
+import io.prometheus.metrics.model.registry.PrometheusRegistry;
+import io.prometheus.metrics.model.snapshots.GaugeSnapshot;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.KeyPairGenerator;
@@ -25,9 +29,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -350,6 +356,157 @@ class SslSetupTest {
     assertThat(files.snapshot().files())
         .containsEntry(ssl.key(), ConfigFiles.Fingerprint.ABSENT)
         .containsKey(ssl.cert());
+  }
+
+  // known hosts without a certificate
+
+  @RegisterExtension LogCapture logs = new LogCapture();
+
+  /// A known host without its Let's Encrypt files gets the default context, is counted and warned
+  /// about with the missing file, which is recorded, so the watcher reloads when it appears
+  @Test
+  void knownHostWithoutFilesGetsTheDefault() throws IOException {
+    copyLetsEncrypt("a.org");
+    ListenConfig listen = letsEncryptIn(ConfigReloadTest.TEST_SSL, "a.org", "b.org");
+    ConfigFiles files = new ConfigFiles();
+    SslSetup setup = SslSetup.build(listen, Set.of(), null, files);
+    assertThat(setup.map("b.org")).isSameAs(setup.map(null));
+    assertThat(setup.map("a.org")).isNotSameAs(setup.map(null));
+    assertThat(setup.hostsWithoutCertificate()).containsExactly("b.org");
+    Path missing = dir.resolve("b.org/fullchain.pem");
+    assertThat(files.snapshot().files()).containsEntry(missing, ConfigFiles.Fingerprint.ABSENT);
+    assertThat(logs.entries())
+        .filteredOn(e -> e.info().level() == System.Logger.Level.WARNING)
+        .extracting(LogCapture.Entry::message)
+        .containsExactly(
+            "No certificate for known host b.org, it gets the default certificate until its files"
+                + " appear, missing: "
+                + missing);
+    assertThat(setup.certificateList()).doesNotContain("b.org");
+  }
+
+  /// The certificate is there, the key is not written yet: the host has no certificate either,
+  /// the warning names the key
+  @Test
+  void missingKeyOfAKnownHost() throws IOException {
+    Files.delete(copyLetsEncrypt("a.org").resolve("privkey.pem"));
+    SslSetup setup = build(letsEncryptIn(ConfigReloadTest.TEST_SSL, "a.org"));
+    assertThat(setup.map("a.org")).isSameAs(setup.map(null));
+    assertThat(setup.hostsWithoutCertificate()).containsExactly("a.org");
+    assertThat(logs.messages(SslSetup.class))
+        .singleElement(STRING)
+        .endsWith("missing: " + dir.resolve("a.org/privkey.pem"));
+  }
+
+  /// Without `listen.ssl` the first loaded host is the default, also for a host without files;
+  /// without any loaded host the setup is missing, as before
+  @Test
+  void withoutDefaultTheFirstLoadedHostAnswers() throws IOException {
+    ListenConfig onlyMissing = letsEncryptIn(null, "b.org");
+    assertThatThrownBy(() -> build(onlyMissing))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("SSL setup missing");
+    copyLetsEncrypt("a.org");
+    SslSetup setup = build(letsEncryptIn(null, "a.org", "b.org"));
+    assertThat(setup.map("b.org")).isSameAs(setup.map("a.org")).isSameAs(setup.map(null));
+    assertThat(setup.hostsWithoutCertificate()).containsExactly("b.org");
+  }
+
+  /// Only absence is accepted: a certificate that exists but is broken is refused, as before
+  @Test
+  void brokenFileOfAKnownHostIsRefused() throws IOException {
+    Path cert = copyLetsEncrypt("a.org").resolve("fullchain.pem");
+    Files.writeString(cert, "-----BEGIN CERTIFICATE-----\nhalf written");
+    ListenConfig listen = letsEncryptIn(ConfigReloadTest.TEST_SSL, "a.org");
+    assertThatThrownBy(() -> build(listen))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Invalid certificate: " + cert);
+  }
+
+  /// A host whose files were deleted since the last build is dropped: it is not taken over
+  @Test
+  void hostWhoseFilesWereDeletedIsDropped() throws IOException {
+    Path host = copyLetsEncrypt("a.org");
+    ListenConfig listen = letsEncryptIn(ConfigReloadTest.TEST_SSL, "a.org");
+    SslSetup first = build(listen);
+    assertThat(first.hostsWithoutCertificate()).isEmpty();
+    Files.delete(host.resolve("fullchain.pem"));
+    SslSetup next = SslSetup.build(listen, Set.of(), first, new ConfigFiles());
+    assertThat(next.map("a.org")).isSameAs(next.map(null)).isNotSameAs(first.map("a.org"));
+    assertThat(next.hostsWithoutCertificate()).containsExactly("a.org");
+    assertThat(next.certificateChanges(first)).startsWith("\n  removed a.org: ");
+  }
+
+  /// An SNI entry gives a host without Let's Encrypt files its certificate, it is not counted;
+  /// a missing file of an SNI entry is still refused
+  @Test
+  void sniEntryOfAHostWithoutFiles() throws IOException {
+    ListenConfig listen =
+        letsEncryptIn(ConfigReloadTest.TEST_SSL, "a.org").toBuilder()
+            .snis(List.of(new SniConfig("a.org", ConfigReloadTest.OTHER_SSL)))
+            .build();
+    SslSetup setup = build(listen);
+    assertThat(setup.map("a.org")).isNotSameAs(setup.map(null));
+    assertThat(setup.hostsWithoutCertificate()).isEmpty();
+    assertThat(logs.messages(SslSetup.class)).isEmpty();
+    SslConfig missing =
+        SslConfig.builder()
+            .certPath(dir.resolve("sni/fullchain.pem").toString())
+            .keyPath(dir.resolve("sni/privkey.pem").toString())
+            .build();
+    ListenConfig missingSni =
+        listen.toBuilder().snis(List.of(new SniConfig("a.org", missing))).build();
+    assertThatThrownBy(() -> build(missingSni))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Cannot read " + missing.certPath())
+        .hasCauseInstanceOf(NoSuchFileException.class);
+  }
+
+  /// The gauge reads the supplied setup at every scrape
+  @Test
+  void gaugeCountsTheHostsWithoutCertificate() throws IOException {
+    copyLetsEncrypt("a.org");
+    AtomicReference<SslSetup> active =
+        new AtomicReference<>(build(letsEncryptIn(ConfigReloadTest.TEST_SSL, "a.org", "b.org")));
+    PrometheusRegistry registry = new PrometheusRegistry();
+    SslSetup.metrics(active::get).registerCollectors(registry::register);
+    assertThat(hostsWithoutCertificate(registry)).isEqualTo(1);
+    active.set(build(letsEncryptIn(ConfigReloadTest.TEST_SSL, "a.org")));
+    assertThat(hostsWithoutCertificate(registry)).isZero();
+  }
+
+  /// The value of the gauge `sensepitch_tls_hosts_without_certificate`
+  static double hostsWithoutCertificate(PrometheusRegistry registry) {
+    return ((GaugeSnapshot)
+            registry.scrape().stream()
+                .filter(
+                    s ->
+                        s.getMetadata()
+                            .getPrometheusName()
+                            .equals(SslSetup.HOSTS_WITHOUT_CERTIFICATE_METRIC))
+                .findFirst()
+                .orElseThrow())
+        .getDataPoints()
+        .getFirst()
+        .getValue();
+  }
+
+  /// Let's Encrypt in the temporary directory for the hosts, with an optional default
+  private ListenConfig letsEncryptIn(SslConfig defaultSsl, String... hosts) {
+    return ListenConfig.builder()
+        .letsEncrypt(true)
+        .letsEncryptPrefix(dir + "/")
+        .hosts(List.of(hosts))
+        .ssl(defaultSsl)
+        .build();
+  }
+
+  /// Copies the test certificate of `example.org` into the host's Let's Encrypt directory
+  private Path copyLetsEncrypt(String host) throws IOException {
+    Path hostDir = Files.createDirectories(dir.resolve(host));
+    copy("letsencrypt/live/example.org/fullchain.pem", hostDir.resolve("fullchain.pem"));
+    copy("letsencrypt/live/example.org/privkey.pem", hostDir.resolve("privkey.pem"));
+    return hostDir;
   }
 
   // certificate log

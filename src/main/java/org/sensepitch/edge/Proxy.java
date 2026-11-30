@@ -223,6 +223,7 @@ public class Proxy implements ProxyContext {
     expose(metrics);
     trackIngressConnectionsHandler = expose(new TrackIngressConnectionsHandler());
     expose(new NettyAllocatorMetrics());
+    expose(SslSetup.metrics(() -> state.ssl()));
     trustTraceparent = config.traceContext() != null && config.traceContext().trustTraceparent();
     ConfigFiles files = new ConfigFiles();
     EdgeState initial = EdgeState.build(this, config, null, files);

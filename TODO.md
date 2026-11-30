@@ -85,8 +85,8 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
        `listen.letsEncrypt` with the mount path as `letsEncryptPrefix`; otherwise the single
        `tls.existingSecret` as today. No `subPath`, kubelet does not update it, so a renewal
        arrives by kubelet's symlink swap and the file watcher reloads it, as item 3 verifies.
-       The sources are not `optional` until item 18 is done: a missing Secret keeps the pod
-       from starting.
+       The sources may now be `optional`: the edge starts without a host's files, that host
+       gets the default certificate and is counted in `sensepitch_tls_hosts_without_certificate`.
     3. The operator creates the `Certificate`s and the `Issuer` with the DNS-01 solver, the chart
        does not (no cert-manager CRD dependency); an example in the chart README (item 15).
     4. Verify on kind, extending item 3's script: cert-manager with a self-signed CA
@@ -130,14 +130,6 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
   upstreams become Service names, the upstream still served by old infrastructure
   (`127.0.0.1:3080`) a host address on the private network; list what does not fit.
   - P1: shows early what the chart or the edge lacks.
-- [ ] 18. a missing certificate of one host fails the startup and rejects the whole reload:
-  `SslSetup.build` loads a bundle for every known host with `listen.letsEncrypt`. Accept a known
-  host whose files are missing: the default or fallback context answers it, a `WARN` per host and
-  a gauge of the hosts without a certificate, a file that exists but is broken is still refused;
-  then the chart's Secret sources of item 12 become `optional`. See "A known host without a
-  certificate is accepted" in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
-  - P2: with DNS-01 the workaround is the order of the changes; required for HTTP-01, item 17
-    in [NOT-YET.md](NOT-YET.md).
 
 ## Protection, admission
 

@@ -402,6 +402,13 @@ Failed reads of the known crawler zips (`ipLookup.knownCrawlers`, see
 or one of an unknown format version. The reload is rejected and the active lists stay; the error
 is in the log. Worth an alert: the lists go stale until the directory is fixed.
 
+### `sensepitch_tls_hosts_without_certificate`
+
+Known hosts of `listen.letsEncrypt` whose key or certificate file is missing, in the active
+configuration; their handshakes get the default certificate, see
+[Configuration reload](#configuration-reload). The log names the hosts and files. Worth an alert
+when it stays above 0: the certificate of a new host was not issued, or a Secret is not mounted.
+
 ### Request level errors
 
 A failure that can happen per request or connection is never logged as an error, an outage or an
@@ -886,7 +893,8 @@ Supply a certificate whose subject alternative names cover the requested hosts. 
 `listen.ssl` for a shared certificate or use `listen.snis` with the wildcard as the host
 to select its certificate. An exact SNI entry takes precedence. With `listen.letsEncrypt`,
 `*.example.com` reads `privkey.pem` and `fullchain.pem` from the `example.com` directory
-under `letsEncryptPrefix`. Provision the wildcard certificate there before loading the config.
+under `letsEncryptPrefix`. Until its files are there, the wildcard's hosts get the default
+certificate, see [Configuration reload](#configuration-reload).
 
 The site key is the host, unless the site sets `host`. Several sites can share a host and split
 it by `uri` prefix, e.g. to give a part of the host its own protection or fallback, which `paths`
@@ -966,6 +974,16 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
   the setting nor the line. An unparsable number in an environment variable names the variable,
   `Env var SENSEPITCH_EDGE_..._MAX_HEADER_SIZE must be a whole number ...`. An unknown key names
   its line, `Unknown parameter in ConnectionPoolConfig in line 5: maxSize`. No migration step.
+- **Known host without a certificate:** changed on 2026-11-30, with `listen.letsEncrypt` a known
+  host (a site host or an entry of `listen.hosts`) whose `privkey.pem` or `fullchain.pem` does not
+  exist can be loaded as long as a fallback TLS context is available. Without a matching SNI
+  certificate, its TLS handshakes get the default certificate (`listen.ssl`, otherwise the first
+  loaded host's). Clients may see a certificate error for that host until the files appear and the
+  watcher reloads. Startup and reloads log a warning per such host, naming the missing file, and
+  `sensepitch_tls_hosts_without_certificate` counts them. A file that exists but cannot be read
+  or parsed is still refused, and so is a missing file of `listen.ssl` or a `listen.snis` entry.
+  No migration step: a setup that started before still starts. A host can now be added before
+  cert-manager or certbot wrote its certificate.
 - **Log:** a reload logs the configuration changes as a diff, and added, changed or removed
   certificates with subject, serial and expiry.
 

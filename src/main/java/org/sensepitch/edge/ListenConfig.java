@@ -5,7 +5,8 @@ import lombok.Builder;
 
 /// @param ssl Default certificate to use if certificate is present that matches the host.
 /// @param letsEncrypt expect keys and certificate be present in the file system using let's encrypt
-///   directory layout. It is expected that there is a key and certificate for all known host names.
+///   directory layout, a key and certificate for each known host name. A known host whose files
+///   are missing gets the default certificate until they appear, see [SslSetup].
 /// @param letsEncryptPrefix Directory prefix for the let's encrypt keys and certificates. Default
 ///   is {@value #DEFAULT_LETS_ENCRYPT_PREFIX}.
 /// @param address Local IP address or hostname to bind the proxy server to. Use `"0.0.0.0"` to bind

@@ -514,10 +514,10 @@ gone. The entry can:
 
 HTTP-01 is expected to be the only such exception, because it is the only exchange that by its
 nature happens before HTTPS exists. The same nature means the edge must start and answer port
-80 for a host that has no certificate yet. It cannot today:
-[`SslSetup.build`](../../src/main/java/org/sensepitch/edge/SslSetup.java) loads a bundle for
-every known host when `listen.letsEncrypt` is set and throws if one cannot be read, so the
-startup fails and a reload adding the host is rejected as a whole (`TODO.md` item 18).
+80 for a host that has no certificate yet. It can since 2026-11-30:
+[`SslSetup.build`](../../src/main/java/org/sensepitch/edge/SslSetup.java) accepts a known host
+whose Let's Encrypt files are missing and answers it with the default certificate (formerly
+`TODO.md` item 18); before, the startup failed and a reload adding the host was rejected.
 
 ## Choices
 

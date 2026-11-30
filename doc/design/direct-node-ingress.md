@@ -106,6 +106,14 @@ accepted. The chart's Secret sources (item 12) then become `optional`.
 Not chosen: refusing as today, which keeps the order of changes as the only workaround and
 blocks HTTP-01 (item 17 in [NOT-YET.md](../../NOT-YET.md)).
 
+Implemented on 2026-11-30 in [`SslSetup`](../../src/main/java/org/sensepitch/edge/SslSetup.java):
+only a missing file (`NoSuchFileException`) of a Let's Encrypt host is accepted; the missing file
+stays recorded in the build's files, so the watcher reloads when it appears. An SNI entry for the
+host still gives it its certificate. The gauge is `sensepitch_tls_hosts_without_certificate`,
+without labels; the warning names host and file. Without `listen.ssl`, the default is the first
+loaded host's certificate, and with no certificate at all the setup is still refused. The
+description above is the state before.
+
 ## Limitations
 
 - Nothing of the cluster setup has run yet; item 3's kind deployment check comes first.

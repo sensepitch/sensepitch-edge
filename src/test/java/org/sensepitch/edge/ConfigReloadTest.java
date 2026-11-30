@@ -877,6 +877,51 @@ class ConfigReloadTest {
     return target;
   }
 
+  /// A known host without its Let's Encrypt files neither fails the startup nor the reload: it
+  /// gets the default certificate and is counted, until the watcher applies its files. They come
+  /// as a directory renamed into place, like the files of a Kubernetes Secret volume.
+  @Test
+  void knownHostWithoutCertificateIsServedWhenItsFilesAppear(@TempDir Path dir) throws Exception {
+    Path live = Files.createDirectory(dir.resolve("live"));
+    // the site's host has its files
+    Path site = Files.createDirectory(live.resolve("a.com"));
+    copyResource("letsencrypt/live/example.org/fullchain.pem", site);
+    copyResource("letsencrypt/live/example.org/privkey.pem", site);
+    ProxyConfig withHost =
+        CONFIG.toBuilder()
+            .listen(
+                CONFIG.listen().toBuilder()
+                    .letsEncrypt(true)
+                    .letsEncryptPrefix(live + "/")
+                    .hosts(List.of("b.org"))
+                    .build())
+            .build();
+    Proxy started = new Proxy(withHost, new RequestLogCapture());
+    assertThat(SslSetupTest.hostsWithoutCertificate(started.metricsRegistry())).isEqualTo(1);
+    assertThat(logs.messages(SslSetup.class))
+        .singleElement(STRING)
+        .startsWith("No certificate for known host b.org");
+    started.shutdown();
+    assertThat(SslSetupTest.hostsWithoutCertificate(steps.proxy.metricsRegistry())).isZero();
+    assertThat(reload(withHost)).isTrue();
+    SslSetup without = steps.proxy.state().ssl();
+    assertThat(without.map("b.org")).isSameAs(without.map(null));
+    assertThat(SslSetupTest.hostsWithoutCertificate(steps.proxy.metricsRegistry())).isEqualTo(1);
+    BlockingQueue<ReloadResult> results = new LinkedBlockingQueue<>();
+    try (ConfigFileWatcher ignored = startWatcher(dir, withHost, results)) {
+      Path staged = Files.createDirectory(dir.resolve("b.org.tmp"));
+      copyResource("letsencrypt/live/example.org/fullchain.pem", staged);
+      copyResource("letsencrypt/live/example.org/privkey.pem", staged);
+      Files.move(staged, live.resolve("b.org"), StandardCopyOption.ATOMIC_MOVE);
+      assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
+          .isEqualTo(ReloadResult.APPLIED);
+    }
+    SslSetup with = steps.proxy.state().ssl();
+    assertThat(with.map("b.org")).isNotSameAs(with.map(null));
+    assertThat(with.hostsWithoutCertificate()).isEmpty();
+    assertThat(SslSetupTest.hostsWithoutCertificate(steps.proxy.metricsRegistry())).isZero();
+  }
+
   @Test
   void certificatesLoggedAtStartup() {
     logs.clear();

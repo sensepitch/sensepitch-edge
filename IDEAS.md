@@ -78,3 +78,9 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   arriving; the client then gets a reset on top of the truncated response. Whether that cut
   should linger too is open, the draft decided only the answers. Operators, low importance. From
   the `close-in-stages-after-early-answer` turn, 2026-11-30.
+- Give `sensepitch_tls_hosts_without_certificate` one series per host with the `ingress` label (the
+  known hosts are configured, so the cardinality stays bounded, as for
+  `sensepitch_edge_server_live`), so an alert names the host without reading the log; and list
+  such hosts as `missing` in the `Certificates loaded:` startup line and the reload changes.
+  Operators, low importance, the warning names them today. From the
+  `accept-known-host-without-certificate` turn, 2026-11-30.

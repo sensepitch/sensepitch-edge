@@ -8,9 +8,12 @@ import io.netty.handler.ssl.SslProtocols;
 import io.netty.handler.ssl.SslProvider;
 import io.netty.util.DomainWildcardMappingBuilder;
 import io.netty.util.Mapping;
+import io.prometheus.metrics.model.snapshots.GaugeSnapshot;
+import io.prometheus.metrics.model.snapshots.Labels;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.NoSuchFileException;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -21,9 +24,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
 
@@ -36,6 +41,14 @@ import javax.net.ssl.SSLException;
 /// about 2 ms more, and most reloads do not touch the certificates. A changed file, e.g. a renewed
 /// certificate, is loaded again. Within one build, an equal [SslConfig] shares its context.
 ///
+/// With `listen.letsEncrypt`, a known host whose key or certificate file does not exist is
+/// accepted without a certificate: its handshakes get the default context, see [#map(String)],
+/// until the files appear and [ConfigFileWatcher] reloads; the missing file is recorded for that.
+/// Each build logs a warning per such host, and the gauge of [#metrics(Supplier)] counts them in
+/// the active setup. A file that exists but cannot be read or used, a missing file of an SNI
+/// entry or of `listen.ssl`, and a missing class path resource are still refused. Decision in
+/// `doc/design/direct-node-ingress.md`, "A known host without a certificate is accepted".
+///
 /// @author Jens Wilke
 final class SslSetup implements Mapping<String, SslContext> {
 
@@ -43,6 +56,11 @@ final class SslSetup implements Mapping<String, SslContext> {
   /// not legal in a host name, so it never collides with a real one, see
   /// [SanitizeHostHandler#UNKNOWN_HOST].
   static final String DEFAULT_HOST = "default_host";
+
+  private static final ProxyLogger LOG = ProxyLogger.get(SslSetup.class);
+
+  /// Name of the gauge of [#metrics(Supplier)]
+  static final String HOSTS_WITHOUT_CERTIFICATE_METRIC = "sensepitch_tls_hosts_without_certificate";
 
   /// The cipher suites of the client-facing listener: a rule over the suites the TLS library
   /// supports, not a list, see [#forwardSecretAead]. `SslSetupTest` pins the outcome in a known
@@ -78,15 +96,20 @@ final class SslSetup implements Mapping<String, SslContext> {
   /// The bundles of this setup by configuration, for the next build to take over
   private final Map<SslConfig, CertificateBundle> bundlesByConfig;
 
+  /// The known hosts whose Let's Encrypt files are missing, for the gauge and the tests
+  private final Set<String> hostsWithoutCertificate;
+
   private SslSetup(
       Map<String, CertificateBundle> bundlesByHost,
       CertificateBundle defaultBundle,
       SslContext fallback,
-      Map<SslConfig, CertificateBundle> bundlesByConfig) {
+      Map<SslConfig, CertificateBundle> bundlesByConfig,
+      Set<String> hostsWithoutCertificate) {
     this.hostToContext = hostToContext(bundlesByHost, fallback);
     this.bundlesByHost = Map.copyOf(bundlesByHost);
     this.defaultBundle = defaultBundle;
     this.bundlesByConfig = Map.copyOf(bundlesByConfig);
+    this.hostsWithoutCertificate = Set.copyOf(hostsWithoutCertificate);
   }
 
   // building
@@ -97,7 +120,8 @@ final class SslSetup implements Mapping<String, SslContext> {
   /// @param previous the setup of the active state, or `null` at startup
   /// @param files the files of the state build, receives the files of every context, also of
   ///   one taken over or one that failed to load
-  /// @throws IllegalArgumentException if no context is configured, or a file cannot be read
+  /// @throws IllegalArgumentException if no context is configured, or a file cannot be read,
+  ///   except a missing file of a Let's Encrypt host, see the class doc
   static SslSetup build(
       ListenConfig cfg, Set<String> servicedHosts, SslSetup previous, ConfigFiles files) {
     Loader loader = new Loader(previous != null ? previous.bundlesByConfig : Map.of(), files);
@@ -106,9 +130,14 @@ final class SslSetup implements Mapping<String, SslContext> {
       knownHosts.addAll(cfg.hosts());
     }
     var bundlesByHost = new LinkedHashMap<String, CertificateBundle>();
+    var missingFileByHost = new TreeMap<String, String>();
     if (cfg.letsEncrypt()) {
       for (String host : knownHosts) {
-        bundlesByHost.put(host, loader.bundleFor(cfg.letsEncryptSsl(host)));
+        try {
+          bundlesByHost.put(host, loader.bundleFor(cfg.letsEncryptSsl(host)));
+        } catch (MissingFileException e) {
+          missingFileByHost.put(host, e.location);
+        }
       }
     }
     if (cfg.snis() != null) {
@@ -117,6 +146,8 @@ final class SslSetup implements Mapping<String, SslContext> {
         bundlesByHost.put(sni.host(), loader.bundleFor(sni.ssl()));
       }
     }
+    // an SNI entry for the host gives it a certificate after all
+    missingFileByHost.keySet().removeAll(bundlesByHost.keySet());
     CertificateBundle defaultBundle = cfg.ssl() != null ? loader.bundleFor(cfg.ssl()) : null;
     CertificateBundle fallback = defaultBundle;
     if (fallback == null && !bundlesByHost.isEmpty()) {
@@ -125,7 +156,19 @@ final class SslSetup implements Mapping<String, SslContext> {
     if (fallback == null) {
       throw new IllegalArgumentException("SSL setup missing");
     }
-    return new SslSetup(bundlesByHost, defaultBundle, fallback.context(), loader.bundlesByConfig);
+    missingFileByHost.forEach(
+        (host, location) ->
+            LOG.warn(
+                "No certificate for known host "
+                    + host
+                    + ", it gets the default certificate until its files appear, missing: "
+                    + location));
+    return new SslSetup(
+        bundlesByHost,
+        defaultBundle,
+        fallback.context(),
+        loader.bundlesByConfig,
+        missingFileByHost.keySet());
   }
 
   /// Selects the context by host name, exact names before wildcards. Netty normalizes exact SNI
@@ -154,6 +197,34 @@ final class SslSetup implements Mapping<String, SslContext> {
   @Override
   public SslContext map(String host) {
     return hostToContext.map(host);
+  }
+
+  // known hosts without a certificate
+
+  /// The known hosts whose Let's Encrypt key or certificate file is missing, see the class doc
+  Set<String> hostsWithoutCertificate() {
+    return hostsWithoutCertificate;
+  }
+
+  /// The gauge `sensepitch_tls_hosts_without_certificate`: the number of known hosts without a
+  /// certificate in the active setup, read at every scrape, so a reload applies
+  ///
+  /// @param active supplies the setup of the active state
+  static HasMultipleMetrics metrics(Supplier<SslSetup> active) {
+    return consumer ->
+        consumer.accept(
+            () ->
+                GaugeSnapshot.builder()
+                    .name(HOSTS_WITHOUT_CERTIFICATE_METRIC)
+                    .help(
+                        "Known hosts without their Let's Encrypt key or certificate file, answered"
+                            + " with the default certificate")
+                    .dataPoint(
+                        GaugeSnapshot.GaugeDataPointSnapshot.builder()
+                            .value(active.get().hostsWithoutCertificate.size())
+                            .labels(Labels.EMPTY)
+                            .build())
+                    .build());
   }
 
   // certificate log
@@ -312,12 +383,28 @@ final class SslSetup implements Mapping<String, SslContext> {
 
   /// Reads a key or certificate location, for [#loadBundle(SslConfig, ConfigFiles)]
   ///
+  /// @throws MissingFileException if the file does not exist
   /// @throws IllegalArgumentException if the location cannot be read
   private static byte[] readFully(ConfigFiles read, String location) {
     try (InputStream in = read.open(location)) {
       return in.readAllBytes();
+    } catch (NoSuchFileException e) {
+      throw new MissingFileException(location, e);
     } catch (IOException e) {
       throw new IllegalArgumentException("Cannot read " + location, e);
+    }
+  }
+
+  /// A key or certificate file that does not exist, for [#build] to accept a Let's Encrypt host
+  /// without its files. Everywhere else it is refused with the message of any other read error.
+  private static final class MissingFileException extends IllegalArgumentException {
+
+    /// The location as configured, for the warning
+    private final String location;
+
+    MissingFileException(String location, NoSuchFileException cause) {
+      super("Cannot read " + location, cause);
+      this.location = location;
     }
   }
 
