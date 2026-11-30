@@ -47,6 +47,10 @@ Decided on 2026-11-27, completed on 2026-11-28.
   - `admittedTierLevel`, default `1`: lists of tier 1 up to this level are admitted as crawlers.
   - `excludeTypes`: types (the `tags` of the release); a list with any of them is not admitted.
 
+  The deflector has one crawler detection (fixed 2026-11-29): `deflector.detectCrawler`, or
+  `deflector.bypass.detectCrawler` with a `bypass` block, never both; before, a `bypass` block
+  added a second one with the defaults, which admitted every tier 1 list whatever the policy said.
+
   Before, both keys were in `ipLookup.knownCrawlers`. A change of the admission no longer reads
   the zips again: `EdgeState` keeps the IP lookup while `ipLookup` is unchanged.
 

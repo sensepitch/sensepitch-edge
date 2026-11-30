@@ -67,3 +67,10 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   message and the YAML line first. Operators, low importance, the stack trace still has it
   (inferred, not checked in the startup log). From the `configurable-http-decoder-limits` turn,
   2026-11-28.
+- The deflector detects crawlers by default only when it has a `bypass` block: without one and
+  without `detectCrawler`, neither a listed `User-Agent` nor an admitted IP list bypasses, while
+  adding an unrelated `bypass.uris` turns detection on with the defaults. A deflector could always
+  detect crawlers with the defaults, or only when configured; either is a behaviour change for
+  someone. Also, `DefaultBypassCheck` still checks `bypass.remotes` before the crawler and the URIs
+  after it, so an excluded crawler on a bypass URI is let through by the URI. Operators, low
+  importance. From the `single-crawler-admission-policy` turn, 2026-11-29.

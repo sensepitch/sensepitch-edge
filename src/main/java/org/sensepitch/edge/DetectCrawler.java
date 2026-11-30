@@ -27,7 +27,8 @@ import org.apache.commons.csv.CSVRecord;
 /// [DetectCrawlerConfig]; a list that is not admitted grants no bypass, even if the address also
 /// matches a less relevant list that would be. A request without a `User-Agent` is never let
 /// through, also from a crawler address: real crawlers send one, a request without it is
-/// suspicious. See `doc/design/known-crawlers-draft.md`.
+/// suspicious. A deflector has one, see [Deflector#detectCrawlerConfig]. See
+/// `doc/design/known-crawlers-draft.md`.
 ///
 /// @author Jens Wilke
 public class DetectCrawler implements BypassCheck {

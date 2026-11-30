@@ -493,6 +493,14 @@ protection:
 - `detectCrawler.excludeTypes`: types (the `tags` of the release); a list with one of them is not
   admitted; default none.
 
+The deflector has one crawler detection: `protection.deflector.detectCrawler`, or
+`protection.deflector.bypass.detectCrawler` when the deflector has a `bypass` block. Setting both
+is refused at startup and on reload. A `bypass` block without either uses the defaults; without a
+`bypass` block and without `detectCrawler` the deflector detects no crawlers. Before 2026-11-29 a
+`bypass` block, e.g. only `uris`, added a second detection with the defaults, which let every tier
+1 list through regardless of `excludeTypes`, and both keys were accepted, each admitting on its
+own. With the same configuration, an excluded tier 1 list now gets the challenge.
+
 The IP lookup reports the most relevant list the address matches: the lowest tier, then vendor
 and list name in alphabetical order. It is sent to the upstream in the `Sp-Crawler-*` headers and
 logged in the `sensepitch.crawler.*` fields, whether it is admitted or not. Only this list decides

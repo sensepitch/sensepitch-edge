@@ -3,6 +3,8 @@ package org.sensepitch.edge;
 import java.util.List;
 import lombok.Builder;
 
+/// @param detectCrawler the crawler detection of the deflector; must not be set together with
+///   `bypass.detectCrawler`, see [Deflector#detectCrawlerConfig]
 /// @param hashTargetPrefix the lowercase hex prefix the SHA-256 digest of challenge and nonce must
 ///   start with; each digit multiplies the work by 16, default is {@value
 ///   #DEFAULT_CHALLENGE_TARGET_PREFIX}, about 65,536 attempts, chosen for under 0.5 s on a 2024

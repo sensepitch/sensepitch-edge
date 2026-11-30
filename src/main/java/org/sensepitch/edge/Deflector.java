@@ -2,7 +2,6 @@ package org.sensepitch.edge;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
-import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.FullHttpResponse;
@@ -102,14 +101,15 @@ public class Deflector {
     } else {
       noBypassCheck = NoBypassCheck.FALSE;
     }
-    BypassCheck buildBypass = BypassCheck.NO_BYPASS;
+    DetectCrawlerConfig crawlerConfig = detectCrawlerConfig(cfg);
+    DetectCrawler detectCrawler = crawlerConfig == null ? null : new DetectCrawler(crawlerConfig);
     if (cfg.bypass() != null) {
-      buildBypass = new DefaultBypassCheck(cfg.bypass());
+      bypassCheck = new DefaultBypassCheck(cfg.bypass(), detectCrawler);
+    } else if (detectCrawler != null) {
+      bypassCheck = detectCrawler;
+    } else {
+      bypassCheck = BypassCheck.NO_BYPASS;
     }
-    if (cfg.detectCrawler() != null) {
-      buildBypass = chainBypassCheck(buildBypass, new DetectCrawler(cfg.detectCrawler()));
-    }
-    bypassCheck = buildBypass;
     byte[] serverIpv4Address;
     if (cfg.serverIpv4Address() != null) {
       try {
@@ -162,16 +162,28 @@ public class Deflector {
     return new byte[] {1, 1, 1, 1};
   }
 
-  BypassCheck chainBypassCheck(BypassCheck first, BypassCheck second) {
-    if (first == BypassCheck.NO_BYPASS) {
-      return second;
+  /// The one crawler detection of this deflector: `detectCrawler` if set, else
+  /// `bypass.detectCrawler`, else the defaults when there is a `bypass` block, else none. Two
+  /// [DetectCrawler]s would let a request through if either admits it, so a stricter policy, e.g.
+  /// `excludeTypes`, would have no effect.
+  ///
+  /// @throws IllegalArgumentException if both `detectCrawler` and `bypass.detectCrawler` are set
+  static DetectCrawlerConfig detectCrawlerConfig(DeflectorConfig cfg) {
+    BypassConfig bypass = cfg.bypass();
+    if (bypass == null) {
+      return cfg.detectCrawler();
     }
-    return new BypassCheck() {
-      @Override
-      public boolean allowBypass(Channel channel, HttpRequest request) {
-        return first.allowBypass(channel, request) || second.allowBypass(channel, request);
-      }
-    };
+    if (cfg.detectCrawler() != null && bypass.detectCrawler() != null) {
+      throw new IllegalArgumentException(
+          "protection.deflector.detectCrawler and protection.deflector.bypass.detectCrawler are"
+              + " both set, set only one");
+    }
+    if (cfg.detectCrawler() != null) {
+      return cfg.detectCrawler();
+    }
+    return bypass.detectCrawler() != null
+        ? bypass.detectCrawler()
+        : DetectCrawlerConfig.builder().build();
   }
 
   boolean needsBypass(ChannelHandlerContext ctx, HttpRequest request) {

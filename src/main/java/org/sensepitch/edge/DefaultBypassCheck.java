@@ -8,6 +8,10 @@ import java.net.UnknownHostException;
 import java.util.HashMap;
 import java.util.Map;
 
+/// The `bypass` block of the deflector: the request is let through for a configured remote
+/// address, then for a crawler, see [DetectCrawler], then for a configured URI. The crawler
+/// detection is the deflector's only one, see [Deflector#detectCrawlerConfig].
+///
 /// @author Jens Wilke
 public class DefaultBypassCheck implements BypassCheck {
 
@@ -18,7 +22,20 @@ public class DefaultBypassCheck implements BypassCheck {
   private final Map<String, BypassCheck> remoteAddressMap = new HashMap<>();
   private final DetectCrawler detectCrawler;
 
+  /// With the crawler detection of `cfg.detectCrawler()`, or the defaults if it is not set
   public DefaultBypassCheck(BypassConfig cfg) {
+    this(
+        cfg,
+        new DetectCrawler(
+            cfg.detectCrawler() != null
+                ? cfg.detectCrawler()
+                : DetectCrawlerConfig.builder().build()));
+  }
+
+  /// @param detectCrawler the one crawler detection of the deflector, see
+  ///   [Deflector#detectCrawlerConfig]; `cfg.detectCrawler()` is not read
+  public DefaultBypassCheck(BypassConfig cfg, DetectCrawler detectCrawler) {
+    this.detectCrawler = detectCrawler;
     if (cfg.uris() != null) {
       cfg.uris()
           .forEach(
@@ -45,11 +62,6 @@ public class DefaultBypassCheck implements BypassCheck {
         }
       }
     }
-    if (cfg.detectCrawler() != null) {
-      detectCrawler = new DetectCrawler(cfg.detectCrawler());
-    } else {
-      detectCrawler = new DetectCrawler(DetectCrawlerConfig.builder().build());
-    }
   }
 
   @Override
@@ -61,7 +73,7 @@ public class DefaultBypassCheck implements BypassCheck {
         return remoteCheck.allowBypass(channel, request);
       }
     }
-    if (detectCrawler != null && detectCrawler.allowBypass(channel, request)) {
+    if (detectCrawler.allowBypass(channel, request)) {
       return true;
     }
     String uri = request.uri();

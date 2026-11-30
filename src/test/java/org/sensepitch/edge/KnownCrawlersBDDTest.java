@@ -2,6 +2,8 @@ package org.sensepitch.edge;
 
 import static io.netty.handler.codec.http.HttpResponseStatus.FORBIDDEN;
 import static io.netty.handler.codec.http.HttpResponseStatus.OK;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpResponseStatus;
@@ -10,6 +12,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 import net.serenitybdd.junit5.SerenityJUnit5Extension;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -97,6 +100,127 @@ class KnownCrawlersBDDTest {
             .then_the_response_status_is(expectedStatus)
             .then_the_request_crawler_is(expectedCrawler)
             .then_the_request_log_has_crawler_and_bypass(expectedCrawler, expectedBypass);
+  }
+
+  /// Bypass block, tier level and excluded types at `deflector.detectCrawler`, client address, URI,
+  /// expected status, crawler `vendor/list` and bypass reason, `null` for none
+  static Stream<Arguments> scenariosWithBypassBlock() {
+    List<String> none = List.of();
+    BypassConfig uris = BypassConfig.builder().uris(List.of("/public/*")).build();
+    String uriMatch = BypassCheck.REASON_CONFIG_URI_MATCH;
+    return Stream.of(
+        // an excluded type is honoured, also with a bypass block
+        Arguments.of(uris, 1, List.of("ai-search-crawler"), "192.0.2.64", "/", FORBIDDEN, AI, null),
+        // tier 2 above the level stays challenged
+        Arguments.of(uris, 1, none, "198.51.100.1", "/", FORBIDDEN, SEO, null),
+        // raising the level admits it
+        Arguments.of(uris, 2, none, "198.51.100.1", "/", OK, SEO, IP_MATCH),
+        // the bypass block still lets a configured URI through
+        Arguments.of(uris, 1, none, "8.8.8.8", "/public/x", OK, null, uriMatch),
+        // an admitted crawler on a bypass URI is reported as the crawler, it is checked first
+        Arguments.of(uris, 1, none, "192.0.2.1", "/public/x", OK, SEARCH, IP_MATCH),
+        // an excluded crawler on a bypass URI is let through by the URI
+        Arguments.of(
+            uris, 1, List.of("ai-search-crawler"), "192.0.2.64", "/public/x", OK, AI, uriMatch));
+  }
+
+  /// A `bypass` block of the deflector does not bring a crawler detection of its own: the policy
+  /// of `deflector.detectCrawler` decides. Before 2026-11-29 the bypass block added one with the
+  /// defaults, which admitted every tier 1 list whatever `excludeTypes` said.
+  @ParameterizedTest
+  @MethodSource("scenariosWithBypassBlock")
+  void admissionWithABypassBlock(
+      BypassConfig bypass,
+      int admittedTierLevel,
+      List<String> excludeTypes,
+      String clientIp,
+      String uri,
+      HttpResponseStatus expectedStatus,
+      String expectedCrawler,
+      String expectedBypass) {
+    ProxyConfig config = configWithKnownCrawlers(admittedTierLevel, excludeTypes);
+    steps =
+        new CompleteTest.Steps()
+            .given_initialized_proxy_with(withBypass(config, bypass))
+            .given_the_client_address(clientIp)
+            .when_requesting_with_headers("withprotection.com", uri, BROWSER)
+            .then_the_response_status_is(expectedStatus)
+            .then_the_request_crawler_is(expectedCrawler)
+            .then_the_request_log_has_crawler_and_bypass(expectedCrawler, expectedBypass);
+  }
+
+  /// The policy may also be set in `bypass.detectCrawler` alone, it is honoured there
+  @Test
+  void policyInTheBypassBlock() {
+    ProxyConfig base = configWithKnownCrawlers(1, List.of());
+    DeflectorConfig deflector = base.protection().deflector();
+    ProxyConfig config =
+        withDeflector(
+            base,
+            deflector.toBuilder()
+                .detectCrawler(null)
+                .bypass(
+                    BypassConfig.builder()
+                        .uris(List.of("/public/*"))
+                        .detectCrawler(
+                            DetectCrawlerConfig.builder()
+                                .excludeTypes(List.of("ai-search-crawler"))
+                                .build())
+                        .build())
+                .build());
+    steps =
+        new CompleteTest.Steps()
+            .given_initialized_proxy_with(config)
+            .given_the_client_address("192.0.2.64")
+            .when_requesting_with_headers("withprotection.com", "/", BROWSER)
+            .then_the_response_status_is(FORBIDDEN)
+            .then_the_request_log_has_crawler_and_bypass(AI, null);
+    steps.finish_and_check_for_leaks();
+    steps =
+        new CompleteTest.Steps()
+            .given_initialized_proxy_with(config)
+            .given_the_client_address("192.0.2.1")
+            .when_requesting_with_headers("withprotection.com", "/", BROWSER)
+            .then_the_response_status_is(OK)
+            .then_the_request_log_has_crawler_and_bypass(SEARCH, IP_MATCH);
+  }
+
+  /// Two policies would be ambiguous: setting both is refused at startup and on reload, the
+  /// active configuration stays
+  @Test
+  void policyInBothPlacesIsRefused() {
+    ProxyConfig valid = configWithKnownCrawlers(1, List.of());
+    ProxyConfig both =
+        withBypass(
+            valid,
+            BypassConfig.builder()
+                .detectCrawler(DetectCrawlerConfig.builder().admittedTierLevel(2).build())
+                .build());
+    String message =
+        "protection.deflector.detectCrawler and protection.deflector.bypass.detectCrawler are"
+            + " both set, set only one";
+    assertThatThrownBy(() -> new Proxy(both, new RequestLogCapture()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(message);
+    steps = new CompleteTest.Steps().given_initialized_proxy_with(valid);
+    ReloadResult result = steps.proxy.reload(both);
+    assertThat(result.applied()).isFalse();
+    assertThat(result.message()).isEqualTo("Configuration rejected: " + message);
+    steps
+        .given_the_client_address("198.51.100.1")
+        .when_requesting_with_headers("withprotection.com", "/", BROWSER)
+        .then_the_response_status_is(FORBIDDEN);
+  }
+
+  static ProxyConfig withBypass(ProxyConfig config, BypassConfig bypass) {
+    return withDeflector(
+        config, config.protection().deflector().toBuilder().bypass(bypass).build());
+  }
+
+  static ProxyConfig withDeflector(ProxyConfig config, DeflectorConfig deflector) {
+    return config.toBuilder()
+        .protection(config.protection().toBuilder().deflector(deflector).build())
+        .build();
   }
 
   @AfterEach
