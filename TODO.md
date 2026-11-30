@@ -223,10 +223,8 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   the 413 of `maxRequestBodyBytes`) closes the socket while the client may still be sending, so
   the client gets a reset (RFC 9112 section 9.6). Seen on 2026-11-29 on loopback: an 8 MB `POST`
   answered with 308 or 431 fails the client's write every time. Research, measurements and the
-  open choices are in [lingering-close-draft.md](doc/design/lingering-close-draft.md).
-  - A reproducing `*IT` with real sockets: a client that writes an 8 MB body and then reads, to
-    the plain listener's 308 (`PlainHttpListenerIT`) and to a TLS 431; it records today's failed
-    write and is turned around by the next step.
+  open choices are in [lingering-close-draft.md](doc/design/lingering-close-draft.md). The
+  `earlyAnswer...` tests in `PlainHttpListenerIT` record the reset; the next step turns them around.
   - One helper that closes in stages (`shutdownOutput`, reads and drops what follows with reads
     on, closes on the client's FIN or a bound), used by the answers listed in the draft's table,
     with a unit test on a `DuplexChannel` test channel and the simulated clock.

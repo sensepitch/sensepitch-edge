@@ -137,6 +137,28 @@ while response segments are still in flight or being retransmitted, so the loss 
 should be more frequent than on loopback. Clients that stop at the first write error, without
 reading, report a connection error instead of the status. Neither was measured.
 
+### The reproducing tests (2026-11-29)
+
+[PlainHttpListenerIT](../../src/test/java/org/sensepitch/edge/PlainHttpListenerIT.java) records
+the reset with Java sockets on loopback, against the edge started in the test JVM:
+
+- `earlyAnswerResetsAClientStillSending`: a `POST` to the plain listener, the body written in
+  64 kB pieces up to 256 MB, read only afterwards. It asserts that a write fails with an
+  `IOException` before the body is written.
+- `earlyAnswerOnTlsResetsAClientStillSending`: the same on the TLS listener, with a 60 kB header
+  that gets the 431.
+- `earlyAnswerToASmallBodyIsRead`: the control, a 1000 byte body is written and the 308 read.
+
+The status line is checked only when it can be read; the reset may come first. Ten runs of the
+three tests alone passed 10 of 10. With a throwaway print, not committed, the failed write came
+after 2.5 MB on the plain listener in every run and after 0.3 to 0.9 MB on the TLS listener, and
+the 308 and the 431 were read in all 10 runs. The step that closes in stages turns the two
+`earlyAnswer...Resets...` tests around: the write then completes or ends at the byte bound, and
+the status is read.
+
+What the tests do not show: a lost answer, which only the model server showed, and anything
+beyond loopback. Both stay as measured or inferred above.
+
 ## Design decisions
 
 None yet. The options are under "Options for the user" below.
@@ -328,8 +350,9 @@ sources jar there):
 
 - Measured only on Linux loopback; the network case is inferred.
 - Lingering cannot help a client that never reads; it only removes the reset.
-- The reproducing test needs a body larger than the loopback socket buffers. 8 MB was enough on
-  this machine; the kernel's buffer limits on another machine may need more (inferred).
+- The reproducing tests need a body larger than the loopback socket buffers. They try up to
+  256 MB; the write failed after at most 2.5 MB on this machine, so a host with much larger
+  buffers still fails it long before the limit (inferred).
 
 ## Planned improvements
 
