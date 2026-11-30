@@ -7,6 +7,19 @@ need, e.g. a bug or a production requirement. Bugs and robustness issues are nev
 
 - [ ] check position of detect crawler config, see IDEAS
 
+## Match / filter rule for static responses
+
+- [ ] Sensepitch lacks simple match rules, e.g. to block access from certain IPs, UAs, countries, crawlers, etc
+  Example:
+  ````
+  rules:
+    - match:
+        crawler: amazon/amazonbot
+        query-parameter: q
+      respond:
+        status: 403
+  ````
+      
 ## Kubernetes, Gateway API controller
 
 The Gateway API implementation with its Go controller (milestones M1 to M3, plan in
