@@ -143,7 +143,9 @@ client connection: the edge *receives* the HTTP request, the message the client 
   the connection is closed. It is `0`, off, by default.
 - `httpResponseTimeoutSeconds` (default 15): the time from the end of the HTTP request until the
   response starts; then the client gets a `504`.
-- `sendTimeoutSeconds` (default 30): an idle timeout for sending the response.
+- `sendTimeoutSeconds` (default 30): an idle timeout for sending the response. It applies to a
+  `408` of the edge too: before 2026-11-29 a client that did not read its `408` kept the
+  connection open without a timer.
 
 None of them bounds the whole request. Every timeout is counted in
 [`sensepitch_ingress_timeout_total`](#sensepitch_ingress_timeout_totalingressphase).

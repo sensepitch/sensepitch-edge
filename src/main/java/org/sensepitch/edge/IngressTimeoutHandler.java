@@ -70,6 +70,14 @@ import java.util.function.Consumer;
 /// timeout wins.
 /// A response, including an early one, ends it: from then on the timeouts of the response apply.
 ///
+/// With a [DownstreamHandler] in the pipeline, a 408 is its [DownstreamHandler#completeWithError]:
+/// the upstream, which may already have the head and a part of the body, is dropped before the 408
+/// is written, so a response it sends while the write is pending, e.g. to a slow client, cannot
+/// follow the 408 on the wire. The 408 then passes this handler like any response, so a client
+/// that does not read it is closed after the send timeout, counted with [#SEND_BODY_IDLE]; the
+/// outcome stays the 408's. Without a [DownstreamHandler], which `SiteSelector` adds per request,
+/// e.g. while a new connection waits for its first request, the 408 is written from here.
+///
 /// A connection has at most one scheduled timer task at a time, due at the nearest event. A
 /// received part only records its time; when the task runs early, it schedules itself again for
 /// the remaining delay, so a fast stream of parts costs no scheduling.
@@ -189,10 +197,19 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
   }
 
   /// Counts a receive timeout of the phase, then answers 408 and closes the connection. Used by
-  /// the timeouts that end an exchange whose HTTP request the client did not send in time.
+  /// the timeouts that end an exchange whose HTTP request the client did not send in time. With a
+  /// [DownstreamHandler] in the pipeline the 408 is its [DownstreamHandler#completeWithError], see
+  /// the class doc.
   private void answerRequestTimeout(ChannelHandlerContext ctx, String phase) {
     proxyMetrics.countTimeout(ctx, phase);
     RequestLoggingHandler.reportOutcome(ctx, RequestOutcome.REQUEST_TIMEOUT);
+    ChannelHandlerContext exchange = ctx.pipeline().context(DownstreamHandler.class);
+    if (exchange != null) {
+      // drops the upstream before the 408 is written, so no upstream response can follow it
+      ((DownstreamHandler) exchange.handler())
+          .completeWithError(exchange, HttpResponseStatus.REQUEST_TIMEOUT);
+      return;
+    }
     FullHttpResponse response =
         new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.REQUEST_TIMEOUT);
     response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);

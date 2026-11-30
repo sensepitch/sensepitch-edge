@@ -31,13 +31,16 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.AbstractScheduledEventExecutor;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.MockTicker;
 import io.netty.util.concurrent.Promise;
 import java.lang.reflect.Field;
 import java.net.ConnectException;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
@@ -783,6 +786,151 @@ class TimeoutsTest {
     assertThat(ingressChannel.isActive()).isFalse();
     assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
     assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(0);
+  }
+
+  /// A slow client: the 408 of a stalled body is still being written when the upstream, which got
+  /// the head and a part of the body, answers. The upstream is dropped before the 408 is written,
+  /// so its response does not follow the 408 on the wire, for the idle and for the total body
+  /// timeout. The connection is closed once the 408 is written.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void upstreamResponseDuringThe408WriteIsNotForwarded(boolean total) {
+    HeldWrites held = startStalledBody();
+    if (total) {
+      trickle(2);
+      ticker.advance(6, SECONDS);
+      rattle();
+      ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(BODY)));
+      ticker.advance(1, SECONDS);
+    } else {
+      ticker.advance(10, SECONDS);
+    }
+    rattle();
+    assertThat(held.promises).hasSize(1);
+    boolean upstreamOpenDuringThe408 = upstreamChannel.isOpen();
+    upstreamChannel.pipeline().fireChannelRead(emptyLengthResponse());
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    held.complete();
+    rattle();
+    assertOnlyResponse(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(upstreamOpenDuringThe408).isFalse();
+    String phase = total ? RECEIVE_BODY_TOTAL : RECEIVE_BODY_IDLE;
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, phase)).isEqualTo(1);
+    assertThat(
+            timeouts(
+                SanitizeHostHandler.MISSING_HOST, total ? RECEIVE_BODY_IDLE : RECEIVE_BODY_TOTAL))
+        .isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(0);
+    assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.REQUEST_TIMEOUT);
+    assertOutcomeCount(RequestOutcome.REQUEST_TIMEOUT, 1);
+    assertThat(scheduledTasks()).isZero();
+  }
+
+  /// Before the site of the first request is selected the pipeline has no [DownstreamHandler]
+  /// (`SiteSelector` adds it per request), so the 408 of a connection that sends no request is
+  /// written by [IngressTimeoutHandler] itself
+  @Test
+  public void requestTimeoutWithoutDownstreamHandler() {
+    ingressChannel.close();
+    ingressChannel =
+        EmbeddedChannel.builder()
+            .ticker(ticker)
+            .handlers(
+                TestTls.HANDLER,
+                new RequestLoggingHandler(proxyMetrics, requestLog),
+                new IngressTimeoutHandler(cfg, proxyMetrics),
+                new ExceptionHandler(proxyMetrics))
+            .build();
+    ticker.advance(10, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertOnlyResponse(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(1);
+    assertThat(scheduledTasks()).isZero();
+  }
+
+  /// A 408 that a client does not read is bounded by the send timeout like any response: the
+  /// connection is closed after it, counted as a send timeout, and the outcome stays the 408's
+  @Test
+  public void unread408IsBoundedBySendTimeout() {
+    HeldWrites held = startStalledBody();
+    ticker.advance(10, SECONDS);
+    rattle();
+    assertThat(held.promises).hasSize(1);
+    ticker.advance(19, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertOnlyResponse(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(1);
+    assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.REQUEST_TIMEOUT);
+    assertOutcomeCount(RequestOutcome.REQUEST_TIMEOUT, 1);
+    assertThat(scheduledTasks()).isZero();
+    held.complete();
+  }
+
+  /// Holds the writes of the client and sends the head and one part of a chunked body, so the
+  /// upstream is connected and got the head. The upstream forwards its responses to the client
+  /// as [ForwardHandler] does in production.
+  private HeldWrites startStalledBody() {
+    HeldWrites held = new HeldWrites();
+    ingressChannel.pipeline().addFirst(held);
+    ingressChannel.writeInbound(requestWithBody("/no-response", true));
+    rattle();
+    ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(BODY)));
+    rattle();
+    assertThat(upstreamChannel.isOpen()).isTrue();
+    upstreamChannel
+        .pipeline()
+        .addLast(new ForwardHandler(ingressChannel, proxyMetrics, "upstream"));
+    return held;
+  }
+
+  /// Reads the outbound messages of the client: exactly one response, with `Connection: close`
+  private void assertOnlyResponse(HttpResponseStatus status) {
+    List<HttpResponse> responses = new ArrayList<>();
+    for (Object msg; (msg = ingressChannel.readOutbound()) != null; ) {
+      if (msg instanceof HttpResponse response) {
+        responses.add(response);
+      }
+      ReferenceCountUtil.release(msg);
+    }
+    assertThat(responses).extracting(HttpResponse::status).containsExactly(status);
+    assertThat(responses.get(0).headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
+  }
+
+  /// Passes every write on but completes its promise only in [#complete()], like a client that
+  /// reads slowly: the bytes are queued, the write is not done yet
+  static class HeldWrites extends ChannelOutboundHandlerAdapter {
+
+    final List<ChannelPromise> promises = new ArrayList<>();
+    private ChannelHandlerContext ctx;
+
+    @Override
+    public void handlerAdded(ChannelHandlerContext ctx) {
+      this.ctx = ctx;
+    }
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+      promises.add(promise);
+      ctx.write(msg);
+    }
+
+    /// Completes the held writes in their order, within a flush of the channel as writes to a
+    /// socket do
+    void complete() {
+      List<ChannelPromise> held = List.copyOf(promises);
+      promises.clear();
+      ChannelPromise flushed = ctx.newPromise();
+      flushed.addListener(future -> held.forEach(ChannelPromise::trySuccess));
+      ctx.writeAndFlush(Unpooled.EMPTY_BUFFER, flushed);
+    }
   }
 
   /// The total body timeout is off by default, and a negative value is rejected

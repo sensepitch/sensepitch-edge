@@ -172,3 +172,13 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   `IngressTimeoutHandler`'s own context in front of `DownstreamHandler` and very likely has the
   same window (inferred, not reproduced). Operators, medium importance. From the
   `drop-upstream-before-body-413` turn, 2026-11-29.
+- Reproduced and fixed the `408` window that the `drop-upstream-before-body-413` turn inferred:
+  with the `408` of a stalled body (`receive_body_idle` or `receive_body_total`) still being
+  written, the upstream's `200` was forwarded after it (seen in
+  `TimeoutsTest.upstreamResponseDuringThe408WriteIsNotForwarded` on ea1b05a, `408` followed by
+  `200`). `IngressTimeoutHandler#answerRequestTimeout` now ends the exchange through
+  `DownstreamHandler#completeWithError`, as the `400` and `413` branches do; the `receive_body_rate`
+  `408` of `claude-private/minimum-receive-body-rate` goes through the same method. The same test
+  run showed that a `408` the client did not read was never closed; it now passes the send
+  timeout. Operators, medium importance. From the `drop-upstream-before-body-408` turn,
+  2026-11-29.
