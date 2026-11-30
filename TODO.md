@@ -196,7 +196,6 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   and its compatibility note are an entry of the
   [implementation plan](doc/design/slow-client-protection-draft.md#implementation-plan); open
   values are marked `[ ]` there and settled when the step starts.
-  - Entry 1: a receive timeout on the plain HTTP listener, which has no timer today.
   - Entries 3 and 5: bound a slow upload. `receiveBodyTimeoutSeconds` on by default, and a minimum
     receive body rate of 500 bytes/s after 20 s, phase `receive_body_rate`.
   - Entries 6 and 7: an optional `maxRequestBodyBytes`, then refuse a body in `GET`, `HEAD` and

@@ -50,8 +50,9 @@ The connection to the upstream is a separate matter, see
 ```text
 TCP listen.httpPort (80)
   └── HttpServerCodec
-      └── HttpToHttpsRedirectHandler: 308 to https, or 400; connection closed
-          (later: ACME HTTP-01 challenge)
+      └── PlainHttpReceiveTimeoutHandler: 408 when the head is late; connection closed
+          └── HttpToHttpsRedirectHandler: 308 to https, or 400; connection closed
+              (later: ACME HTTP-01 challenge)
 
 TCP listen.httpsPort (443)
   └── [Ja4Handler, reads the ClientHello]
@@ -132,7 +133,10 @@ which answers every request with a `308` to the same resource on HTTPS, or a `40
 usable host, and closes the connection. It shares no handler with
 [`Proxy#addHttpHandlers`](../../src/main/java/org/sensepitch/edge/Proxy.java), so no site, route,
 protection or upstream is reachable in plaintext, whatever the configuration says. The redirect
-happens before anything else looks at the request.
+happens before anything else looks at the request. A head that is not complete within
+`listen.connection.receiveTimeoutSeconds` from accept is answered with `408` by
+[`PlainHttpReceiveTimeoutHandler`](../../src/main/java/org/sensepitch/edge/PlainHttpReceiveTimeoutHandler.java),
+counted in `sensepitch_ingress_timeout_total` with `ingress` `nil_host` and phase `receive_head`.
 
 The redirect is only given for a host the edge serves: the handler matches the normalized `Host`
 against the known hosts like

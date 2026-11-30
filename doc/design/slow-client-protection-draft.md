@@ -33,7 +33,7 @@ A summary of "Implementation plan"; the reasons are in "Design decisions" and in
 
 | # | What it adds | Status | Still open |
 | --- | --- | --- | --- |
-| 1 | a receive timeout on the plain HTTP listener | to do | the `ingress` label value, `NIL_HOST` or a value of its own |
+| 1 | a receive timeout on the plain HTTP listener | done 2026-11-29, label `nil_host` | a label value of its own for the plain listener, `[ ]` |
 | 2 | `maxInitialLineLength` and `maxHeaderSize` configurable | done 2026-11-28 | nothing |
 | 3 | `receiveBodyTimeoutSeconds` on by default | to do | the value, e.g. 300 s |
 | 4 | the counter `sensepitch_ingress_timeout` with `receive_*` and `send_*` phases, `receive_body_idle` apart from the head | done 2026-11-29 | nothing |
@@ -201,7 +201,7 @@ connection". "Today" is read from the code. The planned bound refers to the entr
 | Idle after the handshake, or an idle keep-alive connection | a socket, the TLS state | 22-24 KB | `receiveTimeoutSeconds` (30 s) | A: stays `receiveTimeoutSeconds` |
 | Partial TLS record: one record sent without its last byte | a socket, the TLS state, the record | 51-54 KB | `receiveTimeoutSeconds` (30 s) | A: stays `receiveTimeoutSeconds` |
 | **Slowloris**: the head trickled, e.g. one header line at a time | a socket, the TLS state, the partial head | 37-41 KB | `receiveTimeoutSeconds` from accept or from the previous response, total | A: stays `receiveTimeoutSeconds` |
-| Slowloris on the plain HTTP listener | a socket, the partial head | not measured | nothing | entry 1 |
+| Slowloris on the plain HTTP listener | a socket, the partial head | not measured | `receiveTimeoutSeconds` from accept, total (entry 1, done) | unchanged |
 | Slow POST (R.U.D.Y.): a body announced and trickled | in addition an upstream connection | not measured | `receiveTimeoutSeconds` idle; `receiveBodyTimeoutSeconds` off | entries 3 and 5 |
 | Oversized head | the decoder buffer | up to the limits | 414 and 431 at 4096 and 8192 bytes | entry 2 (done) |
 | Oversized body | upstream and its storage | not measured | streamed with backpressure, no limit | entry 6 |
@@ -565,8 +565,8 @@ test. The tests are proposals, nothing here was run.
   instead of `first_request` or `keep_alive`, and a write timeout is counted as `send_body_idle`.
   Dashboards and alerts on the counter must change (entry 4).
 - A body in a `GET`, `HEAD` or `DELETE` request is refused (entry 7).
-- The plain HTTP listener closes a connection that does not send a complete head in time; today it
-  stays open (entry 1).
+- Done on 2026-11-29: the plain HTTP listener closes a connection that does not send a complete
+  head in time with a 408; before, it stayed open (entry 1). The README has the note.
 - Not incompatible: the decoder limit keys keep Netty's defaults (entry 2), `maxRequestBodyBytes`
   is off by default (entry 6).
 
@@ -581,7 +581,7 @@ calls `ConnectionConfig.builder()`, e.g. `TimeoutsTest`, gets `0` for every key 
 
 | # | Entry | Changes defaults or labels | Waits for |
 | --- | --- | --- | --- |
-| 1 | receive timeout on the plain HTTP listener | closes stalled connections | nothing |
+| 1 | receive timeout on the plain HTTP listener, done 2026-11-29 | closes stalled connections | nothing |
 | 2 | configurable header and request line limits | no | nothing |
 | 3 | `receiveBodyTimeoutSeconds` on by default | default | the value |
 | 4 | timeout counter and phase names, done 2026-11-29 | metric name, labels | nothing |
@@ -597,6 +597,16 @@ Entry 4 renamed the counter and all its phases at once, so dashboards changed on
 landed first.
 
 ### 1. A receive timeout on the plain HTTP listener
+
+Implemented on 2026-11-29: `PlainHttpReceiveTimeoutHandler`, installed by
+`Proxy#addPlainHttpHandlers` after the codec, schedules one task at accept and cancels it on the
+head or the close; the `ingress` label is `nil_host`. Tested in `PlainHttpReceiveTimeoutTest` (no
+byte, a trickled head, a head in time, a close before the timeout). The open choice:
+
+- [ ] a label value of its own for the plain listener instead of `nil_host`, which also counts
+  TLS connections that time out before the client sent its first bytes
+
+The description below is the state before.
 
 Read from the code, not measured: `Proxy.bindPlainHttpListener` builds the pipeline from
 `TrackIngressConnectionsHandler`, `HttpServerCodec` and `HttpToHttpsRedirectHandler`, which

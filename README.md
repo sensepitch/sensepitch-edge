@@ -136,7 +136,8 @@ client connection: the edge *receives* the HTTP request, the message the client 
 - `receiveTimeoutSeconds` (default 30): the head of the HTTP request has no timeout of its own,
   the wait for it and receiving it are one total of this time, from the connection or from the
   end of the previous response. For the body it is an idle timeout: every part of the body moves
-  it, so it does not bound a slow upload.
+  it, so it does not bound a slow upload. The plain HTTP listener (`listen.httpPort`) bounds the
+  head the same way, from the connection, and answers `408`.
 - `receiveBodyTimeoutSeconds`: the total time to receive the body, counted from the complete head;
   a client that has not sent the whole body by then, and has no response yet, gets a `408` and
   the connection is closed. It is `0`, off, by default.
@@ -151,6 +152,10 @@ Renamed on 2026-11-29, change existing configurations and environment variables:
 `readTimeoutSeconds` is `receiveTimeoutSeconds`, `writeTimeoutSeconds` is `sendTimeoutSeconds`,
 `requestTimeoutSeconds` is `receiveBodyTimeoutSeconds` and `responseTimeoutSeconds` is
 `httpResponseTimeoutSeconds`.
+
+Since 2026-11-29 the plain HTTP listener closes a connection that does not send a complete head
+within `receiveTimeoutSeconds`, with a `408`; before, such a connection stayed open until the edge
+stopped.
 
 `maxInitialLineLength` (default 4096 bytes) and `maxHeaderSize` (default 8192 bytes, all header
 lines together) limit the request head on both listeners. On the TLS listener a longer request line
@@ -284,7 +289,7 @@ Timeouts of the client connection, by `ingress` and `phase`, see
 | Phase | The client did not … in time |
 | --- | --- |
 | `receive_handshake` | complete the TLS handshake; the connection is closed without a response |
-| `receive_head` | send the head of the HTTP request, answered with `408`; also counts idle keep-alive connections and preconnects |
+| `receive_head` | send the head of the HTTP request, answered with `408`; also counts idle keep-alive connections, preconnects and the plain HTTP listener, as `ingress` `nil_host` |
 | `receive_body_idle` | send the next part of the body (`receiveTimeoutSeconds`) |
 | `receive_body_total` | send the whole body (`receiveBodyTimeoutSeconds`) |
 | `receive_after_send` | send the rest of the body after an early response, the connection is closed |

@@ -495,7 +495,8 @@ public class Proxy implements ProxyContext {
 
   /// Binds the plain HTTP listener when [ListenConfig#httpPort()] is set, reusing the accept
   /// group of the HTTPS listener, and publishes it as [#httpServerChannel]. The listener only
-  /// answers with an HTTPS redirect, see [HttpToHttpsRedirectHandler].
+  /// answers with an HTTPS redirect, see [HttpToHttpsRedirectHandler], or a 408, see
+  /// [PlainHttpReceiveTimeoutHandler].
   private void bindPlainHttpListener(String addr) throws InterruptedException {
     int httpPort = config.listen().httpPort();
     if (httpPort == 0) {
@@ -526,10 +527,12 @@ public class Proxy implements ProxyContext {
             .setMaxHeaderSize(connectionConfig.maxHeaderSize()));
   }
 
-  /// Tracks a plain HTTP connection and installs the codec and [HttpToHttpsRedirectHandler].
+  /// Tracks a plain HTTP connection and installs the codec, [PlainHttpReceiveTimeoutHandler] and
+  /// [HttpToHttpsRedirectHandler].
   void addPlainHttpHandlers(ChannelPipeline pipeline) {
     pipeline.addLast(trackIngressConnectionsHandler);
     pipeline.addLast(newHttpServerCodec());
+    pipeline.addLast(new PlainHttpReceiveTimeoutHandler(connectionConfig, metrics));
     pipeline.addLast(
         new HttpToHttpsRedirectHandler(
             config.listen().httpsPort(), () -> state.knownHosts(), metrics));
