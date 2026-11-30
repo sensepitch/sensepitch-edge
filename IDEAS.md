@@ -25,11 +25,6 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   only `ReleasedListsKnownCrawlerIpLookup` uses now that the embedded crawler lists are gone; a
   trie typed by the feed would avoid the label strings. Maintainers, low importance, a cleanup without
   operator effect. From the `remove-embedded-crawler-ip-lists` turn, 2026-11-28.
-- An unparsable number in the configuration, e.g. `maxHeaderSize: abc`, fails with the
-  `NumberFormatException` of `Integer.valueOf` in `RecordConstructor`, without record or line,
-  and its message contains the value (read in the code, not tested); a refusal by a record's
-  compact constructor already names the record and line. Operators, low importance. From the
-  `unwrap-config-validation-errors` turn, 2026-11-29.
 - The deflector detects crawlers by default only when it has a `bypass` block: without one and
   without `detectCrawler`, neither a listed `User-Agent` nor an admitted IP list bypasses, while
   adding an unrelated `bypass.uris` turns detection on with the defaults. A deflector could always
@@ -57,3 +52,8 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   code and the Gateway API path match, not tested). The same `"/".equals(request.uri())` check
   decides the bare-host redirect, see `doc/design/www-redirect-draft.md`. Operators, low
   importance. From the `www-redirect-path-research` turn, 2026-11-29.
+- Read a flag from an environment variable with the words of the YAML (`yes`, `no`, `true`,
+  `false`, `on`, `off`) and refuse any other: `EnvInjector` uses `Boolean.parseBoolean`, so
+  `..._ENABLE=yes` or `=on` is silently `false`, while `enable: yes` in YAML is `true`, and a typo
+  passes unnoticed. A behaviour change for a setup that relies on it. Operators, low importance.
+  From the `name-record-for-unparsable-config-values` turn, 2026-11-30.

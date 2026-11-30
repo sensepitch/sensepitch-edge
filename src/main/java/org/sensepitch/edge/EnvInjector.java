@@ -67,7 +67,7 @@ public class EnvInjector {
         if (envValue == null) {
           continue;
         }
-        value = parseValue(envValue, paramType);
+        value = parseValue(envName, envValue, paramType);
       }
       try {
         method.invoke(targetBuilder, value);
@@ -109,7 +109,7 @@ public class EnvInjector {
           if (value == null) {
             break;
           }
-          list.add(parseValue(value, targetType));
+          list.add(parseValue(indexPrefix, value, targetType));
         }
       }
     }
@@ -185,11 +185,25 @@ public class EnvInjector {
     return sb.toString();
   }
 
-  private static Object parseValue(String str, Class<?> type) {
+  /// A number that cannot be parsed fails with an [IllegalArgumentException] naming the variable,
+  /// without cause: the exception of the parser repeats the value, which may be a secret
+  ///
+  /// @param envName the name of the variable, for the message
+  private static Object parseValue(String envName, String str, Class<?> type) {
     if (type == int.class || type == Integer.class) {
-      return Integer.parseInt(str);
+      try {
+        return Integer.parseInt(str);
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException(
+            "Env var " + envName + " " + RecordConstructor.INT_EXPECTED);
+      }
     } else if (type == long.class || type == Long.class) {
-      return Long.parseLong(str);
+      try {
+        return Long.parseLong(str);
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException(
+            "Env var " + envName + " " + RecordConstructor.LONG_EXPECTED);
+      }
     } else if (type == boolean.class || type == Boolean.class) {
       return Boolean.parseBoolean(str);
     } else if (type == String.class) {

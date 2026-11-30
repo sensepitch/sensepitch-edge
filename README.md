@@ -908,6 +908,14 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
   setting refuses is reported with the setting's record, the line of its block and the reason, e.g.
   `Invalid ConnectionConfig in line 3: maxHeaderSize must be at least 1, was 0`, never with the
   value of another key; set by environment variables, the variable prefix replaces the line.
+  Fixed on 2026-11-30: a value that cannot be read as its setting's type, e.g. `maxHeaderSize:
+  8k`, a number out of range, an unknown word for a flag or a block where a single value
+  belongs, is reported the same way, with the line of the value and without it, e.g. `Invalid
+  ConnectionConfig in line 4: maxHeaderSize must be a whole number from -2147483648 to
+  2147483647`. Before, the message repeated the value, which may be a secret, and named neither
+  the setting nor the line. An unparsable number in an environment variable names the variable,
+  `Env var SENSEPITCH_EDGE_..._MAX_HEADER_SIZE must be a whole number ...`. An unknown key names
+  its line, `Unknown parameter in ConnectionPoolConfig in line 5: maxSize`. No migration step.
 - **Log:** a reload logs the configuration changes as a diff, and added, changed or removed
   certificates with subject, serial and expiry.
 

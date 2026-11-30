@@ -25,11 +25,27 @@ import org.yaml.snakeyaml.nodes.Tag;
 /// A value a record refuses in its compact constructor fails the loading with an
 /// [IllegalArgumentException] that names the record, the line of its mapping and the record's own
 /// reason, see [#build(Object, String)]; never the value of the YAML, which may be a secret.
+///
+/// A value that cannot be read as the type of its key, e.g. `maxHeaderSize: abc`, a number out of
+/// the range of the type, an unknown word for a flag, or a mapping where a single value belongs,
+/// fails the same way: `Invalid <record> in line <line of the value>: <key> must be ...`. That
+/// failure has no cause: the exception of the number parser repeats the value, and a failed
+/// reload logs the whole chain of causes.
 public class RecordConstructor {
 
   private RecordConstructor() {}
 
   private static final Map<String, Boolean> BOOL_VALUES = new HashMap<>();
+
+  /// What an `int` setting must be, also for [org.sensepitch.edge.EnvInjector]
+  public static final String INT_EXPECTED =
+      "must be a whole number from " + Integer.MIN_VALUE + " to " + Integer.MAX_VALUE;
+
+  /// What a `long` setting must be, also for [org.sensepitch.edge.EnvInjector]
+  public static final String LONG_EXPECTED =
+      "must be a whole number from " + Long.MIN_VALUE + " to " + Long.MAX_VALUE;
+
+  static final String BOOLEAN_EXPECTED = "must be one of yes, no, true, false, on, off";
 
   static {
     BOOL_VALUES.put("yes", Boolean.TRUE);
@@ -51,10 +67,7 @@ public class RecordConstructor {
       return (T) constructRecord((Class<? extends Record>) targetType, mappingNode, environment);
     }
     // the value is not part of the message, it may be a secret in the old scalar form
-    String found =
-        node == null
-            ? "nothing"
-            : "a " + node.getNodeId() + " in line " + (node.getStartMark().getLine() + 1);
+    String found = node == null ? "nothing" : "a " + node.getNodeId() + " in line " + line(node);
     throw new IllegalArgumentException(
         "Cannot construct record of type "
             + targetType.getName()
@@ -94,28 +107,33 @@ public class RecordConstructor {
       Object builder = builder(recordClass, environment);
       if (node instanceof MappingNode mappingNode) {
         for (NodeTuple t : mappingNode.getValue()) {
-          String key = scalarValue(t.getKeyNode());
+          String key = keyOf(recordClass, t.getKeyNode());
           Node valueNode = t.getValueNode();
           Method setMethod = findMethod(builder.getClass(), key);
           if (setMethod == null) {
             throw new IllegalArgumentException(
-                "Unknown parameter in " + recordClass.getSimpleName() + ": " + key);
+                "Unknown parameter in "
+                    + recordClass.getSimpleName()
+                    + " in line "
+                    + line(t.getKeyNode())
+                    + ": "
+                    + key);
           }
           // an empty value, e.g. `null` in the dumped configuration, keeps the default
           if (Tag.NULL.equals(valueNode.getTag())) {
             continue;
           }
           Type type = setMethod.getGenericParameterTypes()[0];
-          Object value = createValueObject(type, valueNode, environment);
+          Object value;
+          try {
+            value = createValueObject(type, valueNode, environment);
+          } catch (ValueRefused refused) {
+            throw invalidValue(recordClass, key, refused);
+          }
           setMethod.invoke(builder, value);
         }
       }
-      return build(
-          builder,
-          "Invalid "
-              + recordClass.getSimpleName()
-              + " in line "
-              + (node.getStartMark().getLine() + 1));
+      return build(builder, "Invalid " + recordClass.getSimpleName() + " in line " + line(node));
     } catch (ReflectiveOperationException e) {
       throw new RuntimeException(e);
     }
@@ -145,17 +163,29 @@ public class RecordConstructor {
     if (type.equals(String.class)) {
       return scalarValue(node);
     } else if (type.equals(int.class)) {
-      return Integer.valueOf(scalarValue(node));
+      try {
+        return Integer.valueOf(scalarValue(node));
+      } catch (NumberFormatException e) {
+        throw new ValueRefused(node, INT_EXPECTED);
+      }
     } else if (type.equals(long.class) || type.equals(Long.class)) {
-      return Long.valueOf(scalarValue(node));
+      try {
+        return Long.valueOf(scalarValue(node));
+      } catch (NumberFormatException e) {
+        throw new ValueRefused(node, LONG_EXPECTED);
+      }
     } else if (type.equals((boolean.class))) {
-      return BOOL_VALUES.get((scalarValue(node).toLowerCase()));
+      Boolean flag = BOOL_VALUES.get((scalarValue(node).toLowerCase()));
+      if (flag == null) {
+        throw new ValueRefused(node, BOOLEAN_EXPECTED);
+      }
+      return flag;
     } else if (type instanceof ParameterizedType) {
       ParameterizedType parameterizedType = (ParameterizedType) type;
       Class<?> owner = (Class<?>) parameterizedType.getRawType();
       if (List.class.isAssignableFrom(owner)) {
         if (!(node instanceof SequenceNode sequenceNode)) {
-          throw new IllegalArgumentException("Sequence expected");
+          throw new ValueRefused(node, "must be a sequence");
         }
         Type elementType = parameterizedType.getActualTypeArguments()[0];
         List<Object> list = new ArrayList<>();
@@ -165,7 +195,7 @@ public class RecordConstructor {
         return list;
       } else if (Map.class.isAssignableFrom(owner)) {
         if (!(node instanceof MappingNode mappingNode)) {
-          throw new IllegalArgumentException("Mapping expected");
+          throw new ValueRefused(node, "must be a mapping");
         }
         Type elementType = parameterizedType.getActualTypeArguments()[1];
         Map<String, Object> map = new LinkedHashMap<>();
@@ -197,6 +227,49 @@ public class RecordConstructor {
   }
 
   static String scalarValue(Node n) {
-    return ((ScalarNode) n).getValue();
+    if (n instanceof ScalarNode scalar) {
+      return scalar.getValue();
+    }
+    throw new ValueRefused(n, "must be a single value, found a " + n.getNodeId());
+  }
+
+  /// @return the key of a setting, a key that is no single value is refused like a value
+  private static String keyOf(Class<? extends Record> recordClass, Node keyNode) {
+    try {
+      return scalarValue(keyNode);
+    } catch (ValueRefused refused) {
+      throw invalidValue(recordClass, "a key", refused);
+    }
+  }
+
+  /// The failure of the class doc, without cause
+  private static IllegalArgumentException invalidValue(
+      Class<? extends Record> recordClass, String key, ValueRefused refused) {
+    return new IllegalArgumentException(
+        "Invalid "
+            + recordClass.getSimpleName()
+            + " in line "
+            + line(refused.node)
+            + ": "
+            + key
+            + " "
+            + refused.getMessage());
+  }
+
+  /// @return the line of the node in the YAML, counted from 1
+  private static int line(Node node) {
+    return node.getStartMark().getLine() + 1;
+  }
+
+  /// A value of the YAML that cannot be read as the type of its key. The record whose key it is
+  /// turns it into the [IllegalArgumentException] of the class doc.
+  static final class ValueRefused extends RuntimeException {
+    final transient Node node;
+
+    /// @param expected what the value must be, e.g. `must be a mapping`, never the value itself
+    ValueRefused(Node node, String expected) {
+      super(expected, null, false, false);
+      this.node = node;
+    }
   }
 }

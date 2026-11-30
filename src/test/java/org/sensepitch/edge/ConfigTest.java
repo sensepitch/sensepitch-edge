@@ -185,6 +185,97 @@ public class ConfigTest {
         .hasMessageNotContaining("top-secret");
   }
 
+  /// A value that cannot be read as the type of its key names the record, the line of the value
+  /// and the key, never the value; and has no cause, whose message would repeat the value
+  @Test
+  public void unreadableValueNamesRecordLineAndKeyNotTheValue() {
+    String record = "Invalid AllFieldTypesConfig in line 2: ";
+    String intExpected = "must be a whole number from -2147483648 to 2147483647";
+    assertRefused("text: x\nnumber: secret12\n", "secret12", record + "number " + intExpected);
+    assertRefused("text: x\nnumber: 3000000000\n", "3000000000", record + "number " + intExpected);
+    String longExpected = "must be a whole number from -9223372036854775808 to 9223372036854775807";
+    assertRefused("text: x\nlongNumber: 5e9\n", "5e9", record + "longNumber " + longExpected);
+    assertRefused(
+        "text: x\nlongNumber: 99999999999999999999\n",
+        "99999999999999999999",
+        record + "longNumber " + longExpected);
+    assertRefused(
+        "text: x\nflag: secretly\n",
+        "secretly",
+        record + "flag must be one of yes, no, true, false, on, off");
+  }
+
+  /// A mapping or a sequence where a single value, a sequence or a mapping belongs is refused
+  /// like an unreadable value, also for an element of a list and for a key
+  @Test
+  public void wronglyShapedValueNamesRecordLineAndKey() {
+    assertRefused(
+        "number: 1\ntext:\n  secret: s3cr3t\n",
+        "s3cr3t",
+        "Invalid AllFieldTypesConfig in line 3: text must be a single value, found a mapping");
+    assertRefused(
+        "texts:\n  - one\n  - [s3cr3t]\n",
+        "s3cr3t",
+        "Invalid AllFieldTypesConfig in line 3: texts must be a single value, found a sequence");
+    assertRefused(
+        "number: 1\n? [s3cr3t]\n: 1\n",
+        "s3cr3t",
+        "Invalid AllFieldTypesConfig in line 2: a key must be a single value, found a sequence");
+    assertRefused(
+        "texts: s3cr3t\n",
+        "s3cr3t",
+        "Invalid AllFieldTypesConfig in line 1: texts must be a sequence");
+    assertRefused(
+        "labels: s3cr3t\n",
+        "s3cr3t",
+        "Invalid AllFieldTypesConfig in line 1: labels must be a mapping");
+  }
+
+  private static void assertRefused(String yaml, String value, String message) {
+    Node root = new Yaml().compose(new StringReader(yaml));
+    assertThatThrownBy(() -> RecordConstructor.construct(AllFieldTypesConfig.class, root))
+        .isExactlyInstanceOf(IllegalArgumentException.class)
+        .hasMessage(message)
+        .hasNoCause()
+        .hasMessageNotContaining(value);
+  }
+
+  /// The production loading names the nested record of the unreadable value
+  @Test
+  public void unreadableNumberInNestedRecord() {
+    assertThatThrownBy(
+            () ->
+                Main.parseConfig(
+                    "listen:\n  connection:\n    receiveTimeoutSeconds: 5\n"
+                        + "    maxHeaderSize: 8k\n"))
+        .isExactlyInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            "Invalid ConnectionConfig in line 4: maxHeaderSize must be a whole number from "
+                + "-2147483648 to 2147483647")
+        .hasNoCause();
+  }
+
+  /// A number in an environment variable that cannot be parsed names the variable, not the value
+  @Test
+  public void unreadableNumberInEnvironment() {
+    assertThatThrownBy(
+            () ->
+                EnvInjector.injectFromEnv(
+                    "XX_", Map.of("XX_NUMBER", "secret12"), AllFieldTypesConfig.builder()))
+        .isExactlyInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Env var XX_NUMBER must be a whole number from -2147483648 to 2147483647")
+        .hasNoCause();
+    assertThatThrownBy(
+            () ->
+                EnvInjector.injectFromEnv(
+                    "XX_", Map.of("XX_LONG_NUMBER", "5e9"), AllFieldTypesConfig.builder()))
+        .isExactlyInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            "Env var XX_LONG_NUMBER must be a whole number from -9223372036854775808 to "
+                + "9223372036854775807")
+        .hasNoCause();
+  }
+
   /// A record refusing a value set by an environment variable names the record and the prefix of
   /// its variables, at startup without a configuration file
   @Test
@@ -354,7 +445,7 @@ public class ConfigTest {
         """;
     IllegalArgumentException ex =
         assertThrows(IllegalArgumentException.class, () -> Main.parseConfig(yaml));
-    assertThat(ex).hasMessageContaining("Unknown parameter in ConnectionPoolConfig: maxSize");
+    assertThat(ex).hasMessage("Unknown parameter in ConnectionPoolConfig in line 5: maxSize");
   }
 
   /// The head size limits of `listen.connection` default to Netty's values, also when only some
@@ -476,14 +567,14 @@ public class ConfigTest {
         assertThrows(
             IllegalArgumentException.class,
             () -> Main.parseConfig("listen:\n  hosts:\n    a: b\n"));
-    assertThat(ex).hasMessageContaining("Sequence expected");
+    assertThat(ex).hasMessage("Invalid ListenConfig in line 3: hosts must be a sequence");
   }
 
   @Test
   public void mapExpected() {
     IllegalArgumentException ex =
         assertThrows(IllegalArgumentException.class, () -> Main.parseConfig("sites:\n  - a\n"));
-    assertThat(ex).hasMessageContaining("Mapping expected");
+    assertThat(ex).hasMessage("Invalid ProxyConfig in line 2: sites must be a mapping");
   }
 
   @Test
