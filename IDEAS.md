@@ -105,3 +105,11 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   fails with the `NumberFormatException` of `Integer.valueOf`, without record or line, and its
   message contains the value (read in the code, not tested). Operators, low importance. From the
   `unwrap-config-validation-errors` turn, 2026-11-29.
+- Found and fixed: the shutdown drain did not reach the plain HTTP listener. Its connections are
+  tracked by `TrackIngressConnectionsHandler`, but only `IngressTimeoutHandler` of the TLS
+  pipeline acted on `ShutdownEvent.SHUTDOWN`, so a port-80 connection without a complete head
+  (e.g. a browser preconnect) held the drain until its deadline, by default about 3.3 s (seen in
+  `PlainHttpReceiveTimeoutTest` on 1218603: the channel stayed open).
+  `PlainHttpReceiveTimeoutHandler` now closes it at once, without a 408. Operators, medium
+  importance, every graceful shutdown with such a connection waited. From the
+  `drain-idle-plain-http-connections` turn, 2026-11-29.

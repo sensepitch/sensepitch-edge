@@ -959,7 +959,8 @@ ends as soon as everything is done, so with the default settings an idle proxy e
 
 1. Readiness becomes false (`/readyz` answers `503`). The proxy keeps accepting and serving new
    and keep-alive requests for `shutdownAcceptGraceMillis` (default 0), then the listener closes.
-2. Idle keep-alive connections are closed. A response in flight gets `Connection: close`, and its
+2. Idle keep-alive connections are closed, as are connections of either listener that have not
+   sent a complete request head yet. A response in flight gets `Connection: close`, and its
    connection is closed after it.
 3. The requests in flight may take the shutdown timeout minus the accept grace and
    `requestLog.drainTimeoutMillis`. Requests still running then are aborted and logged with

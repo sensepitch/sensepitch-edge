@@ -6,11 +6,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.concurrent.MockTicker;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -24,7 +29,25 @@ class PlainHttpReceiveTimeoutTest {
   static final String HEAD_WITHOUT_END = "GET /path HTTP/1.1\r\nHost: withprotection.com\r\n";
 
   final MockTicker ticker = newMockTicker();
-  final Proxy proxy = new Proxy(CompleteTest.COMMON_CONFIG, new RequestLogCapture());
+
+  /// Whether each future the shutdown waited for was done when the wait started; the first is the
+  /// drain of the connections, see [Proxy#shutdown()]
+  final List<Boolean> shutdownWaitsDone = new ArrayList<>();
+
+  final Proxy proxy =
+      new Proxy(
+          CompleteTest.COMMON_CONFIG,
+          new RequestLogCapture(),
+          System::nanoTime,
+          LockSupport::parkNanos,
+          (future, millis) -> {
+            shutdownWaitsDone.add(future.isDone());
+            // the drain is not waited for, a connection left open shows as not done
+            return shutdownWaitsDone.size() == 1
+                ? future.isDone()
+                : Proxy.awaitUninterruptibly(future, millis);
+          },
+          channel -> {});
   final EmbeddedChannel channel;
 
   {
@@ -110,6 +133,87 @@ class PlainHttpReceiveTimeoutTest {
     assertThat(nextScheduled).hasValue(-1);
     assertThat((Object) channel.readOutbound()).isNull();
     assertThat(timeouts()).isZero();
+  }
+
+  /// The shutdown drain closes a connection that has sent no byte at once, without a 408, so the
+  /// shutdown does not wait for it until its deadline
+  @Test
+  void shutdownWithoutByte_closedAtOnceAndDrainDone() {
+    advance(5);
+    proxy.shutdown();
+    assertThat(channel.isOpen()).isFalse();
+    assertThat(shutdownWaitsDone).first().isEqualTo(true);
+    assertThat((Object) channel.readOutbound()).isNull();
+    assertThat(timeouts()).isZero();
+  }
+
+  /// A partial head is no request yet, the connection is closed like an idle one
+  @Test
+  void shutdownWithPartialHead_closedWithoutResponse() {
+    send(HEAD_WITHOUT_END);
+    fireShutdown();
+    assertThat(channel.isOpen()).isFalse();
+    assertThat((Object) channel.readOutbound()).isNull();
+    advance(30);
+    assertThat(timeouts()).isZero();
+  }
+
+  /// A head that is complete before the shutdown still gets its redirect
+  @Test
+  void headBeforeShutdown_redirect() {
+    send(HEAD_WITHOUT_END + "\r\n");
+    fireShutdown();
+    assertThat(readResponse()).startsWith("HTTP/1.1 308").contains("https://withprotection.com");
+    assertThat(channel.isOpen()).isFalse();
+    assertThat(timeouts()).isZero();
+  }
+
+  /// A head and a shutdown in one read: the head is in, the shutdown leaves the connection to the
+  /// redirect, which is answered with its own close
+  @Test
+  void shutdownAfterHeadWithoutResponse_leftOpenForTheRedirect() {
+    channel.pipeline().addLast(new ChannelInboundHandlerAdapter());
+    channel.pipeline().remove(HttpToHttpsRedirectHandler.class);
+    send(HEAD_WITHOUT_END + "\r\n");
+    fireShutdown();
+    assertThat(channel.isOpen()).isTrue();
+    advance(30);
+    assertThat(timeouts()).isZero();
+  }
+
+  /// The drain after the 408 changes nothing, the timeout is counted once
+  @Test
+  void shutdownAfterTimeout_countedOnce() {
+    advance(30);
+    assertTimeoutAnswered();
+    fireShutdown();
+    assertThat((Object) channel.readOutbound()).isNull();
+    assertThat(timeouts()).isEqualTo(1);
+  }
+
+  /// Other user events pass the handler
+  @Test
+  void otherUserEvent_passedOn() {
+    List<Object> events = new ArrayList<>();
+    channel
+        .pipeline()
+        .addLast(
+            new ChannelInboundHandlerAdapter() {
+              @Override
+              public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                events.add(evt);
+              }
+            });
+    channel.pipeline().fireUserEventTriggered("other");
+    assertThat(events).containsExactly("other");
+    assertThat(channel.isOpen()).isTrue();
+  }
+
+  private void fireShutdown() {
+    channel
+        .pipeline()
+        .fireUserEventTriggered(TrackIngressConnectionsHandler.ShutdownEvent.SHUTDOWN);
+    channel.runPendingTasks();
   }
 
   private void assertTimeoutAnswered() {

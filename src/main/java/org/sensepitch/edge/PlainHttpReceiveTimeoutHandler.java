@@ -22,12 +22,20 @@ import java.util.concurrent.TimeUnit;
 /// timer from accept is enough: bytes received do not move it, the head or the close cancels it.
 /// Place it after the HTTP codec, which encodes the 408.
 ///
+/// On shutdown, see [TrackIngressConnectionsHandler#drain()], a connection whose head is not
+/// complete yet is closed at once, without a 408 and not counted, like an idle connection of the
+/// TLS listener, see [IngressTimeoutHandler]. A connection with a complete head is left to
+/// [HttpToHttpsRedirectHandler], which closes it after the redirect.
+///
 /// @author Jens Wilke
 public final class PlainHttpReceiveTimeoutHandler extends ChannelInboundHandlerAdapter {
 
   private final long timeoutSeconds;
   private final ProxyMetrics metrics;
   private ScheduledFuture<?> future;
+
+  /// A complete request head was received, the connection is no longer idle
+  private boolean headReceived;
 
   public PlainHttpReceiveTimeoutHandler(ConnectionConfig config, ProxyMetrics metrics) {
     this.timeoutSeconds = config.receiveTimeoutSeconds();
@@ -43,9 +51,24 @@ public final class PlainHttpReceiveTimeoutHandler extends ChannelInboundHandlerA
   @Override
   public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
     if (msg instanceof HttpRequest) {
+      headReceived = true;
       cancel();
     }
     super.channelRead(ctx, msg);
+  }
+
+  /// Closes a connection that has no complete head yet when the shutdown drain reaches it, see the
+  /// class doc
+  @Override
+  public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+    if (evt != TrackIngressConnectionsHandler.ShutdownEvent.SHUTDOWN) {
+      super.userEventTriggered(ctx, evt);
+      return;
+    }
+    if (!headReceived) {
+      cancel();
+      ctx.close();
+    }
   }
 
   @Override

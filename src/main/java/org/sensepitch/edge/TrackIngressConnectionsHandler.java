@@ -35,7 +35,9 @@ public class TrackIngressConnectionsHandler extends ChannelInboundHandlerAdapter
   private final ChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
 
   /// Asks every open connection to close: idle ones at once, the others after their response.
-  /// Called after the listener was closed, so no connection is added anymore.
+  /// The [IngressTimeoutHandler] of the TLS listener and the [PlainHttpReceiveTimeoutHandler] of
+  /// the plain HTTP listener act on the event. Called after the listeners were closed, so no
+  /// connection is added anymore.
   ///
   /// @return completed when all these connections are closed
   public ChannelGroupFuture drain() {
