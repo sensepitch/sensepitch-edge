@@ -146,3 +146,29 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   `claude/terminal-request-body-refusal`) is still written from its own context in front of
   `DownstreamHandler` and very likely has the same window (inferred, not reproduced there).
   Operators, medium importance. From the `drop-upstream-before-body-400` turn, 2026-11-29.
+- A 413 for a chunked body over `maxRequestBodyBytes`, like the 408 of `receiveBodyTimeoutSeconds`,
+  is written while the upstream of the exchange is still attached; it is dropped only on the close
+  after the flush. An upstream response that arrives between the write and the close could follow
+  the error response on the wire (inferred from the code, not reproduced). Dropping the upstream
+  first, as `DownstreamHandler.completeWithError` does, e.g. by an event the `DownstreamHandler`
+  handles, would close the window. Operators, low importance, the client's own connection is
+  closed right after. From the `optional-max-request-body-bytes` turn, 2026-11-29.
+- A request head pipelined behind an unfinished exchange passes `RequestLoggingHandler` before a
+  later handler drops it (`RequestBodyLimitHandler` after a refusal, `DownstreamHandler` with
+  "another request is unexpected", inferred). Its `channelRead` replaces `request` and sets `response` to
+  `null`, so when the pending 413 or 400 completes, the request log line is lost and
+  `sensepitch_request_log_errors` counts one error instead (seen in
+  `RequestBodyLimitTest.pipelinedRequestWhileThe413IsWrittenIsDropped`: no line, the error
+  counter at 1; the exception itself not inspected). Ignoring a head while a response is pending
+  would keep the log of the exchange. Operators, low importance. From the
+  `terminal-request-body-refusal` turn, 2026-11-29.
+- Reproduced and fixed the open race of the `413` bullet above (`optional-max-request-body-bytes`
+  turn): with the write of the `413` for a chunked body over `maxRequestBodyBytes` still pending,
+  the upstream's `200` was forwarded after it (seen in
+  `RequestBodyLimitTest.upstreamResponseDuringThe413WriteIsNotForwarded` on 06cf9e3, `413`
+  followed by `200` in the held writes). `RequestBodyLimitHandler` now ends the exchange through
+  `DownstreamHandler#completeWithError`, as `claude-private/drop-upstream-before-body-400` does
+  for the `400`. The `408` of `receiveBodyTimeoutSeconds` is still written from
+  `IngressTimeoutHandler`'s own context in front of `DownstreamHandler` and very likely has the
+  same window (inferred, not reproduced). Operators, medium importance. From the
+  `drop-upstream-before-body-413` turn, 2026-11-29.

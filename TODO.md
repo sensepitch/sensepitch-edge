@@ -199,8 +199,7 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   - Entries 3 and 5: bound a slow upload. `receiveBodyTimeoutSeconds` on by default, and a minimum
     receive body rate of 500 bytes/s after 20 s, phase `receive_body_rate`.
     - BLOCKED (entry 3): the default value is not decided (the draft says only "e.g. 300 s").
-  - Entries 6 and 7: an optional `maxRequestBodyBytes`, then refuse a body in `GET`, `HEAD` and
-    `DELETE`.
+  - Entry 7: refuse a body in `GET`, `HEAD` and `DELETE`.
     - BLOCKED (entry 7): the answer is not decided, 400 with outcome `completed` or 413 with
       `request_too_large`, see the draft's entry 7.
   - Entry 8: slow read. First a test that reproduces it, then a bound for sending.

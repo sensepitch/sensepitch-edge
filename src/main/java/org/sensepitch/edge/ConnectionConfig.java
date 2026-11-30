@@ -37,6 +37,13 @@ import lombok.Builder;
 ///   listener a client can make the edge buffer one incomplete TLS record of up to 16 KiB of
 ///   plaintext before the HTTP codec sees a byte, more than both defaults together. The client
 ///   chooses the record size, see `doc/design/slow-client-protection-draft.md`.
+/// @param maxRequestBodyBytes the largest body of an HTTP request in bytes, the message the client
+///   sends, on the TLS listener; `0` (default) is no limit. A `Content-Length` above it is answered
+///   with 413 and `Connection: close` before any handler serves the request, so no upstream is
+///   asked. A chunked body that grows above it ends the request: 413 and `Connection: close` while
+///   no response has started, otherwise the connection is closed; the upstream never gets the end
+///   of the body. Both are logged and counted with the outcome `request_too_large`, see
+///   [RequestBodyLimitHandler].
 /// @author Jens Wilke
 @Builder(toBuilder = true)
 public record ConnectionConfig(
@@ -45,7 +52,8 @@ public record ConnectionConfig(
     int httpResponseTimeoutSeconds,
     int receiveBodyTimeoutSeconds,
     int maxInitialLineLength,
-    int maxHeaderSize) {
+    int maxHeaderSize,
+    long maxRequestBodyBytes) {
 
   public static final ConnectionConfig DEFAULT =
       builder()
@@ -71,6 +79,10 @@ public record ConnectionConfig(
     }
     if (maxHeaderSize < 1) {
       throw new IllegalArgumentException("maxHeaderSize must be at least 1, was " + maxHeaderSize);
+    }
+    if (maxRequestBodyBytes < 0) {
+      throw new IllegalArgumentException(
+          "maxRequestBodyBytes must be 0 (off) or positive, was " + maxRequestBodyBytes);
     }
   }
 }

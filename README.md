@@ -174,6 +174,13 @@ take the truncated body as complete. The client gets `400` with `Connection: clo
 response has already started, the connection is closed. Before 2026-11-29 the upstream got the end
 of the body.
 
+`maxRequestBodyBytes` limits the body of a request on the TLS listener; `0`, the default, is no
+limit. A `Content-Length` above it gets `413` with `Connection: close` before a site or upstream
+sees the request. A chunked body that grows above it ends the request: `413` with
+`Connection: close` while no response has started, otherwise the connection is closed; the
+upstream never gets the end of the body. Both have the outcome `request_too_large`. Nothing read
+on the connection after the refusal is passed on, not even a pipelined request.
+
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/408
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Keep-Alive
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Connection_management_in_HTTP_1.x
@@ -1245,7 +1252,7 @@ to see at a glance whether the edge, the upstream or the client is involved. The
 | `upstream_closed` | the upstream closed the connection before its response was complete (502, or the client connection is closed if the response had started). Before, the request waited for `upstream_timeout` |
 | `upstream_timeout` | the upstream did not respond within the response timeout (504) |
 | `request_timeout` | the client did not complete the request in time (408) |
-| `request_too_large` | the request header (431) or request line (414) is larger than the edge accepts, `listen.connection.maxHeaderSize` (default 8192 bytes) and `maxInitialLineLength` (default 4096) |
+| `request_too_large` | the request header (431) or request line (414) is larger than the edge accepts, `listen.connection.maxHeaderSize` (default 8192 bytes) and `maxInitialLineLength` (default 4096), or the body is larger than `maxRequestBodyBytes` (413, or a close once the response started; default no limit) |
 | `response_write_timeout` | the client did not take the response in time |
 | `client_aborted` | the connection closed before the response was complete (499); the upstream connection is closed at once. Before, the rest of the response was read from the upstream and the connection stayed open until the upstream closed it |
 | `edge_error` | another error, answered with 502 |

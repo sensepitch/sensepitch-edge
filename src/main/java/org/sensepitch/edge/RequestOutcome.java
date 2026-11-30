@@ -38,7 +38,8 @@ public enum RequestOutcome {
   REQUEST_TIMEOUT,
 
   /// The request line or header was larger than the HTTP decoder accepts, answered with 414 or
-  /// 431, see [DecoderFailureHandler]
+  /// 431, see [DecoderFailureHandler], or the body larger than `maxRequestBodyBytes`, answered
+  /// with 413 or a close, see [RequestBodyLimitHandler]
   REQUEST_TOO_LARGE,
 
   /// The client did not take the response within the write timeout

@@ -217,7 +217,8 @@ Ticked by the maintainer in `TODO.md`; the entries that implement them are numbe
 
 - [x] A: no limit, as today. Backpressure bounds the memory. The README says so and that the
   upstream enforces its own limit.
-- [x] B: an optional limit, off by default, like Caddy and Envoy. Entry 6 of the plan.
+- [x] B: an optional limit, off by default, like Caddy and Envoy. Entry 6 of the plan,
+  implemented on 2026-11-29: `listen.connection.maxRequestBodyBytes`, `RequestBodyLimitHandler`.
 - [ ] C: a default limit like NGINX's 1 MiB. Against the philosophy of the entry, listed for
   completeness: it breaks uploads that work without the edge.
 
@@ -231,23 +232,27 @@ Ticked by the maintainer in `TODO.md`; the entries that implement them are numbe
 
 ### How a too-large body is refused (with B)
 
-Not ticked separately; entry 6 of the plan proposes the first two and notes that the edge has no
-`Expect: 100-continue` handling, so a refusal at the head comes before any `100 Continue`.
+Answered by entry 6 of the plan, implemented on 2026-11-29 in `RequestBodyLimitHandler`, tested
+in `RequestBodyLimitTest`.
 
-- [ ] `Content-Length` over the limit: 413 with `Connection: close` before the body is read and
-  before the upstream is connected, like NGINX and `HttpObjectAggregator`. The rest is not read
-  and discarded, a client could keep sending.
-- [ ] Chunked body over the limit: part of it is forwarded already. Close the upstream, answer
+- [x] `Content-Length` over the limit: 413 with `Connection: close` before the body is read and
+  before the upstream is connected, like NGINX and `HttpObjectAggregator`. The connection is
+  closed after the 413, the rest of the body is not read.
+- [x] Chunked body over the limit: part of it is forwarded already. Close the upstream, answer
   413 with `Connection: close` if no response started, else only close the client connection,
-  as `DownstreamHandler.completeWithError` does.
-- [ ] `Expect: 100-continue` with a too-large `Content-Length` gets the 413 instead of
-  `100 Continue`. Needs a check of the `Expect` handling of today first.
+  as `DownstreamHandler.completeWithError` does. The upstream never gets the last chunk.
+- [x] The refusal is terminal for the connection: until the close, which waits for the 413 to be
+  written, every later message is dropped, a pipelined request too. Fixed on 2026-11-29: a new
+  request head used to clear the refusal, so a pipelined request reached the site or upstream.
+- [x] `Expect: 100-continue` with a too-large `Content-Length` gets the 413 instead of
+  `100 Continue`: the edge has no `Expect` handling of its own (grep, 2026-11-28) and the upstream
+  is not connected, so the 413 at the head is the first answer.
 
 ### Refusals are visible (with B and the header limits)
 
 - [x] A new `RequestOutcome`, e.g. `REQUEST_TOO_LARGE` (`request_too_large`), counted in
   `sensepitch_ingress_request_outcomes_total`. A new label value for dashboards and alerts.
-  Implemented for the header and request line limits.
+  Implemented for the header and request line limits, and for the body limit.
 - [ ] Only the status 413 in the request log, with `http.request.body.size`, no new outcome.
 
 ### Header and request line limits

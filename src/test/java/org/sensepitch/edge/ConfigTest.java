@@ -384,6 +384,28 @@ public class ConfigTest {
         .hasMessage("maxInitialLineLength must be at least 1, was 0");
   }
 
+  /// The body limit of `listen.connection` is off (`0`) by default, read from YAML, and a negative
+  /// value refuses the configuration.
+  @Test
+  public void bodyLimitOfTheConnection() {
+    assertEquals(
+        0,
+        Main.parseConfig("listen:\n  connection:\n    receiveTimeoutSeconds: 5\n")
+            .listen()
+            .connection()
+            .maxRequestBodyBytes());
+    assertEquals(
+        10_000_000_000L,
+        Main.parseConfig("listen:\n  connection:\n    maxRequestBodyBytes: 10000000000\n")
+            .listen()
+            .connection()
+            .maxRequestBodyBytes());
+    assertThatThrownBy(
+            () -> Main.parseConfig("listen:\n  connection:\n    maxRequestBodyBytes: -1\n"))
+        .rootCause()
+        .hasMessage("maxRequestBodyBytes must be 0 (off) or positive, was -1");
+  }
+
   /// A nested record starts from its `DEFAULT`, so the YAML only needs the values that differ.
   @Test
   public void nestedRecordStartsFromDefault() {

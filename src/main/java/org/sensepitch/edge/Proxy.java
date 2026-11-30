@@ -753,6 +753,9 @@ public class Proxy implements ProxyContext {
         new IngressTimeoutHandler(connectionConfig, metrics, ingressShutdownDelivered));
     // answers an undecodable request before any handler serves it; logged and timed by the above
     pipeline.addLast(DECODER_FAILURE_HANDLER);
+    if (connectionConfig.maxRequestBodyBytes() > 0) {
+      pipeline.addLast(new RequestBodyLimitHandler(connectionConfig.maxRequestBodyBytes()));
+    }
     pipeline.addLast(new IpTraitsHandler(state.ipTraitsLookup()));
     pipeline.addLast(ja4HeaderHandler);
     // Resolve these per request so reloads apply to existing keep-alive connections.

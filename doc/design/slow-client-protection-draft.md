@@ -38,7 +38,7 @@ A summary of "Implementation plan"; the reasons are in "Design decisions" and in
 | 3 | `receiveBodyTimeoutSeconds` on by default | to do | the value, e.g. 300 s |
 | 4 | the counter `sensepitch_ingress_timeout` with `receive_*` and `send_*` phases, `receive_body_idle` apart from the head | done 2026-11-29 | nothing |
 | 5 | a minimum receive body rate, 500 bytes/s after 20 s, phase `receive_body_rate` | to do | nothing |
-| 6 | an optional `maxRequestBodyBytes` | to do | nothing |
+| 6 | an optional `maxRequestBodyBytes` | done 2026-11-29 | nothing |
 | 7 | refuse a body in `GET`, `HEAD` and `DELETE` | to do | 400 or 413 |
 | 8 | a bound for a slow read, phase `send_body_total` or `send_body_rate` | reproduce, then research | a total or a minimum send rate |
 
@@ -586,7 +586,7 @@ calls `ConnectionConfig.builder()`, e.g. `TimeoutsTest`, gets `0` for every key 
 | 3 | `receiveBodyTimeoutSeconds` on by default | default | the value |
 | 4 | timeout counter and phase names, done 2026-11-29 | metric name, labels | nothing |
 | 5 | minimum receive body rate, phase `receive_body_rate` | default, label value | nothing |
-| 6 | optional `maxRequestBodyBytes` | no | nothing |
+| 6 | optional `maxRequestBodyBytes`, done 2026-11-29 | no | nothing |
 | 7 | refuse a body in `GET`, `HEAD`, `DELETE` | behaviour | the status |
 | 8 | bound for a slow read | likely a default and a label value | research |
 
@@ -725,6 +725,13 @@ change to `Keep-Alive: timeout=` (decision A). What remains of it are the phases
   bytes/s on average after 20 s fail.
 
 ### 6. Optional `maxRequestBodyBytes`
+
+Implemented on 2026-11-29: `RequestBodyLimitHandler`, added by `Proxy#addHttpHandlers` after the
+`DecoderFailureHandler` only when the key is above `0`, so the default adds no handler. Tested in
+`RequestBodyLimitTest` (the limit and one byte over it, the default, a chunked body before and
+after the response started, what the upstream gets) and `ConfigTest.bodyLimitOfTheConnection`.
+The 413 closes the connection after it, as `DownstreamHandler.completeWithError` does, instead of
+reading the rest of the body. The description below is the state before.
 
 - Change: `listen.connection.maxRequestBodyBytes`, `0` (default) is off. A handler after
   `DecoderFailureHandler`: a `Content-Length` over the limit gets 413 with `Connection: close`
