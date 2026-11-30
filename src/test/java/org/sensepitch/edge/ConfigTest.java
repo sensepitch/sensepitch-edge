@@ -393,6 +393,25 @@ public class ConfigTest {
     assertEquals(ListenConfig.DEFAULT_HTTP_PORT, cfg.listen().httpPort());
   }
 
+  /// `listen.redirectHttpsPort` is read from YAML; without the key the redirect uses `httpsPort`.
+  /// A value outside the TCP port range is refused when the configuration is loaded.
+  @Test
+  public void redirectHttpsPort() {
+    ListenConfig unset = Main.parseConfig("listen:\n  httpsPort: 17443\n").listen();
+    assertEquals(0, unset.redirectHttpsPort());
+    assertEquals(17443, unset.effectiveRedirectHttpsPort());
+    ListenConfig set =
+        Main.parseConfig("listen:\n  httpsPort: 17443\n  redirectHttpsPort: 443\n").listen();
+    assertEquals(443, set.redirectHttpsPort());
+    assertEquals(443, set.effectiveRedirectHttpsPort());
+    assertThatThrownBy(() -> Main.parseConfig("listen:\n  redirectHttpsPort: -1\n"))
+        .rootCause()
+        .hasMessage("redirectHttpsPort must be >= 0 and <= 65535, was: -1");
+    assertThatThrownBy(() -> Main.parseConfig("listen:\n  redirectHttpsPort: 65536\n"))
+        .rootCause()
+        .hasMessage("redirectHttpsPort must be >= 0 and <= 65535, was: 65536");
+  }
+
   /// A map entry without value, like `www.example.com:` in the README, is an empty record.
   @Test
   public void emptyMapValueIsEmptyRecord() {

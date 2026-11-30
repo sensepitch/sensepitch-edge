@@ -74,6 +74,8 @@ done or merged. Items after item 3 build on its deployment check on a local kind
     clients that matter, e.g. payment provider webhooks, which may not retry. The overlap with
     `SO_REUSEPORT` is parked in [NOT-YET.md](NOT-YET.md) under "Configuration, operations".
   - The node firewall must let 80 and 443 through.
+  - The plain HTTP redirect uses `listen.redirectHttpsPort` (the chart sets 443), not the
+    container port 17443; the chart has no `httpPort` yet, item 9 adds it with `hostPort` 80.
 - [ ] 12. certificates on Kubernetes, today an ACME client on the host writes the Let's Encrypt
   directory `listen.letsEncrypt` reads.
   - P1.

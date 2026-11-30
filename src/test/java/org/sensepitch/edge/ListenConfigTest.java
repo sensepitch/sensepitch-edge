@@ -18,4 +18,20 @@ class ListenConfigTest {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("httpPort must be >= 0, was: -1");
   }
+
+  /// `0` uses the listener's port; a value outside the TCP port range is rejected
+  @Test
+  void redirectHttpsPortOutsidePortRangeIsRejected() {
+    ListenConfig unset = ListenConfig.DEFAULT;
+    assertThat(unset.redirectHttpsPort()).isZero();
+    assertThat(unset.effectiveRedirectHttpsPort()).isEqualTo(ListenConfig.DEFAULT_HTTPS_PORT);
+    assertThat(unset.toBuilder().redirectHttpsPort(65535).build().effectiveRedirectHttpsPort())
+        .isEqualTo(65535);
+    assertThatThrownBy(() -> unset.toBuilder().redirectHttpsPort(-1).build())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("redirectHttpsPort must be >= 0 and <= 65535, was: -1");
+    assertThatThrownBy(() -> unset.toBuilder().redirectHttpsPort(65536).build())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("redirectHttpsPort must be >= 0 and <= 65535, was: 65536");
+  }
 }

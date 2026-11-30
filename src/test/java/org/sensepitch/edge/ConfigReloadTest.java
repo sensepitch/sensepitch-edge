@@ -629,6 +629,18 @@ class ConfigReloadTest {
         .contains("Configuration change of 'listen.httpsPort' needs a restart, ignored");
   }
 
+  /// The redirect port is read when the plain HTTP listener's pipeline is built, like the ports
+  @Test
+  void redirectHttpsPortChangeIsWarnedAndIgnored() {
+    ProxyConfig otherPort =
+        CONFIG.toBuilder()
+            .listen(CONFIG.listen().toBuilder().redirectHttpsPort(443).build())
+            .build();
+    assertThat(reload(otherPort)).isTrue();
+    assertThat(logs.messages(Proxy.class))
+        .contains("Configuration change of 'listen.redirectHttpsPort' needs a restart, ignored");
+  }
+
   @Test
   void changesAreLoggedAsDiff() {
     reload(CONFIG.toBuilder().sites(sites("a.com", response("B"))).build());

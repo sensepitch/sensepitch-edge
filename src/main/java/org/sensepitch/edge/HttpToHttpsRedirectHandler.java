@@ -20,7 +20,9 @@ import org.sensepitch.edge.ProxyMetrics.PlainHttpOutcome;
 /// Answers every request on the plain HTTP listener with a permanent redirect (308) to the same
 /// resource on HTTPS. The redirect target is `https://<host>[:<httpsPort>]<path[?query]>`; the
 /// host is the client `Host` header normalized like [SanitizeHostHandler#normalizeHost] (port and
-/// trailing dot removed, lower case). The port is omitted when it is `443`.
+/// trailing dot removed, lower case). The port is omitted when it is `443`. [Proxy] passes
+/// [ListenConfig#effectiveRedirectHttpsPort()], the port the clients reach, which differs from the
+/// listener's own port behind a port mapping.
 ///
 /// Only a host the edge serves is redirected, matched against the known hosts like
 /// [SanitizeHostHandler] does; an unknown host is rejected with `400 Bad Request`, as on the TLS
@@ -39,6 +41,7 @@ public class HttpToHttpsRedirectHandler extends SimpleChannelInboundHandler<Http
   private final Supplier<Set<String>> knownHosts;
   private final ProxyMetrics metrics;
 
+  /// @param httpsPort the HTTPS port in the redirect target
   /// @param knownHosts supplies the current known hosts, read per request so a reload applies,
   ///   see [SanitizeHostHandler#filterKnownHosts]
   public HttpToHttpsRedirectHandler(

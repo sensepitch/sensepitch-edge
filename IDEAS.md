@@ -113,3 +113,6 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   `PlainHttpReceiveTimeoutHandler` now closes it at once, without a 408. Operators, medium
   importance, every graceful shutdown with such a connection waited. From the
   `drain-idle-plain-http-connections` turn, 2026-11-29.
+- Done: the bullet "The plain HTTP redirect takes its port from `listen.httpsPort`" is fixed by
+  the optional `listen.redirectHttpsPort` (default `0`, uses `httpsPort`); the chart sets it to
+  443. From the `public-https-port-for-redirect` turn, 2026-11-29.

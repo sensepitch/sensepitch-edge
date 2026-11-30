@@ -554,6 +554,7 @@ startup fails and a reload adding the host is rejected as a whole (`TODO.md` ite
 
 - The plain HTTP redirect builds its port from `listen.httpsPort`; with item 9's `hostPort` 443
   to container port 17443 the `Location` would carry `:17443`. Recorded in `IDEAS.md`, not part
-  of this item.
+  of this item. Fixed on 2026-11-29: `listen.redirectHttpsPort` sets the port of the redirect,
+  the chart sets it to 443.
 
 [haproxy-acme-32]: https://www.haproxy.com/user-spotlight-series/automating-certificate-management-with-haproxy-3-2-s-native-acme-support-and-data-plane-api-3-2

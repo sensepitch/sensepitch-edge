@@ -30,7 +30,20 @@ import lombok.Builder;
 /// @param httpPort plain HTTP port for the HTTP to HTTPS forward, `0` disables the listener
 ///   (the default). When set, [Proxy] binds a second listener on the same `address` that
 ///   answers every request with a permanent redirect to the HTTPS URL on
-///   [#httpsPort()]. Default is {@value #DEFAULT_HTTP_PORT}.
+///   [#effectiveRedirectHttpsPort()]. Default is {@value #DEFAULT_HTTP_PORT}.
+/// @param redirectHttpsPort the HTTPS port the clients reach, used in the redirect of the plain
+///   HTTP listener; `0` (the default) uses [#httpsPort()]. Set it when the listener is published on
+///   another port, e.g. a Kubernetes Service or `hostPort` 443 in front of container port 17443:
+///
+///   ```yaml
+///   listen:
+///     httpsPort: 17443
+///     httpPort: 17080
+///     redirectHttpsPort: 443
+///   ```
+///
+///   The port is left out of the redirect URL when it is `443`. Default is
+///   {@value #DEFAULT_REDIRECT_HTTPS_PORT}.
 /// @author Jens Wilke
 @Builder(toBuilder = true)
 public record ListenConfig(
@@ -42,16 +55,23 @@ public record ListenConfig(
     List<SniConfig> snis,
     String address,
     int httpsPort,
-    int httpPort) {
+    int httpPort,
+    int redirectHttpsPort) {
 
   public static final String DEFAULT_LETS_ENCRYPT_PREFIX = "/etc/letsencrypt/live/";
   public static final String DEFAULT_BIND_ADDRESS = "0.0.0.0";
   public static final int DEFAULT_HTTPS_PORT = 17443;
   public static final int DEFAULT_HTTP_PORT = 0;
+  public static final int DEFAULT_REDIRECT_HTTPS_PORT = 0;
+  private static final int MAX_PORT = 65535;
 
   public ListenConfig {
     if (httpPort < 0) {
       throw new IllegalArgumentException("httpPort must be >= 0, was: " + httpPort);
+    }
+    if (redirectHttpsPort < 0 || redirectHttpsPort > MAX_PORT) {
+      throw new IllegalArgumentException(
+          "redirectHttpsPort must be >= 0 and <= " + MAX_PORT + ", was: " + redirectHttpsPort);
     }
   }
 
@@ -61,7 +81,14 @@ public record ListenConfig(
           .letsEncryptPrefix(DEFAULT_LETS_ENCRYPT_PREFIX)
           .httpsPort(DEFAULT_HTTPS_PORT)
           .httpPort(DEFAULT_HTTP_PORT)
+          .redirectHttpsPort(DEFAULT_REDIRECT_HTTPS_PORT)
           .build();
+
+  /// The HTTPS port in the redirect of the plain HTTP listener: [#redirectHttpsPort()] when set,
+  /// otherwise [#httpsPort()]
+  public int effectiveRedirectHttpsPort() {
+    return redirectHttpsPort != 0 ? redirectHttpsPort : httpsPort;
+  }
 
   /// The key and certificate files of a host in the Let's Encrypt directory layout, see
   /// [#letsEncrypt()]. A wildcard uses the directory named for its suffix.

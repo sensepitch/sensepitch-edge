@@ -309,6 +309,7 @@ public class Proxy implements ProxyContext {
     warnIfChanged("listen.address", was.address(), now.address());
     warnIfChanged("listen.httpsPort", was.httpsPort(), now.httpsPort());
     warnIfChanged("listen.httpPort", was.httpPort(), now.httpPort());
+    warnIfChanged("listen.redirectHttpsPort", was.redirectHttpsPort(), now.redirectHttpsPort());
     warnIfChanged("listen.connection", was.connection(), now.connection());
     warnIfChanged("metrics", config.metrics(), cfg.metrics());
     warnIfChanged("traceContext", config.traceContext(), cfg.traceContext());
@@ -535,7 +536,7 @@ public class Proxy implements ProxyContext {
     pipeline.addLast(new PlainHttpReceiveTimeoutHandler(connectionConfig, metrics));
     pipeline.addLast(
         new HttpToHttpsRedirectHandler(
-            config.listen().httpsPort(), () -> state.knownHosts(), metrics));
+            config.listen().effectiveRedirectHttpsPort(), () -> state.knownHosts(), metrics));
   }
 
   /// Reports shutdown as soon as it starts, before the listener closes, for admin readiness probes.

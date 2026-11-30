@@ -858,7 +858,8 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
   into it after the switch, so a record logged just before the switch is sent as well. It ends
   when everything is sent, or dropped after `otlp.maximumUnsentLogAgeMillis` during an outage.
 - **Restart needed:** changes of `listen.address`, `listen.httpsPort`, `listen.httpPort`,
-  `listen.connection`, `metrics` and `traceContext` are logged as a warning and ignored. A
+  `listen.redirectHttpsPort`, `listen.connection`, `metrics` and `traceContext` are logged as a
+  warning and ignored. A
   changed `fingerprint` applies, JA4 to new connections.
 - **Invalid configuration:** the error is logged and the active configuration stays. The files
   the rejected configuration tried to read are watched as well, a missing one too, so fixing or
@@ -1313,6 +1314,26 @@ docker build -t sensepitch-edge:oci-smoke .
 The profile uses the existing image and requires Docker access, Bash, and curl. Set
 `-DociImage=<local-image-tag>` to test a different image. The standard Maven gate skips this
 test. With the profile enabled, failure to start the container fails the build.
+
+## Plain HTTP redirect
+
+`listen.httpPort` (default `0`, off) opens a plain HTTP listener that answers every request for a
+served host with a `308` redirect to the same URL on HTTPS, see
+[encrypted transport](doc/design/encrypted-transport.md). The redirect uses
+`listen.redirectHttpsPort`, or `listen.httpsPort` when that is `0` (the default); port `443` is
+left out of the URL. Set `redirectHttpsPort` when clients reach the HTTPS listener on another
+port than it binds, e.g. a Kubernetes Service or `hostPort` 443 in front of container port 17443,
+or the `iptables` redirect under [Local testing](#local-testing):
+
+```yaml
+listen:
+  httpsPort: 17443
+  httpPort: 17080
+  redirectHttpsPort: 443
+```
+
+Before 2026-11-29 the redirect always used `listen.httpsPort`; such a setup redirected to
+`https://<host>:17443/...`.
 
 ## Kubernetes
 

@@ -116,6 +116,9 @@ config:
   listen:
     address: 0.0.0.0
     httpsPort: 17443
+    # The port clients reach (the Service port or a hostPort), used by the plain
+    # HTTP redirect when listen.httpPort is set; 443 is left out of the URL.
+    redirectHttpsPort: 443
     ssl:
       certPath: /etc/sensepitch/tls/tls.crt
       keyPath: /etc/sensepitch/tls/tls.key

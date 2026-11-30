@@ -69,6 +69,7 @@ Keep these values aligned:
 |---|---|
 | `config.listen.address` | `0.0.0.0` or the pod IP, so the Service can reach the listener |
 | `config.listen.httpsPort` | container port `https`; the Service forwards to it |
+| `config.listen.redirectHttpsPort` | `service.port`, the port in the plain HTTP redirect |
 | `config.admin.address` | must be `0.0.0.0` so kubelet probes can reach the admin server |
 | `config.admin.port` | container port `admin`; `/healthz` and `/readyz` probes |
 | `config.metrics.prometheus.port` | container port `metrics`; Prometheus scraping |
