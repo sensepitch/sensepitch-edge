@@ -86,8 +86,11 @@ choice between IPinfo and other providers.
   running watcher wired as in `Main`, on a local directory: a database written to a temporary
   file and renamed over the old one is applied without a `reload` call. A file that is no
   database ("Could not find a MaxMind DB metadata marker in this file (ipinfo.mmdb)") and a
-  database cut to half its size ("newLimit > capacity", without the file name) are rejected, the
-  active lookup stays and still answers, and a valid database renamed in afterwards applies.
+  database cut to half its size ("newLimit > capacity") are rejected, the active lookup stays
+  and still answers, and a valid database renamed in afterwards applies. Since 2026-11-29 the
+  rejection names the path, e.g. "Cannot read IP database /data/ipinfo.mmdb: newLimit >
+  capacity: (125 > 116)" (`CombinedIpTraitsLookup`, also for the GeoIP2 databases); before,
+  the truncated case had no file name.
   `ConfigReloadTest.missingIpDatabaseIsWatched` checks that a database missing at the first
   reload is applied when it is renamed into place later.
 - An unchanged database keeps the same `IpTraitsLookup`. A rotated one is opened again (same

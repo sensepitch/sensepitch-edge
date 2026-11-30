@@ -11,6 +11,7 @@ import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -228,7 +229,10 @@ public class CombinedIpTraitsLookupTest {
             () ->
                 CombinedIpTraitsLookup.create(
                     config, metrics, new ConfigFiles(), knownCrawlerIpLookup(), opened));
-    assertThat(failure).isInstanceOf(InvalidDatabaseException.class);
+    assertThat(failure)
+        .isInstanceOf(IOException.class)
+        .hasMessageStartingWith("Cannot read IP database " + country + ": ")
+        .hasCauseInstanceOf(InvalidDatabaseException.class);
     assertThat(opened).hasSize(3);
     try (var reader = opened.getLast()) {
       InetAddress address = InetAddress.getByName("1.128.0.1");
@@ -239,6 +243,51 @@ public class CombinedIpTraitsLookupTest {
         .extracting(Throwable::getMessage)
         .containsExactly("first failed", "second failed");
     assertThat(closed).containsExactly("first", "second");
+  }
+
+  /// A truncated IPinfo database is refused with its path: maxmind-db's own message, `newLimit >
+  /// capacity`, does not name the file. A file that is no database is named the same way.
+  @Test
+  public void unreadableIpInfoDatabaseIsNamed(@TempDir Path directory) throws Exception {
+    Path database = directory.resolve("ipinfo.mmdb");
+    TinyMmdb.writeCountry(database, "DE");
+    byte[] valid = Files.readAllBytes(database);
+    Files.write(database, Arrays.copyOf(valid, valid.length / 2));
+    ConfigFiles files = new ConfigFiles();
+    var config = IpLookupConfig.builder().ipInfoPath(database.toString()).build();
+    assertThatThrownBy(
+            () -> CombinedIpTraitsLookup.create(config, metrics, files, knownCrawlerIpLookup()))
+        .isInstanceOf(IOException.class)
+        .hasMessage("Cannot read IP database " + database + ": newLimit > capacity: (125 > 116)")
+        .hasCauseInstanceOf(IllegalArgumentException.class);
+    assertThat(files.snapshot().files())
+        .as("recorded, so the watcher retries when the file is replaced")
+        .containsKey(database);
+    Files.writeString(database, "not a database");
+    assertThatThrownBy(
+            () ->
+                CombinedIpTraitsLookup.create(
+                    config, metrics, new ConfigFiles(), knownCrawlerIpLookup()))
+        .isInstanceOf(IOException.class)
+        .hasMessageStartingWith("Cannot read IP database " + database + ": ")
+        .hasCauseInstanceOf(InvalidDatabaseException.class);
+  }
+
+  /// A truncated GeoIP2 ASN database is named as well
+  @Test
+  public void truncatedAsnDatabaseIsNamed(@TempDir Path directory) throws Exception {
+    byte[] valid = Files.readAllBytes(maxmindDatabase("GeoLite2-ASN-Test.mmdb"));
+    Path asn = Files.write(directory.resolve("asn.mmdb"), Arrays.copyOf(valid, valid.length / 2));
+    var config =
+        IpLookupConfig.builder()
+            .geoIp2(GeoIp2Config.builder().asnDbPath(asn.toString()).build())
+            .build();
+    assertThatThrownBy(
+            () ->
+                CombinedIpTraitsLookup.create(
+                    config, metrics, new ConfigFiles(), knownCrawlerIpLookup()))
+        .isInstanceOf(IOException.class)
+        .hasMessageStartingWith("Cannot read IP database " + asn + ": ");
   }
 
   /// An ASN-only GeoIP2 configuration opens only the ASN database, the country database is not

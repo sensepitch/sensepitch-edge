@@ -91,3 +91,10 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   without the name, unlike its `InvalidDatabaseException` for a file that is no database.
   Wrapping the open in `IpInfoCountryAndAsnLookup` with the path would tell the operator which
   file the downloader left broken. From the `ip-database-rename-watcher-test` turn, 2026-11-29.
+- Fixed the bullet "A reload rejected for a truncated IP database says only ..." above: every
+  IP database the edge opens (IPinfo and both GeoIP2 files) is now refused as `Cannot read IP
+  database <path>: <reason>`, in `CombinedIpTraitsLookup` rather than in
+  `IpInfoCountryAndAsnLookup`, so the GeoIP2 readers are covered too. The message reaches startup,
+  the watcher's rejected reload and `POST /reload` with a `java.io.IOException: ` prefix from
+  the `RuntimeException` wrap in `EdgeState`, like a missing file's `NoSuchFileException`. From
+  the `name-file-in-ip-database-errors` turn, 2026-11-29.

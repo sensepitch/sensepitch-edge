@@ -48,23 +48,40 @@ public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
     try {
       if (cfg.geoIp2() != null) {
         if (cfg.geoIp2().asnDbPath() != null) {
-          files.record(Path.of(cfg.geoIp2().asnDbPath()));
-          collectors.add(new GeoIp2AsnLookup(cfg.geoIp2().asnDbPath()));
+          collectors.add(open(files, cfg.geoIp2().asnDbPath(), GeoIp2AsnLookup::new));
         }
         if (cfg.geoIp2().countryDbPath() != null) {
-          files.record(Path.of(cfg.geoIp2().countryDbPath()));
-          collectors.add(new GeoIp2CountryLookup(cfg.geoIp2().countryDbPath()));
+          collectors.add(open(files, cfg.geoIp2().countryDbPath(), GeoIp2CountryLookup::new));
         }
       }
       if (cfg.ipInfoPath() != null) {
-        files.record(Path.of(cfg.ipInfoPath()));
-        collectors.add(new IpInfoCountryAndAsnLookup(cfg.ipInfoPath()));
+        collectors.add(open(files, cfg.ipInfoPath(), IpInfoCountryAndAsnLookup::new));
       }
       return new CombinedIpTraitsLookup(collectors, metrics, knownCrawlerIpLookup);
     } catch (Throwable failure) {
       closeAfterFailure(collectors.iterator(), failure);
       throw failure;
     }
+  }
+
+  /// Records `path` for the configuration file watcher, then opens the database. A missing file
+  /// fails in [ConfigFiles#record] with its path. A file the reader refuses fails with its path
+  /// too, which the reader's own message may lack: maxmind-db 3.2.0 reports a truncated file only
+  /// as `newLimit > capacity`. The path names the file a downloader left broken.
+  private static IpTraitsCollector open(ConfigFiles files, String path, DatabaseOpener opener)
+      throws IOException {
+    files.record(Path.of(path));
+    try {
+      return opener.open(path);
+    } catch (IOException | RuntimeException e) {
+      throw new IOException("Cannot read IP database " + path + ": " + e.getMessage(), e);
+    }
+  }
+
+  /// The constructor of a database reader
+  @FunctionalInterface
+  private interface DatabaseOpener {
+    IpTraitsCollector open(String path) throws IOException;
   }
 
   /// @param collectors queried in order for each address, a later one overwrites what an earlier

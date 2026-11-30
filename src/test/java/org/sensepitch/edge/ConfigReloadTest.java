@@ -409,8 +409,8 @@ class ConfigReloadTest {
 
   /// The running watcher opens a new IP database renamed into its directory, the way the
   /// downloader sidecar of `TODO.md` Kubernetes item 13 updates a shared volume, without a
-  /// `reload` call. A file that is no database, or a truncated one, is rejected and the active
-  /// lookup stays; a valid database renamed in afterwards applies again.
+  /// `reload` call. A file that is no database, or a truncated one, is rejected with its path and
+  /// the active lookup stays; a valid database renamed in afterwards applies again.
   @Test
   void renamedIpDatabaseIsReloadedByTheWatcher(@TempDir Path dir) throws Exception {
     Path volume = Files.createDirectory(dir.resolve("ipinfo"));
@@ -437,12 +437,15 @@ class ConfigReloadTest {
       ReloadResult broken = results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS);
       assertThat(broken).isNotNull();
       assertThat(broken.applied()).isFalse();
-      assertThat(broken.message()).contains("ipinfo.mmdb");
+      assertThat(broken.message()).contains("Cannot read IP database " + database + ": ");
       assertThat(steps.proxy.state().ipTraitsLookup()).isSameAs(renamed);
       renameInto(volume, "ipinfo.mmdb", Arrays.copyOf(valid, valid.length / 2));
       ReloadResult truncated = results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS);
       assertThat(truncated).isNotNull();
       assertThat(truncated.applied()).isFalse();
+      assertThat(truncated.message())
+          .as("names the file the downloader left broken")
+          .contains("Cannot read IP database " + database + ": newLimit > capacity");
       assertThat(steps.proxy.state().ipTraitsLookup()).isSameAs(renamed);
       assertThat(renamed.lookup(address).isoCountry())
           .as("the active lookup still reads its own file")
