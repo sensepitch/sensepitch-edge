@@ -19,6 +19,7 @@ import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
+import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -94,7 +95,16 @@ import java.util.function.Consumer;
 /// the remaining delay, so a fast stream of parts costs no scheduling.
 ///
 /// Informational responses (1xx, e.g. `100 Continue`) pass through, the final response follows.
-/// HTTP pipelining is not supported, [DownstreamHandler] rejects a request during an exchange.
+/// HTTP pipelining is not supported, [RequestLoggingHandler] and [DownstreamHandler] refuse a
+/// request during an exchange. A request head that arrives after the last content of the final
+/// response was written, while that write is still pending, e.g. to a slow reader, starts the
+/// next exchange: it gets the receive timeout instead of the send timeout of the previous
+/// response, and the completion of the pending write leaves the timer and the keep-alive state of
+/// the new exchange alone (each head counts an exchange, the listener of a write checks it). If
+/// the connection closes after that response, the request is not passed on, all its messages are
+/// released, and the connection closes when the write completes. In the production pipeline the
+/// [RequestLoggingHandler] in front already drops such a request, so it is neither logged nor
+/// counted; this handler drops it as well when it runs without one.
 ///
 /// Place it after the HTTP codec, and after handlers that may answer a request themselves, so it
 /// sees every response.
@@ -154,6 +164,14 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
 
   /// The proxy shuts down, the connection closes after the current response
   private boolean closing;
+
+  /// Counts the request heads, so the listener of a response write acts only while its exchange is
+  /// the current one, see the class doc
+  private int exchange;
+
+  /// The last content of a final response after which the connection is closed was written; the
+  /// messages of a request read after it are released, see the class doc
+  private boolean lastResponse;
 
   /// The TLS handshake succeeded, so a timeout can be answered with a 408
   private boolean tlsEstablished;
@@ -282,7 +300,19 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
 
   @Override
   public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+    if (lastResponse && !receiving) {
+      // a request after the last response, read while its write is pending; the close follows
+      ReferenceCountUtil.release(msg);
+      return;
+    }
     if (msg instanceof HttpRequest request) {
+      exchange++;
+      if (!idle) {
+        // the last write of the previous response is pending (a head during the exchange is
+        // refused in front), its send timeout is not for this request, see the class doc
+        task.cancel();
+        task = receiveIdleTask(ctx);
+      }
       idle = false;
       responding = false;
       receiving = hasBody(request);
@@ -374,11 +404,19 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
             }
           };
     }
+    if (msg instanceof LastHttpContent && (!keepAlive || closing)) {
+      lastResponse = true;
+    }
+    int writtenExchange = exchange;
     promise =
         promise
             .unvoid()
             .addListener(
                 future -> {
+                  if (writtenExchange != exchange) {
+                    // the next request arrived while this write was pending, its state is set
+                    return;
+                  }
                   task.touch();
                   if (!(msg instanceof LastHttpContent)) {
                     return;
@@ -404,15 +442,19 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
                   }
                   idle = true;
                   task.cancel();
-                  task =
-                      new TimeoutTask(ctx, config.receiveTimeoutSeconds()) {
-                        @Override
-                        public void fire() {
-                          answerRequestTimeout(ctx, receiveIdlePhase());
-                        }
-                      };
+                  task = receiveIdleTask(ctx);
                 });
     super.write(ctx, msg, promise);
+  }
+
+  /// The timer while waiting for the next request on a keep-alive connection and receiving it
+  private TimeoutTask receiveIdleTask(ChannelHandlerContext ctx) {
+    return new TimeoutTask(ctx, config.receiveTimeoutSeconds()) {
+      @Override
+      public void fire() {
+        answerRequestTimeout(ctx, receiveIdlePhase());
+      }
+    };
   }
 
   /// The request announces a body, so the client may still be sending when the response starts

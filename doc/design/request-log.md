@@ -438,6 +438,21 @@ Known limits of the current implementation, checked against the code on 2026-11-
   drained; their metrics share the `destination` label, and the breaker gauges show the new one
   only.
 - **Fixed limits.** The backoff bounds (1 s to 30 s) and the stdout queue size are constants.
+- **Pipelined requests (2026-11-29).** The edge does not serve HTTP/1.1 pipelining. A request
+  head that arrives before the last content of the final response is written is refused, and the
+  exchange is logged as the first request, see `RequestLoggingHandler`. While an upstream
+  exchange is active, `RequestLoggingHandler` refuses the head itself, before the routing, the
+  protection or the unserviced host handling see it (`400` while waiting, a close while
+  responding); every message read afterwards is dropped. A head that arrives while that last
+  write is still pending logs the exchange as completed and starts the next one; if the pending
+  write fails afterwards, this is not reported. Tested in `FlowAndExceptionTest` and, through the
+  production pipeline, in `PipelinedRequestTest`. If that response closes the connection (no
+  keep-alive, e.g. the first request had `Connection: close`, or the shutdown had started when
+  its last content was written), `RequestLoggingHandler` drops the next request and every
+  message after it: it is neither processed nor logged nor counted, and the first request is
+  logged once with the result of the pending write, `499` if it fails. Before this was fixed on
+  2026-11-29, the dropped request was logged as a second line with `499` (`client_aborted`). See
+  `TimeoutsTest.requestAfterClosingResponseIsNotLogged`.
 
 ## Planned improvements
 

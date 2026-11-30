@@ -81,7 +81,8 @@ public class ProxyMetrics implements HasMultipleMetrics {
     /// A failed JA4 fingerprint, see [Ja4Handler]
     JA4,
     /// A second request on a connection before the exchange is complete (no pipelining, answered
-    /// with 400), see [DownstreamHandler]
+    /// with 400 or a close), see [DownstreamHandler#refuseAnotherRequest] and
+    /// [RequestLoggingHandler]
     ANOTHER_REQUEST,
     /// An unexpected exception
     OTHER;

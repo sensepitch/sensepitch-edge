@@ -100,22 +100,7 @@ public class DownstreamHandler extends ChannelDuplexHandler {
   @Override
   public void channelRead(ChannelHandlerContext ctx, Object msg) {
     if (msg instanceof HttpRequest request) {
-      // no pipelining, the HttpServerCodec delivers content only between a request and its last
-      // content, so a new request while the exchange is active is the only unexpected case
-      if (upstreamChannelFuture != null) {
-        String phase = exchangePhase();
-        LOG.incrementAndWarnOnce(
-            metrics.ingressErrorCounter,
-            new String[] {
-              ProxyMetrics.ingress(ctx), phase, ProxyMetrics.IngressErrorType.ANOTHER_REQUEST.label
-            },
-            ctx.channel(),
-            "another request is unexpected, phase=" + phase);
-        ReferenceCountUtil.release(request);
-        completeWithError(
-            ctx,
-            new HttpResponseStatus(
-                HttpResponseStatus.BAD_REQUEST.code(), "another request is unexpected"));
+      if (refuseAnotherRequest(ctx, request)) {
         return;
       }
       RequestLoggingHandler requestLog = RequestLoggingHandler.find(ctx);
@@ -246,6 +231,35 @@ public class DownstreamHandler extends ChannelDuplexHandler {
       ReferenceCountUtil.release(msg);
       // ignore, only react to an upstream connection problem after receiving LastHttpContent
     }
+  }
+
+  /// Refuses a request head that arrives while the exchange is active, which ends the exchange
+  /// with [#completeWithError]: a 400 while waiting for the response, a close once it started. No
+  /// pipelining, the HTTP codec delivers content only between a request and its last content, so
+  /// a new request while the exchange is active is the only unexpected case. Counted as
+  /// [ProxyMetrics.IngressErrorType#ANOTHER_REQUEST].
+  ///
+  /// @param ctx the context of this handler
+  /// @return `false` if no exchange is active, then `request` is left alone; otherwise it is
+  ///   released
+  boolean refuseAnotherRequest(ChannelHandlerContext ctx, HttpRequest request) {
+    if (upstreamChannelFuture == null) {
+      return false;
+    }
+    String phase = exchangePhase();
+    LOG.incrementAndWarnOnce(
+        metrics.ingressErrorCounter,
+        new String[] {
+          ProxyMetrics.ingress(ctx), phase, ProxyMetrics.IngressErrorType.ANOTHER_REQUEST.label
+        },
+        ctx.channel(),
+        "another request is unexpected, phase=" + phase);
+    ReferenceCountUtil.release(request);
+    completeWithError(
+        ctx,
+        new HttpResponseStatus(
+            HttpResponseStatus.BAD_REQUEST.code(), "another request is unexpected"));
+    return true;
   }
 
   /// Ends the active exchange after an error and closes the client connection. The upstream

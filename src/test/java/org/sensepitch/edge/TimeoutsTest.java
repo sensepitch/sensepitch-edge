@@ -12,6 +12,7 @@ import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_HANDSHAKE;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_HEAD;
 import static org.sensepitch.edge.IngressTimeoutHandler.SEND_BODY_IDLE;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
@@ -41,14 +42,18 @@ import io.netty.util.concurrent.MockTicker;
 import io.netty.util.concurrent.Promise;
 import java.lang.reflect.Field;
 import java.net.ConnectException;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /// Ingress and upstream timeouts on a mock ticker: the responses, the counters and the request log.
@@ -92,6 +97,12 @@ class TimeoutsTest {
 
   Promise<Channel> pendingConnect;
 
+  /// Upstream connections opened by [MockUpstream]
+  int upstreamConnects;
+
+  /// Keeps writes to the client pending while holding, e.g. for a slow reader; one per pipeline
+  FlowAndExceptionTest.HeldWrites heldWrites;
+
   EmbeddedChannel ingressChannel = ingressChannel(cfg);
 
   /// The ingress pipeline under test with the connection configuration
@@ -101,9 +112,11 @@ class TimeoutsTest {
 
   /// The ingress pipeline under test with the connection configuration and the TLS stand-in
   private EmbeddedChannel ingressChannel(ConnectionConfig config, TlsSessionHandler tls) {
+    heldWrites = new FlowAndExceptionTest.HeldWrites();
     return EmbeddedChannel.builder()
         .ticker(ticker)
         .handlers(
+            heldWrites,
             tls,
             new RequestLoggingHandler(proxyMetrics, requestLog),
             new IngressTimeoutHandler(config, proxyMetrics),
@@ -945,6 +958,311 @@ class TimeoutsTest {
     }
   }
 
+  /// Sends `/1`, which the upstream answers with keep-alive, and keeps the write of its response
+  /// pending, as for a client that reads slowly. A head read in that window starts the next
+  /// exchange, see [RequestLoggingHandler].
+  private void firstResponseWritePending() {
+    heldWrites.holding = true;
+    sendRequest("/empty-length");
+    rattle();
+    heldWrites.holding = false;
+    HttpResponse response = readResponse();
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("keep-alive");
+  }
+
+  /// The pending write of `/1` completes after `/2` arrived: `/2` keeps its response timeout, the
+  /// completion does not make the connection idle with the receive timeout of the next head
+  @Test
+  public void pendingLastWriteKeepsTheResponseTimeoutOfTheNextRequest() {
+    firstResponseWritePending();
+    sendRequest("/no-response");
+    heldWrites.succeed();
+    rattle();
+    ticker.advance(15, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat((Object) readResponse()).isNull();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_HEAD)).isZero();
+    ingressChannel.writeAndFlush(emptyLengthResponse());
+    HttpResponse response = readResponse();
+    assertThat(response.status().code()).isEqualTo(200);
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("keep-alive");
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(requestLogCapture.outcomes())
+        .containsExactly(RequestOutcome.COMPLETED, RequestOutcome.COMPLETED);
+  }
+
+  /// [#pendingLastWriteKeepsTheResponseTimeoutOfTheNextRequest]: an upstream that does not answer
+  /// `/2` still gets the 504 of the response timeout, not a 408
+  @Test
+  public void pendingLastWriteThenResponseTimeoutOfTheNextRequest() {
+    firstResponseWritePending();
+    sendRequest("/no-response");
+    heldWrites.succeed();
+    ticker.advance(29, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    HttpResponse response = readResponse();
+    assertThat(response.status()).isEqualTo(HttpResponseStatus.GATEWAY_TIMEOUT);
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_HEAD)).isZero();
+    assertThat(requestLogCapture.outcomes())
+        .containsExactly(RequestOutcome.COMPLETED, RequestOutcome.UPSTREAM_TIMEOUT);
+  }
+
+  /// A shutdown while `/2` waits for its upstream does not close the connection as if it was
+  /// idle, `/2` is answered with `Connection: close` first
+  @Test
+  public void pendingLastWriteThenShutdownWhileTheNextRequestWaits() {
+    firstResponseWritePending();
+    sendRequest("/no-response");
+    heldWrites.succeed();
+    rattle();
+    ingressChannel
+        .pipeline()
+        .fireUserEventTriggered(TrackIngressConnectionsHandler.ShutdownEvent.SHUTDOWN);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ingressChannel.writeAndFlush(emptyLengthResponse());
+    HttpResponse response = readResponse();
+    assertThat(response.status().code()).isEqualTo(200);
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+  }
+
+  /// `/2` has a body whose head arrived before the pending write of `/1` completed: the
+  /// completion is no early response of `/2`, the connection stays open after its response
+  @Test
+  public void pendingLastWriteIsNoEarlyResponseOfTheNextRequest() {
+    firstResponseWritePending();
+    ingressChannel.writeInbound(requestWithBody("/empty-length", false));
+    heldWrites.succeed();
+    rattle();
+    ingressChannel.writeInbound(new DefaultLastHttpContent(Unpooled.wrappedBuffer(BODY)));
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    HttpResponse response = readResponse();
+    assertThat(response.status().code()).isEqualTo(200);
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("keep-alive");
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(upstreamConnects).isEqualTo(2);
+  }
+
+  /// The body of `/2` stalls: the receive timeout of the body applies, not the send timeout of
+  /// `/1`, also while the write of `/1` is still pending
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void stalledBodyAfterPendingLastWriteGetsReceiveTimeout(boolean completeFirstWrite) {
+    firstResponseWritePending();
+    ingressChannel.writeInbound(requestWithBody("/no-response", false, 2));
+    if (completeFirstWrite) {
+      heldWrites.succeed();
+    }
+    rattle();
+    ticker.advance(9, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    HttpResponse response = readResponse();
+    assertThat(response.status()).isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_AFTER_SEND)).isZero();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isZero();
+  }
+
+  /// `/1` does not allow keep-alive: a head read while its last write is pending is not passed
+  /// on, its messages are released, and the connection closes when the write completes. With the
+  /// request log, [RequestLoggingHandler] drops it and logs only `/1`; without it,
+  /// [IngressTimeoutHandler] drops it on its own.
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void requestAfterPendingLastWriteWithoutKeepAliveIsDropped(boolean withRequestLog) {
+    if (!withRequestLog) {
+      ingressChannel.pipeline().remove(RequestLoggingHandler.class);
+    }
+    HttpRequest first =
+        new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/empty-length");
+    first.headers().set(HttpHeaderNames.CONNECTION, "close");
+    heldWrites.holding = true;
+    ingressChannel.writeInbound(first, LastHttpContent.EMPTY_LAST_CONTENT);
+    rattle();
+    heldWrites.holding = false;
+    HttpResponse response = readResponse();
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
+    assertThat(ingressChannel.isActive()).isTrue();
+    LastHttpContent body = new DefaultLastHttpContent(Unpooled.copiedBuffer(BODY));
+    ingressChannel.writeInbound(requestWithBody("/empty-length", false), body);
+    rattle();
+    assertThat(upstreamConnects).isEqualTo(1);
+    assertThat(body.refCnt()).isZero();
+    assertThat((Object) readResponse()).isNull();
+    heldWrites.succeed();
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat((Object) readResponse()).isNull();
+    assertThat(proxyMetrics.ingressTimeoutCounter.collect().getDataPoints()).isEmpty();
+    if (withRequestLog) {
+      assertOnlyFirstRequestLogged("/empty-length", RequestOutcome.COMPLETED);
+    }
+  }
+
+  /// The ways the response to `/1` closes the connection, see
+  /// [#requestAfterClosingResponseIsNotLogged]
+  enum ClosingResponse {
+    /// the request has `Connection: close`
+    REQUEST_CLOSE,
+    /// an HTTP/1.0 request without `Connection: keep-alive`
+    HTTP_1_0,
+    /// the upstream response has no defined length
+    UNKNOWN_LENGTH,
+    /// the shutdown starts before the response head, which gets `Connection: close`
+    SHUTDOWN_BEFORE_HEAD,
+    /// the shutdown starts after the response head was written with keep-alive
+    SHUTDOWN_DURING_RESPONSE
+  }
+
+  static Stream<Arguments> closingResponses() {
+    return Stream.of(ClosingResponse.values())
+        .flatMap(closing -> Stream.of(Arguments.of(closing, false), Arguments.of(closing, true)));
+  }
+
+  /// A request read after the last content of a response that closes the connection was
+  /// written, while that write is pending (a slow reader), is never processed: it is neither
+  /// forwarded nor logged nor counted, its messages are released, and `/1` is logged once with
+  /// the result of its write when the write completes. RFC 9112 section 9.6: a server that sends
+  /// `close` must not process further requests on the connection.
+  @ParameterizedTest
+  @MethodSource("closingResponses")
+  public void requestAfterClosingResponseIsNotLogged(ClosingResponse closing, boolean post) {
+    String uri = writeClosingResponsePending(closing);
+    LastHttpContent body = sendSecondRequest(post);
+    rattle();
+    assertThat(upstreamConnects).isEqualTo(1);
+    assertThat(body.refCnt()).isZero();
+    assertThat((Object) readResponse()).isNull();
+    assertThat(ingressChannel.isActive()).isTrue();
+    heldWrites.succeed();
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat((Object) readResponse()).isNull();
+    assertThat(proxyMetrics.ingressTimeoutCounter.collect().getDataPoints()).isEmpty();
+    assertOnlyFirstRequestLogged(uri, RequestOutcome.COMPLETED);
+    assertThat(requestLogCapture.lines().get(0)).contains(" 200 ");
+  }
+
+  /// The write of `/1` fails after the dropped request was read: `/1` is logged once, as aborted
+  /// by the client, with the real result of its write
+  @Test
+  public void failedWriteAfterDroppedRequestIsLoggedAsAborted() {
+    String uri = writeClosingResponsePending(ClosingResponse.REQUEST_CLOSE);
+    LastHttpContent body = sendSecondRequest(true);
+    rattle();
+    assertThat(body.refCnt()).isZero();
+    heldWrites.fail(new ClosedChannelException());
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertOnlyFirstRequestLogged(uri, RequestOutcome.CLIENT_ABORTED);
+    assertThat(requestLogCapture.lines().get(0)).contains(" 499 ");
+  }
+
+  /// Sends `/1` with a response that closes the connection as `closing` says, and holds the write
+  /// of its last content; the response head was read
+  ///
+  /// @return the URI of `/1`
+  private String writeClosingResponsePending(ClosingResponse closing) {
+    String uri = closing == ClosingResponse.UNKNOWN_LENGTH ? "/unknown-length" : "/empty-length";
+    switch (closing) {
+      case REQUEST_CLOSE, HTTP_1_0, UNKNOWN_LENGTH -> {
+        HttpVersion version =
+            closing == ClosingResponse.HTTP_1_0 ? HttpVersion.HTTP_1_0 : HttpVersion.HTTP_1_1;
+        HttpRequest first = new DefaultHttpRequest(version, HttpMethod.GET, uri);
+        if (closing == ClosingResponse.REQUEST_CLOSE) {
+          first.headers().set(HttpHeaderNames.CONNECTION, "close");
+        }
+        heldWrites.holding = true;
+        ingressChannel.writeInbound(first, LastHttpContent.EMPTY_LAST_CONTENT);
+        rattle();
+      }
+      case SHUTDOWN_BEFORE_HEAD -> {
+        uri = "/no-response";
+        sendRequest(uri);
+        rattle();
+        ingressChannel
+            .pipeline()
+            .fireUserEventTriggered(TrackIngressConnectionsHandler.ShutdownEvent.SHUTDOWN);
+        heldWrites.holding = true;
+        ingressChannel.writeAndFlush(emptyLengthResponse());
+      }
+      case SHUTDOWN_DURING_RESPONSE -> {
+        uri = "/no-response";
+        sendRequest(uri);
+        rattle();
+        ingressChannel.writeAndFlush(
+            new DefaultHttpResponse(
+                HttpVersion.HTTP_1_1,
+                HttpResponseStatus.OK,
+                emptyLengthResponse().headers().copy()));
+        ingressChannel
+            .pipeline()
+            .fireUserEventTriggered(TrackIngressConnectionsHandler.ShutdownEvent.SHUTDOWN);
+        heldWrites.holding = true;
+        ingressChannel.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT);
+      }
+    }
+    heldWrites.holding = false;
+    HttpResponse response = readResponse();
+    assertThat(response.status().code()).isEqualTo(200);
+    if (closing == ClosingResponse.SHUTDOWN_DURING_RESPONSE) {
+      assertThat(HttpUtil.isKeepAlive(response)).isTrue();
+      assertThat((Object) ingressChannel.readOutbound()).isInstanceOf(LastHttpContent.class);
+    } else {
+      assertThat(HttpUtil.isKeepAlive(response)).isFalse();
+    }
+    assertThat(ingressChannel.isActive()).isTrue();
+    return uri;
+  }
+
+  /// Sends `/2` while the last write of `/1` is pending, a `GET` or a `POST` with a body
+  ///
+  /// @return the last content sent, whose reference count shows that it was released
+  private LastHttpContent sendSecondRequest(boolean post) {
+    LastHttpContent body =
+        new DefaultLastHttpContent(post ? Unpooled.copiedBuffer(BODY) : Unpooled.buffer(0));
+    HttpRequest second =
+        post
+            ? requestWithBody("/2", false)
+            : new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/2");
+    ingressChannel.writeInbound(second, body);
+    return body;
+  }
+
+  /// Only `/1` is logged and counted, with `outcome`, and nothing stays in flight
+  private void assertOnlyFirstRequestLogged(String uri, RequestOutcome outcome) {
+    assertThat(requestLogCapture.lines()).hasSize(1);
+    assertThat(requestLogCapture.lines().get(0)).contains(" " + uri + " HTTP/");
+    assertThat(requestLogCapture.outcomes()).containsExactly(outcome);
+    String ingress = SanitizeHostHandler.MISSING_HOST;
+    assertThat(proxyMetrics.ingressRequestsStarted.labelValues(ingress).get()).isEqualTo(1);
+    assertThat(proxyMetrics.ingressRequestsInFlight()).isZero();
+    assertThat(proxyMetrics.upstreamRequestsInFlight().values()).allMatch(count -> count == 0);
+    assertThat(proxyMetrics.requestLogErrorCounter.get()).isZero();
+  }
+
+  /// The next response written to the client, skipping the empty buffers that
+  /// [FlowAndExceptionTest.HeldWrites] writes to complete held writes; `null` if there is none
+  private HttpResponse readResponse() {
+    Object msg;
+    do {
+      msg = ingressChannel.readOutbound();
+    } while (msg instanceof ByteBuf buffer && buffer.readableBytes() == 0);
+    return (HttpResponse) msg;
+  }
+
   /// The total body timeout is off by default, and a negative value is rejected
   @Test
   public void requestTimeoutDefaultOffAndNegativeRejected() {
@@ -1421,6 +1739,7 @@ class TimeoutsTest {
 
     @Override
     public Future<Channel> connect(ChannelHandlerContext downstreamContext) {
+      upstreamConnects++;
       Promise<Channel> promise = downstreamContext.executor().newPromise();
       if (deferConnect) {
         return pendingConnect = promise;

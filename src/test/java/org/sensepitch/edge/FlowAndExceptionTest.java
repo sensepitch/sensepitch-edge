@@ -34,6 +34,9 @@ import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.SocketException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -73,6 +76,9 @@ public class FlowAndExceptionTest {
   /// Simulates a slow client, see [FlushBlocker], set for each ingress channel
   FlushBlocker ingressFlushBlocker;
 
+  /// Keeps the writes to the client pending, see [HeldWrites], set for each ingress channel
+  HeldWrites heldWrites;
+
   /// Simulates a slow upstream, see [FlushBlocker]
   FlushBlocker upstreamFlushBlocker = new FlushBlocker();
 
@@ -82,7 +88,9 @@ public class FlowAndExceptionTest {
   EmbeddedChannel ingressChannel(SocketAddress remote) {
     // a handler instance can only be in one pipeline, so every ingress channel gets its own
     ingressFlushBlocker = new FlushBlocker();
+    heldWrites = new HeldWrites();
     ChannelHandler[] handlers = {
+      heldWrites,
       ingressFlushBlocker,
       TestTls.HANDLER,
       // in front like in Proxy#addHttpHandlers, for the HSTS policy of the responses
@@ -537,6 +545,149 @@ public class FlowAndExceptionTest {
     assertThat(logs.errors()).isEmpty();
   }
 
+  /// A request head pipelined while the edge waits for the upstream is refused with a 400 by the
+  /// [DownstreamHandler]. The request log has one line, for the first request with the 400 the
+  /// client got; the refused head is not counted as a started request and its body does not count.
+  @Test
+  public void pipelinedRequestWhileWaitingIsLoggedAsTheFirstRequest() {
+    heldWrites.holding = true;
+    ingressChannel.writeInbound(
+        request(HttpMethod.POST, "/1"), new DefaultLastHttpContent(body(2)));
+    rattle();
+    ingressChannel.writeInbound(request(HttpMethod.POST, "/2"), new DefaultHttpContent(body(3)));
+    RequestLoggingHandler handler = ingressChannel.pipeline().get(RequestLoggingHandler.class);
+    assertThat(handler.request().uri()).isEqualTo("/1");
+    assertThat(handler.requestBodyBytes()).isEqualTo(2);
+    assertThat(requestLogCapture.lines()).isEmpty();
+    heldWrites.succeed();
+    rattle();
+    HttpResponse response = ingressChannel.readOutbound();
+    assertThat(response.status().code()).isEqualTo(400);
+    assertThat(ingressChannel.isOpen()).isFalse();
+    assertThat(requestLogCapture.lines())
+        .singleElement()
+        .asString()
+        .contains("POST /1 HTTP/1.1", " 400 ");
+    assertRequestCounts(1, 1, 0);
+  }
+
+  /// A request head pipelined while the response is sent closes the connection, the
+  /// [DownstreamHandler] cannot answer it. The first request is logged once, as aborted.
+  @Test
+  public void pipelinedRequestWhileRespondingIsLoggedAsTheFirstRequest() {
+    ingressChannel.writeInbound(request(HttpMethod.GET, "/1"), new DefaultLastHttpContent());
+    rattle();
+    HttpResponse response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+    HttpUtil.setTransferEncodingChunked(response, true);
+    upstreamChannel.writeInbound(response);
+    rattle();
+    ingressChannel.writeInbound(request(HttpMethod.GET, "/2"), new DefaultLastHttpContent());
+    rattle();
+    assertThat(ingressChannel.isOpen()).isFalse();
+    assertThat(requestLogCapture.lines())
+        .singleElement()
+        .asString()
+        .contains("GET /1 HTTP/1.1", " 499 ");
+    assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.CLIENT_ABORTED);
+    assertRequestCounts(1, 0, 1);
+  }
+
+  /// A request read while the last write of the previous response is still pending, e.g. to a
+  /// slow reader, logs the previous request as completed and starts its own. The pending write
+  /// completing afterwards belongs to no exchange any more.
+  @Test
+  public void requestWhileTheLastWriteIsPendingIsLoggedSeparately() {
+    heldWrites.holding = true;
+    respondToRequest("/1", HttpResponseStatus.OK);
+    assertThat(requestLogCapture.lines()).isEmpty();
+    heldWrites.holding = false;
+    ingressChannel.writeInbound(request(HttpMethod.GET, "/2"), new DefaultLastHttpContent());
+    assertThat(requestLogCapture.lines())
+        .singleElement()
+        .asString()
+        .contains("GET /1 HTTP/1.1", " 200 ");
+    heldWrites.succeed();
+    rattle();
+    respond(HttpResponseStatus.NOT_FOUND);
+    assertThat(requestLogCapture.lines()).hasSize(2);
+    assertThat(requestLogCapture.lines().get(1)).contains("GET /2 HTTP/1.1", " 404 ");
+    assertThat(requestLogCapture.outcomes())
+        .containsExactly(RequestOutcome.COMPLETED, RequestOutcome.COMPLETED);
+    assertThat(ingressChannel.isOpen()).isTrue();
+    assertRequestCounts(2, 2, 0);
+  }
+
+  /// Limitation: once the next request started, a failure of the pending last write of the
+  /// previous response is not reported, that request was logged as completed already.
+  @Test
+  public void failureOfAPendingLastWriteAfterTheNextRequestIsNotReported() {
+    heldWrites.holding = true;
+    respondToRequest("/1", HttpResponseStatus.OK);
+    heldWrites.holding = false;
+    ingressChannel.writeInbound(request(HttpMethod.GET, "/2"), new DefaultLastHttpContent());
+    rattle();
+    respond(HttpResponseStatus.NOT_FOUND);
+    heldWrites.fail(new IOException("Broken pipe"));
+    rattle();
+    assertThat(requestLogCapture.lines()).hasSize(2);
+    assertThat(requestLogCapture.lines().get(0)).contains("GET /1 HTTP/1.1", " 200 ");
+    assertThat(requestLogCapture.lines().get(1)).contains("GET /2 HTTP/1.1", " 404 ");
+    assertThat(requestLogCapture.outcomes())
+        .containsExactly(RequestOutcome.COMPLETED, RequestOutcome.COMPLETED);
+    assertRequestCounts(2, 2, 0);
+  }
+
+  /// Keep-alive requests one after the other each get their line
+  @Test
+  public void keepAliveRequestsAreLoggedEach() {
+    respondToRequest("/1", HttpResponseStatus.OK);
+    respondToRequest("/2", HttpResponseStatus.NOT_FOUND);
+    assertThat(requestLogCapture.lines()).hasSize(2);
+    assertThat(requestLogCapture.lines().get(0)).contains("GET /1 HTTP/1.1", " 200 ");
+    assertThat(requestLogCapture.lines().get(1)).contains("GET /2 HTTP/1.1", " 404 ");
+    assertRequestCounts(2, 2, 0);
+  }
+
+  private static HttpRequest request(HttpMethod method, String uri) {
+    HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, method, uri);
+    if (method == HttpMethod.POST) {
+      HttpUtil.setTransferEncodingChunked(request, true);
+    }
+    return request;
+  }
+
+  private static ByteBuf body(int bytes) {
+    return Unpooled.copiedBuffer(new byte[bytes]);
+  }
+
+  /// Sends a GET request and lets the upstream answer it with an empty response of `status`
+  private void respondToRequest(String uri, HttpResponseStatus status) {
+    ingressChannel.writeInbound(request(HttpMethod.GET, uri), new DefaultLastHttpContent());
+    rattle();
+    respond(status);
+  }
+
+  /// Lets the upstream of the active exchange answer with an empty response of `status`
+  private void respond(HttpResponseStatus status) {
+    HttpResponse response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, status);
+    HttpUtil.setContentLength(response, 0);
+    upstreamChannel.writeInbound(response, LastHttpContent.EMPTY_LAST_CONTENT);
+    rattle();
+  }
+
+  /// Checks the ingress request counters, that nothing is in flight and the request log had no
+  /// error
+  private void assertRequestCounts(int started, int completed, int aborted) {
+    String ingress = SanitizeHostHandler.MISSING_HOST;
+    assertThat(proxyMetrics.ingressRequestsStarted.labelValues(ingress).get()).isEqualTo(started);
+    assertThat(proxyMetrics.ingressRequestsCompleted.labelValues(ingress).get())
+        .isEqualTo(completed);
+    assertThat(proxyMetrics.ingressRequestsAborted.labelValues(ingress).get()).isEqualTo(aborted);
+    assertThat(proxyMetrics.ingressRequestsInFlight()).isZero();
+    assertThat(proxyMetrics.upstreamRequestsInFlight()).isEmpty();
+    assertThat(proxyMetrics.requestLogErrorCounter.get()).isZero();
+  }
+
   /// Body content without a request has no upstream to go to.
   @Test
   public void contentWithoutRequestIsReleased() {
@@ -927,6 +1078,10 @@ public class FlowAndExceptionTest {
           };
       return upstreamChannel = new EmbeddedChannel(failWrites, forward);
     }
+    if (upstreamChannel != null) {
+      // a handler instance can only be in one pipeline, a later exchange gets its own
+      upstreamFlushBlocker = new FlushBlocker();
+    }
     return upstreamChannel = new EmbeddedChannel(upstreamFlushBlocker, forward);
   }
 
@@ -998,6 +1153,53 @@ public class FlowAndExceptionTest {
     void release(EmbeddedChannel channel) {
       blocked = false;
       channel.flush();
+    }
+  }
+
+  /// Keeps the promises of the writes while [#holding], so a write stays pending until the test
+  /// completes it with [#succeed()] or [#fail(Throwable)]. The message itself is passed on.
+  static class HeldWrites extends ChannelOutboundHandlerAdapter {
+
+    boolean holding;
+
+    private final List<ChannelPromise> held = new ArrayList<>();
+
+    private ChannelHandlerContext ctx;
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+      this.ctx = ctx;
+      if (holding && !promise.isVoid()) {
+        held.add(promise);
+        ctx.write(msg);
+      } else {
+        ctx.write(msg, promise);
+      }
+    }
+
+    /// Completes the held writes
+    void succeed() {
+      complete(ChannelPromise::trySuccess);
+    }
+
+    /// Fails the held writes with `cause`
+    void fail(Throwable cause) {
+      complete(promise -> promise.tryFailure(cause));
+    }
+
+    /// Completes the held writes inside a flush of the channel, as a transport does. So a close by
+    /// one of their listeners fires `channelInactive` after all listeners ran, not at once, as an
+    /// [EmbeddedChannel] does for a close outside of its own operations. An empty buffer is
+    /// written for that.
+    private void complete(Consumer<ChannelPromise> completion) {
+      List<ChannelPromise> promises = List.copyOf(held);
+      held.clear();
+      if (promises.isEmpty()) {
+        return;
+      }
+      ChannelPromise inFlush = ctx.newPromise();
+      inFlush.addListener(future -> promises.forEach(completion));
+      ctx.writeAndFlush(Unpooled.EMPTY_BUFFER, inFlush);
     }
   }
 }

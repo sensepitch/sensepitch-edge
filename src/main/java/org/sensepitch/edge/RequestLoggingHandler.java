@@ -12,8 +12,10 @@ import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpStatusClass;
+import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.Ticker;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -25,6 +27,25 @@ import java.util.function.Supplier;
 /// Listens to incoming and outgoing http messages and collects all relevant information during
 /// request processing and calls the request logger when the final response's last content is
 /// written. Informational responses keep the same request open.
+///
+/// One exchange is logged at a time, with one line. A request head that arrives while the exchange
+/// is in progress, before the last content of its final response was written, is pipelined, which
+/// the edge does not support. It neither replaces the exchange nor counts as started. When the
+/// [DownstreamHandler] of the exchange is waiting for or sending the response, it refuses the
+/// head right here, before any handler behind this one sees it: [SiteSelectorHandler] would
+/// replace the [DownstreamHandler] of the exchange and route the head to a new upstream, and the
+/// protection could answer it before the first response. The refusal ends the exchange with a 400
+/// while waiting or a close while responding, see [DownstreamHandler#refuseAnotherRequest], and
+/// every message read afterwards is released. Without such an exchange the head is passed on
+/// unchanged and its body does not count; the handler further in refuses it. Either way the
+/// exchange is logged as the request the client sent first. A request head that arrives after the
+/// last content of the final response was written, while that write is still pending, e.g. to a
+/// slow reader, logs the exchange as completed and starts the next one. Limitation: a later
+/// failure of that write is not reported, the exchange was logged already. When that response
+/// closes the connection, i.e. it does not allow keep-alive or the shutdown had started when its
+/// last content was written (the decision of [IngressTimeoutHandler]), there is no next exchange:
+/// the head and every message read afterwards are released without being passed on, logged or
+/// counted, and the pending write logs the exchange with its real result (RFC 9112, section 9.6).
 ///
 /// It also assigns each request its W3C trace context and sets the `traceparent` header that is
 /// sent to upstream, see [TraceContext] and [TraceContextConfig].
@@ -57,6 +78,32 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
   private HttpRequest request;
   private HttpResponse response;
   private boolean informationalResponse;
+
+  /// The last content of the final response of the exchange was written, its write may be
+  /// pending; the exchange is over for the next request head, see the class doc
+  private boolean lastContentWritten;
+
+  /// A request head arrived while the exchange was in progress, its content is not counted, see
+  /// the class doc
+  private boolean pipelined;
+
+  /// A pipelined head was refused, or a head arrived after the last content of a response that
+  /// closes the connection; either way the connection closes and every message read afterwards is
+  /// released, see the class doc
+  private boolean discardReads;
+
+  /// The final response of the exchange allows keep-alive, see [HttpUtil#isKeepAlive]
+  private boolean responseKeepAlive;
+
+  /// The connection closes after the last content written, see [#lastContentWritten]: the final
+  /// response does not allow keep-alive, or the shutdown had started when it was written. The
+  /// same decision as [IngressTimeoutHandler], which sets `Connection: close` before this handler
+  /// sees the response head.
+  private boolean closesAfterLastContent;
+
+  /// The shutdown drain reached the connection, see [TrackIngressConnectionsHandler#drain()]
+  private boolean shuttingDown;
+
   private long requestStartTime;
   private final RequestLogger logger;
   private Channel channel;
@@ -153,8 +200,32 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
 
   @Override
   public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-    if (msg instanceof HttpRequest) {
-      request = (HttpRequest) msg;
+    if (discardReads) {
+      ReferenceCountUtil.release(msg);
+      return;
+    }
+    if (msg instanceof HttpRequest head) {
+      if (request != null) {
+        if (!lastContentWritten) {
+          if (refuseAnotherRequest(ctx, head)) {
+            discardReads = true;
+            return;
+          }
+          pipelined = true;
+          super.channelRead(ctx, msg);
+          return;
+        }
+        if (closesAfterLastContent) {
+          // no next exchange on this connection, the pending write logs this one, see class doc
+          discardReads = true;
+          ReferenceCountUtil.release(msg);
+          return;
+        }
+        metrics.countRequestCompleted(request);
+        log(ctx);
+      }
+      pipelined = false;
+      request = head;
       if (tls == null) {
         // Proxy#addHttpHandlers refused a pipeline without it
         tls =
@@ -172,13 +243,23 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
       assignTraceContext(request);
     }
     // count before passing on, the content is released further down the pipeline
-    if (msg instanceof HttpContent content) {
+    if (msg instanceof HttpContent content && !pipelined) {
       requestBodyBytes += content.content().readableBytes();
-    }
-    if (msg instanceof LastHttpContent) {
-      requestCompleteTimeNanos = ticker.nanoTime();
+      if (msg instanceof LastHttpContent) {
+        requestCompleteTimeNanos = ticker.nanoTime();
+      }
     }
     super.channelRead(ctx, msg);
+  }
+
+  /// Lets the [DownstreamHandler] of the exchange refuse a pipelined head before any handler
+  /// behind this one sees it, see the class doc
+  ///
+  /// @return `false` if no [DownstreamHandler] has an active exchange
+  private static boolean refuseAnotherRequest(ChannelHandlerContext ctx, HttpRequest head) {
+    ChannelHandlerContext exchange = ctx.pipeline().context(DownstreamHandler.class);
+    return exchange != null
+        && ((DownstreamHandler) exchange.handler()).refuseAnotherRequest(exchange, head);
   }
 
   /// Assigns the trace context of the request and sets the `traceparent` header for upstream. A
@@ -211,6 +292,7 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
       informationalResponse = httpResponse.status().codeClass() == HttpStatusClass.INFORMATIONAL;
       if (!informationalResponse) {
         response = httpResponse;
+        responseKeepAlive = HttpUtil.isKeepAlive(httpResponse);
         responseWritten = true;
         contentBytes = 0;
       }
@@ -234,10 +316,14 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
         // don't send to logging
         // request = MOCK_REQUEST;
       } else {
+        lastContentWritten = true;
+        closesAfterLastContent = shuttingDown || !responseKeepAlive;
+        HttpRequest exchange = request;
         promise = promise.unvoid();
         promise.addListener(
             future -> {
-              if (request == null) {
+              // logged already, at the close or when the next request arrived
+              if (request != exchange) {
                 return;
               }
               if (future.isSuccess()) {
@@ -289,6 +375,7 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
     bytesReceivedStart = countByteIoHandler.getBytesReceived();
     bytesSentStart = countByteIoHandler.getBytesSent();
     request = null;
+    lastContentWritten = false;
     upstream = null;
     if (upstreamInFlight != null) {
       upstreamInFlight.decrement();
@@ -406,6 +493,16 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
   /// Write a log if the connection is closed before the full response is received. Rationale: In
   /// case of a PUT or POST the request may have an effect, so we should also log it. In this case
   /// we set contentBytes to 0, because the contentBytes do not reflect
+  /// Notes the start of the shutdown, which closes the connection after the current response,
+  /// see [#closesAfterLastContent]
+  @Override
+  public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+    if (evt == TrackIngressConnectionsHandler.ShutdownEvent.SHUTDOWN) {
+      shuttingDown = true;
+    }
+    super.userEventTriggered(ctx, evt);
+  }
+
   @Override
   public void channelInactive(ChannelHandlerContext ctx) throws Exception {
     if (request != null) {

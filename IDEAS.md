@@ -200,3 +200,41 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   this meets 66fb697, which turns the reads on again in the failure branch, the merged connect
   listener must keep the pause end for both outcomes. Operators, low importance until the
   branches meet. From the `end-rate-pause-on-failed-connect` turn, 2026-11-29.
+- A pipelined request head no longer replaces the exchange in `RequestLoggingHandler`, but it
+  still passes the handlers before the one that refuses it. `SiteSelectorHandler.setRoute` and
+  `DeflectorHandler.setProtectionOutcome` then report for it into the log of the first request:
+  the route (the last report wins) can be the pipelined one (inferred from the code, not tested).
+  Refusing a head while an exchange is in progress right after `RequestLoggingHandler` would keep
+  the log exact. Operators, low importance. From the `keep-pipelined-request-log` turn,
+  2026-11-29.
+- Reproduced and fixed the bullet "A pipelined request head no longer replaces the exchange"
+  above (`keep-pipelined-request-log` turn), which was worse than a wrong route in the log: the
+  head passed `SiteSelectorHandler`, which replaced the `DownstreamHandler` of the waiting
+  exchange, so its "another request is unexpected" check never ran in the production pipeline.
+  Seen in `PipelinedRequestTest` on e05bc66, with `/1` waiting for its upstream: a pipelined
+  `/2` went to a second upstream connection; for a protected site the challenge `403` was written
+  before the `200` of `/1`; a known host without a site got a `307` and an unknown host a `400`
+  with a close; while `/1` was responding, `/2` was forwarded and the connection stayed open.
+  `RequestLoggingHandler` now refuses the head itself through
+  `DownstreamHandler#refuseAnotherRequest`. Operators, high importance, a client could get the
+  answer of another request. From the `refuse-pipelined-head-before-routing` turn, 2026-11-29.
+- Found and fixed on `claude-private/refuse-pipelined-head-before-routing` (c6a4861): a request
+  head read while the last write of the previous response was still pending (a slow reader)
+  started the next exchange in `RequestLoggingHandler` and `DownstreamHandler`, but the write
+  listener of `IngressTimeoutHandler` then overwrote its state. Seen in `TimeoutsTest` on c6a4861:
+  a waiting `GET` got a `408` `receive_head` at the receive timeout instead of its response or
+  the `504`, and a shutdown closed it at once; a `POST` whose head came first was closed after
+  its body although answered with keep-alive; a stalled body got the `502` of `send_body_idle`
+  after the send timeout, or a close counted as `receive_after_send`; and after a response to a
+  `Connection: close` request the next request was forwarded and the connection stayed open.
+  Left open: the request dropped in that last case is logged as `499` (`client_aborted`), since
+  `RequestLoggingHandler` started it before `IngressTimeoutHandler` dropped it. Operators, low
+  importance. From the `keep-timer-state-of-next-exchange` turn, 2026-11-29.
+- Fixed the leftover of the `keep-timer-state-of-next-exchange` bullet (4a8712b): a request read
+  while the last write of a response that closes the connection was pending was logged as a
+  second line with `499` (`client_aborted`) and counted as started, although it was never
+  processed. Seen in `TimeoutsTest.requestAfterClosingResponseIsNotLogged` on 4a8712b for a
+  `Connection: close` request, HTTP/1.0, a response without length and a shutdown before or
+  during the response; when the pending write failed, the first request was even logged as
+  `200`. `RequestLoggingHandler` now drops such a request and logs the first one with the result
+  of its write. From the `skip-log-of-request-after-close` turn, 2026-11-29.

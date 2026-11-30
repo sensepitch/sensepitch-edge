@@ -188,6 +188,9 @@ done or merged. Items after item 3 build on its deployment check on a local kind
     Tokens don't need to carry difficulty or setup info in general. This can be derived
     from the prefix. The admission configuration would be shared with all services that
     accept it, anyways.
+      - BLOCKED: waits on the two unchecked wire-format choices in
+        [admission-replay-draft.md](doc/design/admission-replay-draft.md) (token bytes, signed
+        envelope).
     - [ ] Implement or define steps, if needed
 
 ## Ingress, HTTP
