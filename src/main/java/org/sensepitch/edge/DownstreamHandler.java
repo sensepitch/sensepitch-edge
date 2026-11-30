@@ -262,7 +262,8 @@ public class DownstreamHandler extends ChannelDuplexHandler {
     return true;
   }
 
-  /// Ends the active exchange after an error and closes the client connection. The upstream
+  /// Ends the active exchange after an error and closes the client connection, in stages while the
+  /// request is not complete, see [LingeringClose] and [IngressTimeoutHandler]. The upstream
   /// connection is dropped, so it sends nothing more to the client. If the response has not
   /// started, the client gets an error response with `status`. If it has started, the headers and
   /// maybe a part of the body are out, and a second response would corrupt the stream, so the
@@ -278,7 +279,7 @@ public class DownstreamHandler extends ChannelDuplexHandler {
     }
     FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status);
     response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-    ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+    ctx.writeAndFlush(response).addListener(LingeringClose.CLOSE);
   }
 
   /// Ends the use of the upstream of the active exchange and releases it. The reference is cleared

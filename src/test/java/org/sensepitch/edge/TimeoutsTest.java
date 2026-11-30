@@ -4,13 +4,13 @@ import static io.netty.util.concurrent.Ticker.newMockTicker;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
-import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_AFTER_SEND;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_BODY_IDLE;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_BODY_RATE;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_BODY_TOTAL;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_HANDSHAKE;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_HEAD;
 import static org.sensepitch.edge.IngressTimeoutHandler.SEND_BODY_IDLE;
+import static org.sensepitch.edge.LingeringClose.LINGER;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -104,6 +104,9 @@ class TimeoutsTest {
   /// Keeps writes to the client pending while holding, e.g. for a slow reader; one per pipeline
   FlowAndExceptionTest.HeldWrites heldWrites;
 
+  /// The pipeline is built on a [HalfClosableEmbeddedChannel], see [#useHalfClosableChannel()]
+  boolean halfClosable;
+
   EmbeddedChannel ingressChannel = ingressChannel(cfg);
 
   /// The ingress pipeline under test with the connection configuration
@@ -114,16 +117,25 @@ class TimeoutsTest {
   /// The ingress pipeline under test with the connection configuration and the TLS stand-in
   private EmbeddedChannel ingressChannel(ConnectionConfig config, TlsSessionHandler tls) {
     heldWrites = new FlowAndExceptionTest.HeldWrites();
-    return EmbeddedChannel.builder()
-        .ticker(ticker)
-        .handlers(
-            heldWrites,
-            tls,
-            new RequestLoggingHandler(proxyMetrics, requestLog),
-            new IngressTimeoutHandler(config, proxyMetrics),
-            new DownstreamHandler(new MockUpstream(), proxyMetrics),
-            new ExceptionHandler(proxyMetrics))
-        .build();
+    EmbeddedChannel.Builder builder =
+        EmbeddedChannel.builder()
+            .ticker(ticker)
+            .handlers(
+                heldWrites,
+                tls,
+                new RequestLoggingHandler(proxyMetrics, requestLog),
+                new IngressTimeoutHandler(config, proxyMetrics),
+                new DownstreamHandler(new MockUpstream(), proxyMetrics),
+                new ExceptionHandler(proxyMetrics));
+    return halfClosable ? new HalfClosableEmbeddedChannel(builder) : builder.build();
+  }
+
+  /// Replaces the pipeline of the test with one on a [HalfClosableEmbeddedChannel], on which a
+  /// connection ending after an incomplete request lingers, see [LingeringClose]
+  private HalfClosableEmbeddedChannel useHalfClosableChannel() {
+    halfClosable = true;
+    useConfig(cfg);
+    return (HalfClosableEmbeddedChannel) ingressChannel;
   }
 
   /// Replaces the pipeline of the test with one of another connection configuration
@@ -227,6 +239,22 @@ class TimeoutsTest {
     assertThat(response.status().code()).isEqualTo(408);
     assertThat(response.headers().toString()).contains("connection: close");
     assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(1);
+  }
+
+  /// The 408 of an idle keep-alive connection lingers, the next head was expected, also with the
+  /// [DownstreamHandler] of the previous request in the pipeline, which writes it
+  @Test
+  public void keepAliveIdleTimeoutLingers() {
+    HalfClosableEmbeddedChannel channel = useHalfClosableChannel();
+    sendRequest("/empty-length");
+    rattle();
+    channel.releaseOutbound();
+    ticker.advance(10, SECONDS);
+    rattle();
+    HttpResponse response = channel.readOutbound();
+    assertThat(response.status().code()).isEqualTo(408);
+    assertThat(channel.isOutputShutdown()).isTrue();
+    assertThat(channel.isActive()).isTrue();
   }
 
   /// Receiving a part of the request moves the deadline, the timeout is rescheduled instead of
@@ -619,54 +647,125 @@ class TimeoutsTest {
   }
 
   /// The upstream starts responding before the request body is complete, e.g. with an early 413.
-  /// The connection does not stay open for another request, it is closed after the rest of the
-  /// body was read, see [IngressTimeoutHandler] for why not at once.
+  /// The connection does not stay open for another request: its output is shut down after the
+  /// response, and the rest of the body is dropped until the client closes, see [LingeringClose].
+  /// Neither the upstream nor a timeout sees it.
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  public void earlyResponseClosesConnectionAfterTheBody(boolean chunked) {
-    ingressChannel.writeInbound(requestWithBody("/early-response", chunked));
+  public void earlyResponseLingersUntilTheClientCloses(boolean chunked) {
+    HalfClosableEmbeddedChannel channel = useHalfClosableChannel();
+    channel.writeInbound(requestWithBody("/early-response", chunked));
     rattle();
-    HttpResponse response = ingressChannel.readOutbound();
+    HttpResponse response = channel.readOutbound();
     assertThat(response.status().code()).isEqualTo(200);
     assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
     assertThat(response.headers().contains(LegacyHeaderNames.KEEP_ALIVE)).isFalse();
-    ticker.advance(9, SECONDS);
+    channel.releaseOutbound();
+    assertThat(channel.isOutputShutdown()).isTrue();
+    ticker.advance(1, SECONDS);
     rattle();
-    ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(BODY)));
-    ticker.advance(9, SECONDS);
+    DefaultLastHttpContent rest = new DefaultLastHttpContent(Unpooled.wrappedBuffer(BODY));
+    channel.writeInbound(rest);
+    assertThat(rest.refCnt()).as("dropped").isZero();
+    ticker.advance(1, SECONDS);
     rattle();
-    assertThat(ingressChannel.isActive()).as("receiving moves the receive timeout").isTrue();
-    ingressChannel.writeInbound(new DefaultLastHttpContent(Unpooled.wrappedBuffer(BODY)));
-    assertThat(ingressChannel.isActive()).isFalse();
-    assertThat((Object) ingressChannel.readOutbound()).isNull();
-    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_AFTER_SEND)).isEqualTo(0);
+    assertThat(channel.isActive()).as("the read moved the idle bound").isTrue();
+    channel.close();
+    assertThat((Object) channel.readOutbound()).isNull();
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, LINGER)).isZero();
     assertThat(requestLogCapture.lines())
         .singleElement()
         .asString()
         .contains("POST /early-response HTTP/1.1 200");
   }
 
-  /// After an early response the client stops sending the body: the connection is closed after the
-  /// receive timeout, without a 408, the request was answered already.
+  /// After an early response the client stops sending the body: the connection is closed after
+  /// the idle bound of the linger, without a 408, the request was answered already
   @Test
   public void earlyResponseThenClientStalls() {
-    ingressChannel.writeInbound(requestWithBody("/early-response", false));
+    HalfClosableEmbeddedChannel channel = useHalfClosableChannel();
+    channel.writeInbound(requestWithBody("/early-response", false));
     rattle();
-    HttpResponse response = ingressChannel.readOutbound();
+    HttpResponse response = channel.readOutbound();
     assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
-    ticker.advance(9, SECONDS);
+    ticker.advance(ConnectionConfig.DEFAULT.lingerIdleSeconds() - 1, SECONDS);
     rattle();
-    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(channel.isActive()).isTrue();
     ticker.advance(1, SECONDS);
     rattle();
-    assertThat(ingressChannel.isActive()).isFalse();
-    assertThat((Object) ingressChannel.readOutbound()).isNull();
+    assertThat(channel.isActive()).isFalse();
+    assertThat((Object) channel.readOutbound()).isNull();
     // the request was logged, so like a keep-alive timeout it counts for the TLS server name
-    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_AFTER_SEND)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, LINGER)).isEqualTo(1);
     assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(0);
     assertThat(requestLogCapture.outcomes())
         .hasSize(1)
         .doesNotContain(RequestOutcome.REQUEST_TIMEOUT);
+  }
+
+  /// A channel that cannot shut down its output is closed right after the early response
+  @Test
+  public void earlyResponseClosesAtOnceWithoutHalfClose() {
+    ingressChannel.writeInbound(requestWithBody("/early-response", false));
+    rattle();
+    HttpResponse response = ingressChannel.readOutbound();
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, LINGER)).isZero();
+  }
+
+  /// A 408 for a stalled body, written by [DownstreamHandler#completeWithError], is followed by the
+  /// linger, which closes after its idle bound: the client may still be sending the body
+  @Test
+  public void stalledBody408Lingers() {
+    HalfClosableEmbeddedChannel channel = useHalfClosableChannel();
+    channel.writeInbound(requestWithBody("/no-response", false));
+    ticker.advance(10, SECONDS);
+    rattle();
+    assertOnlyResponse(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(channel.isOutputShutdown()).isTrue();
+    assertThat(channel.isActive()).isTrue();
+    ticker.advance(ConnectionConfig.DEFAULT.lingerIdleSeconds(), SECONDS);
+    rattle();
+    assertThat(channel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
+    // the request was logged, so it counts for the TLS server name
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, LINGER)).isEqualTo(1);
+    assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.REQUEST_TIMEOUT);
+  }
+
+  /// The 408 of a connection that sent no request, written by [IngressTimeoutHandler] itself, is
+  /// followed by the linger: a head was expected. The client's close ends it, not counted.
+  @Test
+  public void idle408LingersUntilTheClientCloses() {
+    HalfClosableEmbeddedChannel channel = useHalfClosableChannel();
+    ticker.advance(10, SECONDS);
+    rattle();
+    HttpResponse response = channel.readOutbound();
+    assertThat(response.status()).isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(channel.isOutputShutdown()).isTrue();
+    assertThat(channel.isActive()).isTrue();
+    channel.close();
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_HEAD)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, LINGER)).isZero();
+  }
+
+  /// A connection that ends after a complete request closes at once, also when it could linger:
+  /// the client sends nothing more. Once with `Connection: close` of the client, once with the
+  /// 504 of the response timeout, which [ExceptionHandler] writes with [LingeringClose#CLOSE].
+  @ParameterizedTest
+  @ValueSource(strings = {"/empty-length", "/no-response"})
+  public void completeRequestClosesAtOnce(String uri) {
+    HalfClosableEmbeddedChannel channel = useHalfClosableChannel();
+    HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri);
+    request.headers().set(HttpHeaderNames.CONNECTION, "close");
+    channel.writeInbound(request, LastHttpContent.EMPTY_LAST_CONTENT);
+    ticker.advance(30, SECONDS);
+    rattle();
+    HttpResponse response = channel.readOutbound();
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
+    assertThat(channel.isActive()).isFalse();
+    assertThat(channel.isOutputShutdown()).isFalse();
   }
 
   /// A request that does not allow keep-alive gets `Connection: close` and the connection is closed
@@ -915,23 +1014,23 @@ class TimeoutsTest {
   }
 
   /// A response that starts before the body is complete ends the total body timeout: the
-  /// request is answered, the rest of the body is read under the receive timeout, see
-  /// [#earlyResponseClosesConnectionAfterTheBody]
+  /// request is answered, the rest of the body is left to the linger, whose timer is then the only
+  /// one, see [#earlyResponseLingersUntilTheClientCloses]
   @Test
   public void earlyResponseEndsRequestTimeout() {
+    useHalfClosableChannel();
     ingressChannel.writeInbound(requestWithBody("/early-response", false, 4));
     rattle();
     HttpResponse response = ingressChannel.readOutbound();
     assertThat(response.status()).isEqualTo(HttpResponseStatus.OK);
-    // until 27 s, past the deadline of 25 s
-    trickle(3);
     assertThat(scheduledTasks()).isEqualTo(1);
-    assertThat(ingressChannel.isActive()).isTrue();
-    assertThat((Object) ingressChannel.readOutbound()).isNull();
-    ingressChannel.writeInbound(new DefaultLastHttpContent(Unpooled.wrappedBuffer(BODY)));
+    // past the deadline of 25 s
+    ticker.advance(30, SECONDS);
+    rattle();
     assertThat(ingressChannel.isActive()).isFalse();
     assertThat((Object) ingressChannel.readOutbound()).isNull();
     assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, LINGER)).isEqualTo(1);
     assertThat(requestLogCapture.outcomes()).doesNotContain(RequestOutcome.REQUEST_TIMEOUT);
   }
 
@@ -1301,7 +1400,7 @@ class TimeoutsTest {
     HttpResponse response = readResponse();
     assertThat(response.status()).isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
     assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
-    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_AFTER_SEND)).isZero();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, LINGER)).isZero();
     assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isZero();
   }
 

@@ -6,7 +6,6 @@ import static org.sensepitch.edge.ProxyMetrics.IngressErrorType.RESET;
 import static org.sensepitch.edge.ProxyMetrics.IngressErrorType.SSL;
 import static org.sensepitch.edge.ProxyMetrics.IngressErrorType.TIMEOUT;
 
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.DecoderException;
@@ -187,6 +186,6 @@ public class ExceptionHandler extends ChannelInboundHandlerAdapter {
   private static void completeWithError(ChannelHandlerContext ctx, HttpResponseStatus status) {
     FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status);
     response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-    ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+    ctx.writeAndFlush(response).addListener(LingeringClose.CLOSE);
   }
 }

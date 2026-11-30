@@ -12,7 +12,7 @@ production pipeline: `wwwRedirectKeepsPathAndQuery` (the `GET` rows below plus a
 an absolute form with another host and an origin form `//other.example/x`, which stays a path of
 the `www.` host), `wwwRedirectStatusByMethod` (`HEAD` `301`; `PUT`, `DELETE`, `OPTIONS` `308`;
 `OPTIONS *` to the bare `www.` host), `wwwRedirectOfPostWithBody` and
-`wwwRedirectOfPostClosesAfterTheBody` (`308`, closed after the body). Now:
+`wwwRedirectOfPostLingersForTheBody` (`308`, then a staged close). Now:
 
 | Request for `example.org` | Status | `Location` |
 |---|---|---|
@@ -106,7 +106,9 @@ What the tests verify beyond the table:
   until the `LastHttpContent` is read and closes then; no second response is written and the
   request log has one line, `301`. Removing the `closeAfterRequest` close in
   `IngressTimeoutHandler` fails both `POST` tests, so the close path the code reading above
-  describes is the one taken.
+  describes is the one taken. Changed on 2026-11-30 by the staged close of
+  [lingering-close-draft.md](lingering-close-draft.md): the connection lingers after the `308`
+  and drops the body in front of the codec; the test is now `wwwRedirectOfPostLingersForTheBody`.
 - The body parts are released (reference count 0), dropped by `skipFollowingContent`.
 - The request log records the request target as received: `/` for `/?utm=x` (the path without
   the query), `/a` for `/a?b=c`, and `https://example.org/x` for the absolute form.

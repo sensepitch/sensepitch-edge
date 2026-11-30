@@ -250,6 +250,19 @@ class DecoderFailureHandlerTest {
     assertBodyRejected(response);
   }
 
+  /// The codec discards what follows a malformed chunk while the client may still be sending: on a
+  /// channel that can half-close, the 400 is followed by the staged close, see [LingeringClose]
+  @Test
+  void malformedChunkSizeLingers() {
+    useUpstream(true);
+    String response = send(chunkedHead() + "5\r\nhello\r\nzz\r\n");
+    assertThat(response).startsWith("HTTP/1.1 400 Bad Request\r\n");
+    assertThat(((HalfClosableEmbeddedChannel) channel).isOutputShutdown()).isTrue();
+    assertThat(channel.isOpen()).isTrue();
+    assertThat(send("more body")).isEmpty();
+    assertThat(forwarded).containsExactly("head", "content:5");
+  }
+
   /// A chunk not followed by CRLF, Netty's [InvalidChunkTerminationException]
   @Test
   void missingChunkDelimiterIs400AndNotForwarded() {
@@ -379,17 +392,24 @@ class DecoderFailureHandlerTest {
   /// the [DecoderFailureHandler] and a [DownstreamHandler] with a [RecordingUpstream], the order
   /// of [Proxy#addHttpHandlers]
   private void useUpstream() {
+    useUpstream(false);
+  }
+
+  /// As [#useUpstream()], on a [HalfClosableEmbeddedChannel] when `halfClosable` is set
+  private void useUpstream(boolean halfClosable) {
     channel.finishAndReleaseAll();
     ProxyMetrics metrics = proxy.metrics();
-    channel =
-        new EmbeddedChannel(
-            TestTls.HANDLER,
-            proxy.newHttpServerCodec(),
-            new RequestLoggingHandler(metrics, requestLog.plainText()),
-            new IngressTimeoutHandler(ConnectionConfig.DEFAULT, metrics),
-            new DecoderFailureHandler(),
-            new DownstreamHandler(new RecordingUpstream(metrics), metrics),
-            new ExceptionHandler(metrics));
+    EmbeddedChannel.Builder builder =
+        EmbeddedChannel.builder()
+            .handlers(
+                TestTls.HANDLER,
+                proxy.newHttpServerCodec(),
+                new RequestLoggingHandler(metrics, requestLog.plainText()),
+                new IngressTimeoutHandler(ConnectionConfig.DEFAULT, metrics),
+                new DecoderFailureHandler(),
+                new DownstreamHandler(new RecordingUpstream(metrics), metrics),
+                new ExceptionHandler(metrics));
+    channel = halfClosable ? new HalfClosableEmbeddedChannel(builder) : builder.build();
   }
 
   /// The decoder discards the head, so the request has no host: counted as a missing host

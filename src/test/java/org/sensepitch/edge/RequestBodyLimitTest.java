@@ -118,18 +118,18 @@ class RequestBodyLimitTest {
     assertThat(outcomeCounts()).isEqualTo(Map.of("completed", 1L));
   }
 
-  /// The static site answers on the head, so a chunked body that grows over the limit later finds
-  /// the response complete: the connection is closed, no second response
+  /// The static site answers on the head, so the connection ends with that response, before a
+  /// chunked body could grow over the limit: no second response. The rest of the body is left to
+  /// the linger, see [LingeringClose]; this channel cannot half-close, so it is closed at once.
   @Test
-  void chunkedOverTheLimitAfterTheResponseCloses() {
+  void chunkedBodyAfterTheResponseEndsWithTheConnection() {
     useLimit(LIMIT);
     String head =
         "POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n" + chunk(LIMIT);
     String response = send(head);
     assertThat(response).startsWith("HTTP/1.1 200 OK\r\n").endsWith("a test response");
-    assertThat(channel.isOpen()).isTrue();
-    assertThat(send(chunk(1))).isEmpty();
     assertThat(channel.isOpen()).isFalse();
+    assertThat(outcomeCounts()).isEqualTo(Map.of("completed", 1L));
   }
 
   /// While the 413 is still being written, the close waits for it: the rest of the refused body

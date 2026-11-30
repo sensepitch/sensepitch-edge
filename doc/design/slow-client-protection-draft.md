@@ -88,7 +88,7 @@ phases, in the order of a connection:
 | body, total | `receiveBodyTimeoutSeconds` from the complete head, `0` = off (default), caps the body timer | nothing | 408, `receive_body_total` |
 | wait for the response | `httpResponseTimeoutSeconds` from the end of the HTTP request | nothing | 504, outcome `upstream_timeout` |
 | writing the response | `sendTimeoutSeconds`, idle | every completed write; since entry 8 also bytes taken from the outbound buffer | close, outcome `response_write_timeout` |
-| rest of the body after an early response | `receiveTimeoutSeconds`, idle | every `HttpContent` | close, `receive_after_send` |
+| rest of the body after an early response | `receiveTimeoutSeconds`, idle; since 2026-11-30 the staged close, 2 s idle, 10 s total, 2 MiB, see [lingering-close-draft.md](lingering-close-draft.md) | every `HttpContent`; since 2026-11-30 every read | close, `receive_after_send`; since 2026-11-30 `linger` |
 | keep-alive wait and head of the next request | `receiveTimeoutSeconds` from the end of the response | nothing, see below | 408, `keep_alive` |
 
 Defaults in `ConnectionConfig.DEFAULT`: read 30 s, write 30 s, response 15 s, request 0 (off).

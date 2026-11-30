@@ -1,6 +1,5 @@
 package org.sensepitch.edge;
 
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -25,8 +24,8 @@ import java.util.Set;
 /// The head is not passed on, so no site serves the request and no upstream is connected. The
 /// client gets 400 with `Connection: close`, logged with the outcome [RequestOutcome#COMPLETED]
 /// and the source [ResponseSource#EDGE], like other requests the edge rejects itself; the request
-/// is malformed for the edge, not too large. The connection is closed once the 400 is written,
-/// like the 413 of [RequestBodyLimitHandler].
+/// is malformed for the edge, not too large. Like the 413 of [RequestBodyLimitHandler], the 400
+/// can close in stages if the body is still arriving, see [LingeringClose].
 ///
 /// A refusal is terminal for the connection: the handler replaces itself by one that drops and
 /// releases every later message, the body of the refused request and any pipelined request alike,
@@ -68,7 +67,7 @@ public final class RequestBodyNotAllowedHandler extends ChannelInboundHandlerAda
     FullHttpResponse response =
         new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_REQUEST);
     response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-    ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+    ctx.writeAndFlush(response).addListener(LingeringClose.CLOSE);
   }
 
   /// Takes the place of the handler after a refusal

@@ -1,6 +1,5 @@
 package org.sensepitch.edge;
 
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
@@ -31,7 +30,8 @@ import io.netty.util.ReferenceCountUtil;
 ///
 /// Both are reported as [RequestOutcome#REQUEST_TOO_LARGE]. The connection is closed after the
 /// 413, as for the other errors that end an exchange: the client would otherwise go on sending a
-/// body nobody wants. RFC 9110, section 15.5.14: "the server MAY close the connection".
+/// body nobody wants. RFC 9110, section 15.5.14: "the server MAY close the connection". The body
+/// may still be arriving, so [IngressTimeoutHandler] closes in stages, see [LingeringClose].
 ///
 /// A refusal is terminal for the connection: until the close, which waits for the 413 to be
 /// written, every later message is dropped and released, the rest of the refused body and any
@@ -103,6 +103,6 @@ public final class RequestBodyLimitHandler extends ChannelInboundHandlerAdapter 
         new DefaultFullHttpResponse(
             HttpVersion.HTTP_1_1, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE);
     response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-    ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+    ctx.writeAndFlush(response).addListener(LingeringClose.CLOSE);
   }
 }

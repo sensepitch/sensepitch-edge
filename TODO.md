@@ -175,22 +175,6 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
 
 ## Ingress, HTTP
 
-- [ ] Close a connection in stages after an early answer, P2: every answer that ends the
-  connection (408, the 400/414/431 of a bad head, `completeWithError`, the plain HTTP redirect,
-  the 413 of `maxRequestBodyBytes`, the 400 of a body in `GET`, `HEAD` or `DELETE`) closes the
-  socket while the client may still be sending, so the client gets a reset (RFC 9112 section
-  9.6). Seen on 2026-11-29 on loopback: an 8 MB `POST`
-  answered with 308 or 431 fails the client's write every time. Research, measurements and the
-  decisions are in [lingering-close-draft.md](doc/design/lingering-close-draft.md): on by
-  default, 2 s idle, 10 s total, 2 MiB. The `earlyAnswer...` tests in `PlainHttpListenerIT`
-  record the reset; the next step turns them around.
-  - One helper that closes in stages (`shutdownOutput`, reads and drops what follows with reads
-    on, closes on the client's FIN or a bound), used by the answers to an incomplete request and
-    the `closeAfterRequest` drain, with a unit test on a `DuplexChannel` test channel and the
-    simulated clock; the bounds counted with phase `linger`.
-  - The `listen.connection` keys, README (timeouts, shutdown, migration note) and the shutdown
-    drain behaviour: a shutdown closes a lingering connection at once.
-
 - [ ] QUIC support, HTTP/3 to the clients. Research, sources and decisions are in
   [quic-http3-draft.md](doc/design/quic-http3-draft.md) (2026-11-29, Netty 4.2.21.Final).
   - The [benchmark](performance-test/benchmark/README.md) can measure it: `shb` speaks HTTP/3.

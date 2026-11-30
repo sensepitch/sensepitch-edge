@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.StringReader;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.Test;
@@ -495,6 +496,33 @@ public class ConfigTest {
             () -> Main.parseConfig("listen:\n  connection:\n    maxRequestBodyBytes: -1\n"))
         .rootCause()
         .hasMessage("maxRequestBodyBytes must be 0 (off) or positive, was -1");
+  }
+
+  /// The linger bounds of `listen.connection`: the defaults when the keys are left out, the keys
+  /// from YAML, `0` accepted (off), a negative value refuses the configuration
+  @Test
+  public void lingerBoundsOfTheConnection() {
+    ConnectionConfig defaults =
+        Main.parseConfig("listen:\n  connection:\n    receiveTimeoutSeconds: 5\n")
+            .listen()
+            .connection();
+    assertEquals(2, defaults.lingerIdleSeconds());
+    assertEquals(10, defaults.lingerTotalSeconds());
+    assertEquals(2097152, defaults.lingerMaxBytes());
+    ConnectionConfig set =
+        Main.parseConfig(
+                "listen:\n  connection:\n    lingerIdleSeconds: 0\n"
+                    + "    lingerTotalSeconds: 30\n    lingerMaxBytes: 10000000000\n")
+            .listen()
+            .connection();
+    assertEquals(0, set.lingerIdleSeconds());
+    assertEquals(30, set.lingerTotalSeconds());
+    assertEquals(10_000_000_000L, set.lingerMaxBytes());
+    for (String key : List.of("lingerIdleSeconds", "lingerTotalSeconds", "lingerMaxBytes")) {
+      assertThatThrownBy(() -> Main.parseConfig("listen:\n  connection:\n    " + key + ": -1\n"))
+          .rootCause()
+          .hasMessage(key + " must be 0 (off) or positive, was -1");
+    }
   }
 
   /// The minimum body rate: the defaults, the keys from YAML, negative values refused at load

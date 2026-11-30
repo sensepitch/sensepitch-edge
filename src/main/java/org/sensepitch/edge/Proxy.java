@@ -536,7 +536,10 @@ public class Proxy implements ProxyContext {
     pipeline.addLast(new PlainHttpReceiveTimeoutHandler(connectionConfig, metrics));
     pipeline.addLast(
         new HttpToHttpsRedirectHandler(
-            config.listen().effectiveRedirectHttpsPort(), () -> state.knownHosts(), metrics));
+            config.listen().effectiveRedirectHttpsPort(),
+            () -> state.knownHosts(),
+            metrics,
+            connectionConfig));
   }
 
   /// Reports shutdown as soon as it starts, before the listener closes, for admin readiness probes.

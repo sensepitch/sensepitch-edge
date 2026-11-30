@@ -1,9 +1,9 @@
 # Closing a connection in stages after an early answer (draft)
 
-**Draft, decided by the maintainer on 2026-11-30, not implemented.** This is the research for the
-`TODO.md` entry "Close a connection in stages after an early answer" under "Ingress, HTTP". It
-covers how the edge closes a client connection after a response that ends the connection while the
-client may still be sending: the closing answers of
+**Draft, decided by the maintainer on 2026-11-30, implemented on 2026-11-30.** This is the
+research for the `TODO.md` entry "Close a connection in stages after an early answer" under
+"Ingress, HTTP", now done. It covers how the edge closes a client connection after a response
+that ends the connection while the client may still be sending: the closing answers of
 [`IngressTimeoutHandler`](../../src/main/java/org/sensepitch/edge/IngressTimeoutHandler.java),
 [`DownstreamHandler`](../../src/main/java/org/sensepitch/edge/DownstreamHandler.java),
 [`ExceptionHandler`](../../src/main/java/org/sensepitch/edge/ExceptionHandler.java),
@@ -15,6 +15,35 @@ the pipelines built by [`Proxy`](../../src/main/java/org/sensepitch/edge/Proxy.j
 and the timeouts in
 [`ConnectionConfig`](../../src/main/java/org/sensepitch/edge/ConnectionConfig.java). Line numbers
 refer to `main` at ea1b05a unless a branch is named.
+
+**Implemented on 2026-11-30, the first step of the plan:**
+[`LingeringClose`](../../src/main/java/org/sensepitch/edge/LingeringClose.java) closes in stages
+with the decided bounds as constants (2 s idle, 10 s total, 2 MiB), counted with the phase
+`linger`; a channel that is no `DuplexChannel` is closed at once. On the TLS listener
+`IngressTimeoutHandler` decides when the connection ends after a response: it lingers when the
+request was not complete (a body still expected, a head or body the codec could not decode, a
+`408`), which replaces the `closeAfterRequest` drain and its phase `receive_after_send`. The
+handlers that wrote a closing answer with `ChannelFutureListener.CLOSE` use `LingeringClose.CLOSE`,
+which leaves a lingering connection alone. On the plain HTTP listener the `408` lingers, and the
+redirect or `400` lingers when the request announces a body or its head could not be decoded. With
+TLS a `close_notify` (`SslHandler.closeOutbound`) precedes `shutdownOutput`. The client's FIN
+closes the channel through Netty's default (no `ALLOW_HALF_CLOSURE`). The unit tests run on
+`HalfClosableEmbeddedChannel`, a test `EmbeddedChannel` that implements `DuplexChannel`
+(`LingeringCloseTest`, `LingeringCloseSitesTest`); the `earlyAnswer...` tests of
+`PlainHttpListenerIT` are turned around.
+
+**Implemented on 2026-11-30, the second step:** the bounds are the `listen.connection` keys
+`lingerIdleSeconds`, `lingerTotalSeconds` and `lingerMaxBytes` of
+[`ConnectionConfig`](../../src/main/java/org/sensepitch/edge/ConnectionConfig.java), restart-only
+like the other keys there, with the decided defaults preset in `ConnectionConfig.builder()` and so
+in `DEFAULT` and in YAML without the keys. A negative value refuses the configuration; `0` in any of
+the three switches the staged close off, the connection is closed at once as before the first step.
+On the shutdown drain (`TrackIngressConnectionsHandler.drain`) `LingeringClose` closes a lingering
+connection at once, not counted, after passing the event on; the drain marks the channel, so an
+answer that completes later closes at once instead of lingering. Tests: `LingeringCloseTest`
+(bounds other than the defaults, `0`, the shutdown), `LingeringCloseSitesTest` (the keys through
+`Proxy` on both listeners), `ConfigTest` and `ConfigReloadTest`. The plan is complete. The
+description below is the state before.
 
 ## Purpose and scope
 
@@ -358,4 +387,4 @@ sources jar there):
 
 ## Planned improvements
 
-The steps are in `TODO.md`, "Close a connection in stages after an early answer".
+None open; both steps are implemented, see the notes at the top.

@@ -126,8 +126,36 @@ Robust keep alive is a bit different from what the HTTP/1.1 standard defines.
 A connection stays open after a response when the client asked for keep-alive and the response
 length is known; the response then carries `Keep-Alive: timeout=<receiveTimeoutSeconds>`. If the
 response starts before the client has sent the complete request body, e.g. an early `413` of the
-upstream, it carries `Connection: close`, and the connection is closed once the rest of the body
-arrived or after the receive timeout. The rules are in the doc of `IngressTimeoutHandler`.
+upstream, it carries `Connection: close`, and the connection is closed in stages, see below. The
+rules are in the doc of `IngressTimeoutHandler`.
+
+A connection that ends while the client may still be sending its request, after an early
+response, a `408`, a `413`, a `400` for a method that cannot carry a body, the `400`, `414` or
+`431` of a request the edge cannot decode, or the redirect of a `POST` on the plain HTTP
+listener, is closed in stages (RFC 9112, section 9.6): with
+TLS a `close_notify` is sent, the edge shuts down its side of the connection, drops what the
+client still sends, and closes when the client closes, or at the first of three bounds in
+`listen.connection`:
+
+- `lingerIdleSeconds` (default 2): nothing received for this long.
+- `lingerTotalSeconds` (default 10): this long after the answer.
+- `lingerMaxBytes` (default 2097152, 2 MiB): more than this dropped.
+
+`0` in any of the three switches the staged close off: such a connection is closed at once, and a
+client still sending gets a reset. Ending by one of these bounds is counted with the phase
+`linger`. A connection that ends after a complete request is closed at once. The shutdown closes a
+lingering connection at once, see [Shutdown](#shutdown). See `LingeringClose` and
+[lingering-close-draft.md](doc/design/lingering-close-draft.md).
+
+Changed on 2026-11-30: before, such a connection was closed at once, and a client still sending
+its body got a reset, which made its write fail and could erase the answer before it was read.
+The rest of a body after an early response is no longer read until its end under
+`receiveTimeoutSeconds`, counted as `receive_after_send`; it is dropped under the bounds above,
+counted as `linger`. Replace `receive_after_send` with `linger` in dashboards and alerts.
+
+New on 2026-11-30: the bounds of the staged close are the keys `lingerIdleSeconds`,
+`lingerTotalSeconds` and `lingerMaxBytes`; a configuration without them gets the defaults above,
+nothing to change. Like all of `listen.connection` they need a restart.
 
 The timeouts are set in `listen.connection` (`ConnectionConfig`). They name the direction on the
 client connection: the edge *receives* the HTTP request, the message the client sends, and
@@ -336,7 +364,7 @@ Timeouts of the client connection, by `ingress` and `phase`, see
 | `receive_body_idle` | send the next part of the body (`receiveTimeoutSeconds`) |
 | `receive_body_total` | send the whole body (`receiveBodyTimeoutSeconds`) |
 | `receive_body_rate` | send the body at the minimum rate (`minReceiveBodyBytesPerSecond` after `receiveBodyGraceSeconds`) |
-| `receive_after_send` | send the rest of the body after an early response, the connection is closed |
+| `linger` | stop sending after the answer to its incomplete request: nothing for `lingerIdleSeconds`, `lingerTotalSeconds` in total or more than `lingerMaxBytes` (default 2 s, 10 s, 2 MiB), the connection is closed, see [connection management](#http-11-connection-management-with-keep-alive); since 2026-11-30, replaces `receive_after_send` |
 | `send_body_idle` | take a byte of the response (`sendTimeoutSeconds`) |
 
 Renamed on 2026-11-29 from `sensepitch_ingress_receive_timeout_total`, whose phases were
@@ -918,8 +946,9 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
   into it after the switch, so a record logged just before the switch is sent as well. It ends
   when everything is sent, or dropped after `otlp.maximumUnsentLogAgeMillis` during an outage.
 - **Restart needed:** changes of `listen.address`, `listen.httpsPort`, `listen.httpPort`,
-  `listen.redirectHttpsPort`, `listen.connection`, `metrics` and `traceContext` are logged as a
-  warning and ignored. A
+  `listen.redirectHttpsPort`, `listen.connection` (the timeouts, limits and the linger bounds
+  `lingerIdleSeconds`, `lingerTotalSeconds`, `lingerMaxBytes`), `metrics` and `traceContext` are
+  logged as a warning and ignored. A
   changed `fingerprint` applies, JA4 to new connections.
 - **Invalid configuration:** the error is logged and the active configuration stays. The files
   the rejected configuration tried to read are watched as well, a missing one too, so fixing or
@@ -1030,7 +1059,11 @@ ends as soon as everything is done, so with the default settings an idle proxy e
    and keep-alive requests for `shutdownAcceptGraceMillis` (default 0), then the listener closes.
 2. Idle keep-alive connections are closed, as are connections of either listener that have not
    sent a complete request head yet. A response in flight gets `Connection: close`, and its
-   connection is closed after it.
+   connection is closed after it. A connection that is closed in stages after an answer to an
+   incomplete request (see
+   [connection management](#http-11-connection-management-with-keep-alive)) is closed at once,
+   its answer was written; so is one whose answer completes later in the shutdown. Since
+   2026-11-30.
 3. The requests in flight may take the shutdown timeout minus the accept grace and
    `requestLog.drainTimeoutMillis`. Requests still running then are aborted and logged with
    status 499.

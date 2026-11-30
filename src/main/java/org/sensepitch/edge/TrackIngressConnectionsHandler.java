@@ -1,11 +1,13 @@
 package org.sensepitch.edge;
 
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.ChannelGroupFuture;
 import io.netty.channel.group.DefaultChannelGroup;
+import io.netty.util.AttributeKey;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import io.prometheus.metrics.model.registry.Collector;
 import io.prometheus.metrics.model.snapshots.CounterSnapshot;
@@ -34,16 +36,30 @@ public class TrackIngressConnectionsHandler extends ChannelInboundHandlerAdapter
   /// Open connections, a closed channel is removed by the group
   private final ChannelGroup channels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
 
+  /// Set on every connection the drain reached, see [#isDraining(Channel)]
+  private static final AttributeKey<Boolean> DRAINING =
+      AttributeKey.valueOf(TrackIngressConnectionsHandler.class, "draining");
+
   /// Asks every open connection to close: idle ones at once, the others after their response.
   /// The [IngressTimeoutHandler] of the TLS listener and the [PlainHttpReceiveTimeoutHandler] of
-  /// the plain HTTP listener act on the event. Called after the listeners were closed, so no
-  /// connection is added anymore.
+  /// the plain HTTP listener act on the event, [LingeringClose] closes a lingering connection at
+  /// once. Called after the listeners were closed, so no connection is added anymore.
   ///
   /// @return completed when all these connections are closed
   public ChannelGroupFuture drain() {
     ChannelGroupFuture closed = channels.newCloseFuture();
-    channels.forEach(channel -> channel.pipeline().fireUserEventTriggered(ShutdownEvent.SHUTDOWN));
+    channels.forEach(
+        channel -> {
+          channel.attr(DRAINING).set(Boolean.TRUE);
+          channel.pipeline().fireUserEventTriggered(ShutdownEvent.SHUTDOWN);
+        });
     return closed;
+  }
+
+  /// The shutdown drain reached the connection, so it closes without lingering, see
+  /// [LingeringClose]
+  static boolean isDraining(Channel channel) {
+    return channel.hasAttr(DRAINING);
   }
 
   @Override

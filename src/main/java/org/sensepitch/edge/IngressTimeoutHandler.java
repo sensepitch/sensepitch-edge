@@ -3,7 +3,7 @@ package org.sensepitch.edge;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelException;
-import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundBuffer;
 import io.netty.channel.ChannelPromise;
@@ -52,8 +52,9 @@ import java.util.function.Consumer;
 /// - [#RECEIVE_BODY_IDLE] the body stalled for the receive timeout
 /// - [#RECEIVE_BODY_TOTAL] the body was not complete after `receiveBodyTimeoutSeconds`
 /// - [#RECEIVE_BODY_RATE] the body arrived slower than `minReceiveBodyBytesPerSecond`
-/// - [#RECEIVE_AFTER_SEND] the rest of the body after an early response stalled
 /// - [#SEND_BODY_IDLE] the client took no byte of the response for the send timeout
+/// - [LingeringClose#LINGER] a bound of the staged close after an answer to an incomplete request,
+///   see below
 ///
 /// It also manages keep-alive, in place of Netty's `HttpServerKeepAliveHandler`, because the
 /// keep-alive decision and the idle receive timeout depend on each other. The connection is kept
@@ -72,10 +73,15 @@ import java.util.function.Consumer;
 ///   (`Content-Length`, chunked, `multipart`, or 204), the same rule as Netty 4.2's
 ///   `HttpServerKeepAliveHandler`
 ///
-/// After such an early response the connection is closed only when the rest of the body was read,
-/// or when the client sends nothing for the receive timeout, counted with [#RECEIVE_AFTER_SEND].
-/// Closing a socket with unread received data makes the TCP stack send a reset, which may discard
-/// the response at the client before it was read (what NGINX's `lingering_close` avoids).
+/// When the connection ends after a response while the HTTP request is not complete, the client
+/// may still be sending: after such an early response, a 408, or the answer to a head or a body
+/// the codec could not decode. The connection is then closed in stages, see [LingeringClose]: the
+/// output is shut down, what the client still sends is dropped, and the connection closes on the
+/// client's close or a bound, counted with [LingeringClose#LINGER]. Closing a socket with unread
+/// received data makes the TCP stack send a reset, which may discard the response at the client
+/// before it was read (what NGINX's `lingering_close` avoids). The handlers that write such an
+/// answer through this handler close with [LingeringClose#CLOSE], so they leave the close to this
+/// decision. A connection that ends after a complete request is closed at once.
 ///
 /// The idle receive timeout is moved by every part of the request, so it does not bound a body
 /// that is sent slowly. For a request with a body the current timer is capped by a fixed deadline,
@@ -137,7 +143,6 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
   static final String RECEIVE_BODY_IDLE = "receive_body_idle";
   static final String RECEIVE_BODY_TOTAL = "receive_body_total";
   static final String RECEIVE_BODY_RATE = "receive_body_rate";
-  static final String RECEIVE_AFTER_SEND = "receive_after_send";
   static final String SEND_BODY_IDLE = "send_body_idle";
 
   /// The edge stopped or resumed reading from the client, see [#receivePaused]
@@ -152,6 +157,7 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
   private TimeoutTask task;
 
   private final ProxyMetrics proxyMetrics;
+  private final LingeringClose.Settings linger;
 
   /// The connection stays open after the current response, decided when the response starts
   private boolean keepAlive;
@@ -162,9 +168,10 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
   /// The client is still sending the body of the request, see the class doc
   private boolean receiving;
 
-  /// The response ended before the request body, the connection is closed after the body, see
-  /// the class doc
-  private boolean closeAfterRequest;
+  /// The current HTTP request was received and decoded completely, its head without a body or its
+  /// last content, so the client sends nothing more for it; when the connection ends while this is
+  /// not set, it lingers, see the class doc
+  private boolean requestComplete;
 
   /// The response being written is informational (1xx), the final response follows. Set by every
   /// response head, so a 1xx without its `LastHttpContent` cannot hide the final response
@@ -200,6 +207,7 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
     this.config = config;
     this.proxyMetrics = proxyMetrics;
     this.shutdownDelivered = shutdownDelivered;
+    linger = LingeringClose.Settings.of(config, proxyMetrics);
   }
 
   @Override
@@ -261,7 +269,8 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
     FullHttpResponse response =
         new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.REQUEST_TIMEOUT);
     response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-    ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+    // written from here, so it does not pass #write; a head or a body was still expected
+    LingeringClose.closeAfter(ctx.writeAndFlush(response), linger);
   }
 
   /// Tells the [IngressTimeoutHandler] of the client channel that the edge stopped (`paused`) or
@@ -329,6 +338,8 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
       responding = false;
       receiving = hasBody(request);
       requestKeepAlive = HttpUtil.isKeepAlive(request);
+      // without a body the request is complete with its head, see the class doc
+      requestComplete = !receiving && request.decoderResult().isSuccess();
       if (receiving && config.receiveBodyTimeoutSeconds() > 0) {
         task.cap(
             config.receiveBodyTimeoutSeconds(),
@@ -341,14 +352,10 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
             () -> answerRequestTimeout(ctx, RECEIVE_BODY_RATE));
       }
     }
-    if (msg instanceof LastHttpContent) {
+    if (msg instanceof LastHttpContent last) {
       receiving = false;
-      if (closeAfterRequest) {
-        // DownstreamHandler drops the rest of the body of an ended exchange
-        super.channelRead(ctx, msg);
-        ctx.close();
-        return;
-      }
+      // the codec discards what follows a part it could not decode, the client may still send
+      requestComplete = last.decoderResult().isSuccess();
     }
     if (!responding && msg instanceof LastHttpContent) {
       task.cancel();
@@ -434,26 +441,22 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
                   if (!(msg instanceof LastHttpContent)) {
                     return;
                   }
-                  if (receiving) {
-                    // an early response, keepAlive is false
-                    closeAfterRequest = true;
-                    task.cancel();
-                    task =
-                        new TimeoutTask(ctx, config.receiveTimeoutSeconds()) {
-                          @Override
-                          public void fire() {
-                            proxyMetrics.countTimeout(ctx, RECEIVE_AFTER_SEND);
-                            ctx.close();
-                          }
-                        };
-                    return;
-                  }
                   if (!keepAlive || closing) {
                     // closing: the shutdown started after the response headers were written
-                    ctx.close();
+                    task.cancel();
+                    if (requestComplete) {
+                      ctx.close();
+                    } else {
+                      // e.g. an early response while the body is received, keepAlive is false
+                      LingeringClose.start((ChannelFuture) future, linger);
+                    }
                     return;
                   }
                   idle = true;
+                  // a 408 for the next head is a new response, written and timed as such, and
+                  // lingers, since that head is expected
+                  responding = false;
+                  requestComplete = false;
                   task.cancel();
                   task = receiveIdleTask(ctx);
                 });
@@ -471,7 +474,7 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
   }
 
   /// The request announces a body, so the client may still be sending when the response starts;
-  /// also the rule of [RequestBodyNotAllowedHandler]
+  /// also used by [RequestBodyNotAllowedHandler] and [HttpToHttpsRedirectHandler]
   static boolean hasBody(HttpRequest request) {
     return HttpUtil.isTransferEncodingChunked(request)
         || HttpUtil.getContentLength(request, 0L) > 0;

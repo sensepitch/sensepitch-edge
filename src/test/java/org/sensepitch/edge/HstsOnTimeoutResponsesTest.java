@@ -3,7 +3,6 @@ package org.sensepitch.edge;
 import static io.netty.util.concurrent.Ticker.newMockTicker;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_AFTER_SEND;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_BODY_IDLE;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_HEAD;
 
@@ -77,20 +76,17 @@ class HstsOnTimeoutResponsesTest {
   }
 
   /// A static site answers a request with a body at once, before the body: that early answer
-  /// carries the policy. The rest of the body then stalls, and the receive timeout closes the
-  /// connection without a second response, counted as `receive_after_send` (the stand-in TLS
-  /// handler has no SNI name, so the ingress is the nil host once the request was logged). A `408`
-  /// of a stalled body needs an upstream, which this pipeline cannot connect; see
-  /// `TimeoutsTest` for that path.
+  /// carries the policy, and no second response follows. The connection ends after it, on this
+  /// channel without half-close at once, see [LingeringClose]. A `408` of a stalled body needs an
+  /// upstream, which this pipeline cannot connect; see `TimeoutsTest` for that path.
   @Test
   void stalledBodyAfterEarlyStaticAnswerGetsNoSecondResponse() {
     String response =
         send("POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100\r\n\r\npartial body");
     assertThat(response).startsWith("HTTP/1.1 200 OK\r\n").endsWith("a test response");
     assertSingleHstsAndClose(response);
-    assertThat(expire()).isEmpty();
     assertThat(channel.isActive()).isFalse();
-    assertThat(timeouts(SanitizeHostHandler.NIL_HOST, RECEIVE_AFTER_SEND)).isEqualTo(1);
+    assertThat(read()).isEmpty();
     assertThat(timeouts("example.com", RECEIVE_BODY_IDLE)).isZero();
   }
 

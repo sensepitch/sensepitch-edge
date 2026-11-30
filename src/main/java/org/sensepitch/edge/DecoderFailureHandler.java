@@ -1,6 +1,5 @@
 package org.sensepitch.edge;
 
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -27,7 +26,7 @@ import io.netty.util.ReferenceCountUtil;
 /// the edge rejects itself. The
 /// response has `Connection: close`, so [IngressTimeoutHandler] closes the connection after it:
 /// the codec discards everything the client sends after a failure, so the connection cannot be
-/// reused.
+/// reused. The client may still be sending, so the close is in stages, see [LingeringClose].
 ///
 /// A body the codec cannot decode, a malformed chunk size, a chunk not followed by CRLF or an
 /// invalid trailer, ends the request too. The codec passes it on as an empty last content with the
@@ -82,8 +81,7 @@ public class DecoderFailureHandler extends ChannelInboundHandlerAdapter {
           .completeWithError(exchange, HttpResponseStatus.BAD_REQUEST);
       return;
     }
-    ctx.writeAndFlush(response(HttpResponseStatus.BAD_REQUEST))
-        .addListener(ChannelFutureListener.CLOSE);
+    ctx.writeAndFlush(response(HttpResponseStatus.BAD_REQUEST)).addListener(LingeringClose.CLOSE);
   }
 
   /// Sends the status for the decoder failure `cause`, the connection is closed after it

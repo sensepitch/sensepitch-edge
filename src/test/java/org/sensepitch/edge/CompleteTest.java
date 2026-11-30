@@ -227,10 +227,8 @@ class CompleteTest {
         .then_channel_closed();
   }
 
-  /// A `POST` to the bare host gets `308`, so a client repeats the `POST` with its body at the
-  /// `www.` host, instead of the `GET` it may send after a `301` (RFC 9110, section 15.4.2). The
-  /// head is answered before the body is read, so with the body right behind the head the
-  /// connection closes once the body is read, as in [#wwwRedirectOfPostClosesAfterTheBody].
+  /// A `POST` to the bare host gets `308`, preserving the method and body on redirect. The
+  /// head is answered before the body is read, so the connection lingers and drops the body.
   @Test
   void wwwRedirectOfPostWithBody() {
     steps = new Steps().given_initialized_proxy_with(WWW_REDIRECT_CONFIG);
@@ -239,27 +237,26 @@ class CompleteTest {
         .then_the_response_status_is(HttpResponseStatus.PERMANENT_REDIRECT)
         .then_the_response_location_header_is("https://www.example.org/form?x=1")
         .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
-        .then_channel_closed()
+        .then_channel_lingers()
         .then_no_further_response()
         .then_the_request_log_is("POST /form 308");
   }
 
-  /// A `POST` whose body arrives after the head gets the `308` on the head. The connection stays
-  /// open until the request is complete: [IngressTimeoutHandler] closes it after the request, and
-  /// [UnservicedHost.Handler] drops the body, so no site answers it.
+  /// A `POST` whose body arrives after the head gets the `308` on the head. The connection does not
+  /// stay open for another request: its output is shut down after the `308`, and the body is
+  /// dropped in front of the codec, see [LingeringClose], so no site answers it.
   @Test
-  void wwwRedirectOfPostClosesAfterTheBody() {
+  void wwwRedirectOfPostLingersForTheBody() {
     steps = new Steps().given_initialized_proxy_with(WWW_REDIRECT_CONFIG);
     steps
         .when_sending_head(HttpMethod.POST, "example.org", "/form", 10)
         .then_the_response_status_is(HttpResponseStatus.PERMANENT_REDIRECT)
         .then_the_response_location_header_is("https://www.example.org/form")
         .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
-        .then_channel_open()
+        .then_channel_lingers()
         .when_sending_body("hello")
-        .then_channel_open()
         .when_sending_body("world", true)
-        .then_channel_closed()
+        .then_channel_lingers()
         .then_no_further_response()
         .then_the_request_log_is("POST /form 308");
   }
@@ -597,7 +594,10 @@ class CompleteTest {
 
   static class Steps extends ProxyConstructBDDTest.ExtendableSteps<Steps> {
 
-    EmbeddedChannel ingressChannel;
+    /// Half-closable like a socket channel, so a connection ending after an incomplete request
+    /// lingers, see [LingeringClose]
+    HalfClosableEmbeddedChannel ingressChannel;
+
     HttpResponse response;
     HttpRequest lastRequest;
 
@@ -638,10 +638,11 @@ class CompleteTest {
               }
             };
         InetSocketAddress client = clientAddress;
+        EmbeddedChannel.Builder builder = EmbeddedChannel.builder().handlers(channelInitializer);
         ingressChannel =
             client == null
-                ? new EmbeddedChannel(channelInitializer)
-                : new EmbeddedChannel(channelInitializer) {
+                ? new HalfClosableEmbeddedChannel(builder)
+                : new HalfClosableEmbeddedChannel(builder) {
                   @Override
                   protected SocketAddress remoteAddress0() {
                     return client;
@@ -847,6 +848,16 @@ class CompleteTest {
     @Step
     Steps then_channel_open() {
       assertThat(ingressChannel.isActive()).isTrue();
+      assertThat(ingressChannel.isOutputShutdown()).isFalse();
+      return this;
+    }
+
+    /// The output is shut down after the answer to an incomplete request, the connection drops what
+    /// the client still sends, see [LingeringClose]
+    @Step
+    Steps then_channel_lingers() {
+      assertThat(ingressChannel.isActive()).isTrue();
+      assertThat(ingressChannel.isOutputShutdown()).isTrue();
       return this;
     }
   }

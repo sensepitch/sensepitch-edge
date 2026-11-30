@@ -68,3 +68,13 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   `ChannelOutboundBuffer` by hand, and that the epoll transport reports partial writes through
   `ChannelOutboundBuffer.progress` was not read (NIO was). Developers, medium importance. From the
   `count-sent-bytes-as-send-progress` turn, 2026-11-30.
+- Count a `linger` bound of the plain HTTP listener with the `ingress` of that listener: today
+  `LingeringClose` takes the label from `ProxyMetrics.ingress(ctx)`, which is `nil_host` on the
+  plain pipeline, while the plain listener's `408` uses `ingress="plain_http"`. The two counts of
+  one connection have different labels. Operators, low importance. From the
+  `close-in-stages-after-early-answer` turn, 2026-11-30.
+- `RequestBodyLimitHandler`, `DecoderFailureHandler.rejectBody` and `DownstreamHandler` close an
+  exchange whose response already started at once (`ctx.close()`), also while the body is still
+  arriving; the client then gets a reset on top of the truncated response. Whether that cut
+  should linger too is open, the draft decided only the answers. Operators, low importance. From
+  the `close-in-stages-after-early-answer` turn, 2026-11-30.

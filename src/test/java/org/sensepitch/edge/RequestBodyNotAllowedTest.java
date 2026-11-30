@@ -142,8 +142,10 @@ class RequestBodyNotAllowedTest {
           connects.incrementAndGet();
           return ctx.executor().newFailedFuture(new AssertionError("no upstream expected"));
         };
+    RequestBodyLimitTest.HeldWrites held = new RequestBodyLimitTest.HeldWrites();
     EmbeddedChannel pipeline =
         new EmbeddedChannel(
+            held,
             TestTls.HANDLER,
             new RequestLoggingHandler(metrics, requestLog.plainText()),
             new IngressTimeoutHandler(ConnectionConfig.DEFAULT, metrics),
@@ -156,6 +158,7 @@ class RequestBodyNotAllowedTest {
     pipeline.writeInbound(request, body);
     assertThat(connects).hasValue(0);
     assertThat(body.refCnt()).isZero();
+    held.complete();
     assertThat(pipeline.isOpen()).isFalse();
     assertThat(requestLog.outcomes()).containsExactly(RequestOutcome.COMPLETED);
     pipeline.finishAndReleaseAll();

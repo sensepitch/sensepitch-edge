@@ -1,6 +1,5 @@
 package org.sensepitch.edge;
 
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
@@ -15,8 +14,9 @@ import java.util.concurrent.TimeUnit;
 
 /// The receive timeout of the plain HTTP listener: the head of the request must be complete within
 /// [ConnectionConfig#receiveTimeoutSeconds()] from accept, also when the client sends no byte. A
-/// late client gets a 408 with `Connection: close` and the connection is closed, counted in
-/// [ProxyMetrics#ingressTimeoutCounter] with the phase [IngressTimeoutHandler#RECEIVE_HEAD] and
+/// late client gets a 408 with `Connection: close` and the connection is closed in stages, see
+/// [LingeringClose]. Counted in [ProxyMetrics#ingressTimeoutCounter] with the phase
+/// [IngressTimeoutHandler#RECEIVE_HEAD] and
 /// the ingress [SanitizeHostHandler#PLAIN_HTTP]; before 2026-11-30 the ingress was
 /// [SanitizeHostHandler#NIL_HOST], which also counts TLS connections without a request.
 ///
@@ -34,6 +34,7 @@ public final class PlainHttpReceiveTimeoutHandler extends ChannelInboundHandlerA
 
   private final long timeoutSeconds;
   private final ProxyMetrics metrics;
+  private final LingeringClose.Settings linger;
   private ScheduledFuture<?> future;
 
   /// A complete request head was received, the connection is no longer idle
@@ -42,6 +43,7 @@ public final class PlainHttpReceiveTimeoutHandler extends ChannelInboundHandlerA
   public PlainHttpReceiveTimeoutHandler(ConnectionConfig config, ProxyMetrics metrics) {
     this.timeoutSeconds = config.receiveTimeoutSeconds();
     this.metrics = metrics;
+    linger = LingeringClose.Settings.of(config, metrics);
   }
 
   @Override
@@ -97,6 +99,7 @@ public final class PlainHttpReceiveTimeoutHandler extends ChannelInboundHandlerA
     FullHttpResponse response =
         new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.REQUEST_TIMEOUT);
     response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-    ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+    // the head is not complete, the client may still be sending it
+    LingeringClose.closeAfter(ctx.writeAndFlush(response), linger);
   }
 }

@@ -181,7 +181,8 @@ class HttpToHttpsRedirectHandlerBDDTest {
     public RedirectSteps given_a_redirect_handler_to_https_port(int httpsPort) {
       channel =
           new EmbeddedChannel(
-              new HttpToHttpsRedirectHandler(httpsPort, () -> KNOWN_HOSTS, metrics));
+              new HttpToHttpsRedirectHandler(
+                  httpsPort, () -> KNOWN_HOSTS, metrics, ConnectionConfig.DEFAULT));
       return this;
     }
 

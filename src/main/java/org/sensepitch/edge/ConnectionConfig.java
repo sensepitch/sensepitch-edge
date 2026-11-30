@@ -60,6 +60,14 @@ import lombok.Builder;
 ///   no response has started, otherwise the connection is closed; the upstream never gets the end
 ///   of the body. Both are logged and counted with the outcome `request_too_large`, see
 ///   [RequestBodyLimitHandler].
+/// @param lingerIdleSeconds a connection that is closed in stages after an answer to an incomplete
+///   request, see [LingeringClose], is closed when the client sent nothing for this long. Default
+///   2, like Apache httpd. `0` in any of the three linger keys switches the staged close off: such
+///   a connection is closed at once, the client still sending gets a reset.
+/// @param lingerTotalSeconds the staged close ends at the latest this long after it started,
+///   default 10.
+/// @param lingerMaxBytes the staged close ends when the client sent more than this many bytes after
+///   the answer, which are dropped, default 2 MiB (2097152), like Tomcat's `maxSwallowSize`.
 /// @author Jens Wilke
 @Builder(toBuilder = true)
 public record ConnectionConfig(
@@ -71,7 +79,10 @@ public record ConnectionConfig(
     int receiveBodyGraceSeconds,
     int maxInitialLineLength,
     int maxHeaderSize,
-    long maxRequestBodyBytes) {
+    long maxRequestBodyBytes,
+    int lingerIdleSeconds,
+    int lingerTotalSeconds,
+    long lingerMaxBytes) {
 
   public static final ConnectionConfig DEFAULT =
       builder()
@@ -83,9 +94,15 @@ public record ConnectionConfig(
           .receiveBodyGraceSeconds(20)
           .build();
 
-  /// Presets the decoder limits so callers can keep specifying only the timeouts they need.
+  /// Presets the decoder limits and the linger bounds so callers can keep specifying only the
+  /// timeouts they need.
   public static Builder builder() {
-    return new Builder().maxInitialLineLength(4096).maxHeaderSize(8192);
+    return new Builder()
+        .maxInitialLineLength(4096)
+        .maxHeaderSize(8192)
+        .lingerIdleSeconds(2)
+        .lingerTotalSeconds(10)
+        .lingerMaxBytes(2L * 1024 * 1024);
   }
 
   public ConnectionConfig {
@@ -113,6 +130,18 @@ public record ConnectionConfig(
     if (maxRequestBodyBytes < 0) {
       throw new IllegalArgumentException(
           "maxRequestBodyBytes must be 0 (off) or positive, was " + maxRequestBodyBytes);
+    }
+    if (lingerIdleSeconds < 0) {
+      throw new IllegalArgumentException(
+          "lingerIdleSeconds must be 0 (off) or positive, was " + lingerIdleSeconds);
+    }
+    if (lingerTotalSeconds < 0) {
+      throw new IllegalArgumentException(
+          "lingerTotalSeconds must be 0 (off) or positive, was " + lingerTotalSeconds);
+    }
+    if (lingerMaxBytes < 0) {
+      throw new IllegalArgumentException(
+          "lingerMaxBytes must be 0 (off) or positive, was " + lingerMaxBytes);
     }
   }
 }

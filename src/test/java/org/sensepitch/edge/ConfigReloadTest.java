@@ -641,6 +641,30 @@ class ConfigReloadTest {
         .contains("Configuration change of 'listen.redirectHttpsPort' needs a restart, ignored");
   }
 
+  /// The linger bounds are read when a connection's handlers are built, like the other keys of
+  /// `listen.connection`: a changed bound needs a restart, the same bounds do not warn
+  @Test
+  void lingerBoundChangeIsWarnedAndIgnored() {
+    ProxyConfig defaults = withConnection(ConnectionConfig.DEFAULT);
+    steps.finish_and_check_for_leaks();
+    steps = new CompleteTest.Steps().given_initialized_proxy_with(defaults);
+    assertThat(reload(withConnection(ConnectionConfig.DEFAULT.toBuilder().build()))).isTrue();
+    assertThat(logs.messages(Proxy.class)).noneMatch(m -> m.contains("needs a restart"));
+    assertThat(
+            reload(
+                withConnection(
+                    ConnectionConfig.DEFAULT.toBuilder().lingerTotalSeconds(60).build())))
+        .isTrue();
+    assertThat(logs.messages(Proxy.class))
+        .contains("Configuration change of 'listen.connection' needs a restart, ignored");
+  }
+
+  private static ProxyConfig withConnection(ConnectionConfig connection) {
+    return CONFIG.toBuilder()
+        .listen(CONFIG.listen().toBuilder().connection(connection).build())
+        .build();
+  }
+
   @Test
   void changesAreLoggedAsDiff() {
     reload(CONFIG.toBuilder().sites(sites("a.com", response("B"))).build());

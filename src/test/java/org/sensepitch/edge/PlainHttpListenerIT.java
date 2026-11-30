@@ -29,11 +29,11 @@ import org.junit.jupiter.api.Timeout;
 /// close on shutdown. The redirect target itself is covered by
 /// [HttpToHttpsRedirectHandlerBDDTest].
 ///
-/// The tests named `earlyAnswer...` record a known limitation on both listeners: an answer sent on
-/// the request head closes the connection at once, so a client still sending its body gets a
-/// reset (RFC 9112 section 9.6). They are turned around by the close-in-stages step of
-/// `doc/design/lingering-close-draft.md`, which waits for the user's choices (TODO.md, "Close a
-/// connection in stages after an early answer").
+/// The tests named `earlyAnswer...` check the staged close of [LingeringClose] on both listeners:
+/// an answer sent on the request head no longer closes the connection at once, which made a client
+/// still sending its body get a reset (RFC 9112 section 9.6). The client can finish a body below
+/// [ConnectionConfig#lingerMaxBytes()] and reads the answer; a larger body ends at that bound. See
+/// `doc/design/lingering-close-draft.md`.
 ///
 /// @author Jens Wilke
 @Timeout(TEST_TIMEOUT_SECONDS)
@@ -41,6 +41,11 @@ class PlainHttpListenerIT {
 
   /// The body the `earlyAnswer...` tests try to send, far above any socket buffer
   private static final long BODY_LIMIT = 256L * 1024 * 1024;
+
+  /// A body above the socket buffers of a TLS connection but below the default
+  /// [ConnectionConfig#lingerMaxBytes()] with the rest of a large head: the client can send it
+  /// after an early answer
+  private static final int LINGER_BODY_BYTES = 1024 * 1024;
 
   /// One write of such a body
   private static final byte[] BODY_PIECE = new byte[64 * 1024];
@@ -123,27 +128,50 @@ class PlainHttpListenerIT {
     }
   }
 
-  /// Limitation, see the class doc: the plain listener answers a `POST` on its head with the 308
-  /// and closes at once. The body bytes that follow reach a closed socket, the kernel answers
-  /// them with a reset, and the client's write fails long before the body is written. The 308
-  /// itself is not asserted: it is lost when the reset overtakes it, which the draft measured
-  /// with a model server in 1 of 100 runs on loopback.
+  /// The plain listener answers a `POST` on its head with the 308 and shuts down its output: the
+  /// client reads the 308 and the end of the stream first, then sends its body, which the edge
+  /// drops. Without the staged close the edge had closed the socket and the body got a reset.
+  @Test
+  void earlyAnswerLetsAClientFinishItsBody() throws Exception {
+    startProxy();
+    try (Socket socket = plainSocket()) {
+      OutputStream out = socket.getOutputStream();
+      out.write(
+          ("POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: "
+                  + LINGER_BODY_BYTES
+                  + "\r\n\r\n")
+              .getBytes(StandardCharsets.US_ASCII));
+      out.flush();
+      String response =
+          new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+      assertThat(response).startsWith("HTTP/1.1 308");
+      out.write(new byte[LINGER_BODY_BYTES]);
+      out.flush();
+      socket.shutdownOutput();
+    }
+  }
+
+  /// A body far above the default [ConnectionConfig#lingerMaxBytes()]: the edge closes when more
+  /// than that was dropped, so the client's write fails, but only after it wrote more than the
+  /// bound. The 308 is checked when it can be read before the reset.
   @Test
   @Timeout(value = TEST_TIMEOUT_SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-  void earlyAnswerResetsAClientStillSending() throws Exception {
+  void earlyAnswerEndsAtTheByteBound() throws Exception {
     startProxy();
     try (Socket socket = plainSocket()) {
       String head =
           "POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: "
               + BODY_LIMIT
               + "\r\n\r\n";
-      assertWriteFailsBeforeTheBodyIsWritten(socket, head.getBytes(StandardCharsets.US_ASCII));
+      long written =
+          assertWriteFailsBeforeTheBodyIsWritten(socket, head.getBytes(StandardCharsets.US_ASCII));
+      assertThat(written).isGreaterThan(ConnectionConfig.DEFAULT.lingerMaxBytes());
       assertStatusIfReadable(socket, "HTTP/1.1 308");
     }
   }
 
-  /// The control of [#earlyAnswerResetsAClientStillSending()]: a body that fits into the socket
-  /// buffers is written completely before the close, and the 308 is read.
+  /// A body that fits into the socket buffers is written completely, also before the staged close,
+  /// and the 308 is read.
   @Test
   void earlyAnswerToASmallBodyIsRead() throws Exception {
     startProxy();
@@ -162,22 +190,27 @@ class PlainHttpListenerIT {
     }
   }
 
-  /// Limitation, see the class doc: the TLS listener answers a head over
-  /// [ConnectionConfig#maxHeaderSize()] with 431 and closes at once, while the client still sends
-  /// the rest of the head and the body, so its write fails with a reset.
+  /// The TLS listener answers a head over [ConnectionConfig#maxHeaderSize()] with 431 while the
+  /// client still sends the rest of the head and the body, then sends `close_notify` and shuts down
+  /// its output: the client writes everything and reads the 431. Without the staged close the
+  /// write failed with a reset after 0.3 to 0.9 MB (measured 2026-11-29).
   @Test
-  @Timeout(value = TEST_TIMEOUT_SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-  void earlyAnswerOnTlsResetsAClientStillSending() throws Exception {
+  void earlyAnswerOnTlsLetsAClientFinishItsBody() throws Exception {
     startProxy();
     try (SSLSocket socket = tlsSocket()) {
-      String head =
-          "POST /upload HTTP/1.1\r\nHost: example.com\r\nX-Large: "
-              + "a".repeat(LARGE_HEADER_BYTES)
-              + "\r\nContent-Length: "
-              + BODY_LIMIT
-              + "\r\n\r\n";
-      assertWriteFailsBeforeTheBodyIsWritten(socket, head.getBytes(StandardCharsets.US_ASCII));
-      assertStatusIfReadable(socket, "HTTP/1.1 431");
+      OutputStream out = socket.getOutputStream();
+      out.write(
+          ("POST /upload HTTP/1.1\r\nHost: example.com\r\nX-Large: "
+                  + "a".repeat(LARGE_HEADER_BYTES)
+                  + "\r\nContent-Length: "
+                  + LINGER_BODY_BYTES
+                  + "\r\n\r\n")
+              .getBytes(StandardCharsets.US_ASCII));
+      out.write(new byte[LINGER_BODY_BYTES]);
+      out.flush();
+      String response =
+          new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+      assertThat(response).startsWith("HTTP/1.1 431");
     }
   }
 
@@ -200,7 +233,9 @@ class PlainHttpListenerIT {
   /// to fail before all of it is written. The limit is far above any socket buffer, so a server
   /// that stops reading without closing would block the write instead; the separate thread of
   /// `@Timeout` ends the test then, and the shutdown after it releases the write.
-  private static void assertWriteFailsBeforeTheBodyIsWritten(Socket socket, byte[] head) {
+  ///
+  /// @return the body bytes written before the failed write
+  private static long assertWriteFailsBeforeTheBodyIsWritten(Socket socket, byte[] head) {
     long[] written = {0};
     assertThatThrownBy(
             () -> {
@@ -215,6 +250,7 @@ class PlainHttpListenerIT {
         .as("write of a %d byte body after the early answer", BODY_LIMIT)
         .isInstanceOf(IOException.class);
     assertThat(written[0]).isLessThan(BODY_LIMIT);
+    return written[0];
   }
 
   /// Reads the status line, if the answer reached the client before the reset, and checks it.
