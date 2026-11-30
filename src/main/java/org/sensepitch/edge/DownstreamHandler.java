@@ -344,9 +344,15 @@ public class DownstreamHandler extends ChannelDuplexHandler {
     boolean contentExpected =
         (HttpUtil.isContentLengthSet(request) || HttpUtil.isTransferEncodingChunked(request))
             && !(request instanceof FullHttpRequest);
+    // the wait for the connect does not count against the client's minimum body rate; the pause
+    // ends when the connect completes, also when it fails: the rate applies to the rest of the body
+    boolean pausedForConnect = contentExpected && !upstreamChannelFuture.isDone();
     if (contentExpected) {
       // turn off reading until the upstream connection is established to avoid overflowing
       ctx.channel().config().setAutoRead(false);
+    }
+    if (pausedForConnect) {
+      IngressTimeoutHandler.receivePaused(ctx.channel(), true);
     }
     stripHopByHopHeaders(request.headers());
     addProxyHeaders(ctx, request);
@@ -354,6 +360,9 @@ public class DownstreamHandler extends ChannelDuplexHandler {
         (FutureListener<Channel>)
             future -> {
               assert ctx.executor().inEventLoop();
+              if (pausedForConnect) {
+                IngressTimeoutHandler.receivePaused(ctx.channel(), false);
+              }
               if (future.isSuccess()) {
                 future.resultNow().write(request);
               } else {

@@ -8,7 +8,8 @@ import lombok.Builder;
 ///   connection (the TLS handshake counts into it) or from the end of the previous response on a
 ///   keep-alive connection. There is no separate head timeout, and only a complete head counts,
 ///   so sending it byte by byte does not move the timeout. For the body it is an idle timeout:
-///   every part moves it, so a slow upload is bounded by `receiveBodyTimeoutSeconds`. The
+///   every part moves it, so a slow upload is bounded by `minReceiveBodyBytesPerSecond` and
+///   `receiveBodyTimeoutSeconds`. The
 ///   `Keep-Alive: timeout=` header of a response advertises it.
 /// @param sendTimeoutSeconds the idle timeout for sending the response: when no write of the
 ///   response completes within this time, the request is aborted. It also ends a response whose
@@ -26,6 +27,19 @@ import lombok.Builder;
 ///   hold the connection and an upstream connection open without end. It covers only the body: the
 ///   head is bounded by `receiveTimeoutSeconds`, the response by `httpResponseTimeoutSeconds` and
 ///   `sendTimeoutSeconds`. `0` switches it off.
+/// @param minReceiveBodyBytesPerSecond the minimum average rate in bytes per second at which the
+///   body of the HTTP request, the message the client sends, must arrive after
+///   `receiveBodyGraceSeconds`; only for an HTTP request with a body. The body must be complete by
+///   its complete head plus `receiveBodyGraceSeconds` plus the received body bytes divided by this
+///   rate, like Apache's `mod_reqtimeout` `MinRate`. When it is not and no response has started,
+///   the request is aborted with a status 408 response and the connection is closed. Unlike the
+///   idle `receiveTimeoutSeconds`, a client that trickles the body slowly cannot hold the
+///   connection and an upstream connection open. Only the time in which the edge reads from the
+///   client counts: while the edge itself holds the reads, waiting for the upstream connect or for
+///   an upstream that does not take the body fast enough, the deadline moves later. Default 500,
+///   `0` switches it off.
+/// @param receiveBodyGraceSeconds the time after the complete head before the minimum body rate
+///   `minReceiveBodyBytesPerSecond` applies, default 20.
 /// @param maxInitialLineLength the longest request line in bytes the HTTP codec accepts, on both
 ///   listeners; a longer one is answered with 414 (TLS listener, see [DecoderFailureHandler]) or
 ///   400 (plain HTTP listener). At least 1, default 4096, Netty's default. Lowering it does not
@@ -51,6 +65,8 @@ public record ConnectionConfig(
     int sendTimeoutSeconds,
     int httpResponseTimeoutSeconds,
     int receiveBodyTimeoutSeconds,
+    int minReceiveBodyBytesPerSecond,
+    int receiveBodyGraceSeconds,
     int maxInitialLineLength,
     int maxHeaderSize,
     long maxRequestBodyBytes) {
@@ -60,6 +76,8 @@ public record ConnectionConfig(
           .receiveTimeoutSeconds(30)
           .sendTimeoutSeconds(30)
           .httpResponseTimeoutSeconds(15)
+          .minReceiveBodyBytesPerSecond(500)
+          .receiveBodyGraceSeconds(20)
           .build();
 
   /// Presets the decoder limits so callers can keep specifying only the timeouts they need.
@@ -72,6 +90,15 @@ public record ConnectionConfig(
       throw new IllegalArgumentException(
           "receiveBodyTimeoutSeconds must be 0 (off) or positive, was "
               + receiveBodyTimeoutSeconds);
+    }
+    if (minReceiveBodyBytesPerSecond < 0) {
+      throw new IllegalArgumentException(
+          "minReceiveBodyBytesPerSecond must be 0 (off) or positive, was "
+              + minReceiveBodyBytesPerSecond);
+    }
+    if (receiveBodyGraceSeconds < 0) {
+      throw new IllegalArgumentException(
+          "receiveBodyGraceSeconds must be 0 or positive, was " + receiveBodyGraceSeconds);
     }
     if (maxInitialLineLength < 1) {
       throw new IllegalArgumentException(

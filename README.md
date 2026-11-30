@@ -138,6 +138,13 @@ client connection: the edge *receives* the HTTP request, the message the client 
   end of the previous response. For the body it is an idle timeout: every part of the body moves
   it, so it does not bound a slow upload. The plain HTTP listener (`listen.httpPort`) bounds the
   head the same way, from the connection, and answers `408`.
+- `minReceiveBodyBytesPerSecond` (default 500) and `receiveBodyGraceSeconds` (default 20): a
+  minimum average rate for the body. The body must be complete by its head plus the grace time
+  plus the received bytes divided by the rate, like Apache's `MinRate`; a client that falls behind,
+  and has no response yet, gets a `408` and the connection is closed. `0` switches the rate off.
+  Only the time in which the edge reads counts: while the edge itself stops reading, waiting for
+  the upstream connection or for an upstream that takes the body slowly, the deadline moves later.
+  `receiveTimeoutSeconds` and `receiveBodyTimeoutSeconds` still run during such a pause.
 - `receiveBodyTimeoutSeconds`: the total time to receive the body, counted from the complete head;
   a client that has not sent the whole body by then, and has no response yet, gets a `408` and
   the connection is closed. It is `0`, off, by default.
@@ -158,6 +165,10 @@ Renamed on 2026-11-29, change existing configurations and environment variables:
 Since 2026-11-29 the plain HTTP listener closes a connection that does not send a complete head
 within `receiveTimeoutSeconds`, with a `408`; before, such a connection stayed open until the edge
 stopped.
+
+New on 2026-11-29, on by default: a body that arrives slower than 500 bytes/s on average after the
+first 20 s gets a `408`, counted as `receive_body_rate`. Uploads over slow links may need a lower
+`minReceiveBodyBytesPerSecond` or a longer `receiveBodyGraceSeconds`; `0` switches the rate off.
 
 `maxInitialLineLength` (default 4096 bytes) and `maxHeaderSize` (default 8192 bytes, all header
 lines together) limit the request head on both listeners. On the TLS listener a longer request line
@@ -307,6 +318,7 @@ Timeouts of the client connection, by `ingress` and `phase`, see
 | `receive_head` | send the head of the HTTP request, answered with `408`; also counts idle keep-alive connections, preconnects and the plain HTTP listener, as `ingress` `nil_host` |
 | `receive_body_idle` | send the next part of the body (`receiveTimeoutSeconds`) |
 | `receive_body_total` | send the whole body (`receiveBodyTimeoutSeconds`) |
+| `receive_body_rate` | send the body at the minimum rate (`minReceiveBodyBytesPerSecond` after `receiveBodyGraceSeconds`) |
 | `receive_after_send` | send the rest of the body after an early response, the connection is closed |
 | `send_body_idle` | take the next part of the response (`sendTimeoutSeconds`) |
 

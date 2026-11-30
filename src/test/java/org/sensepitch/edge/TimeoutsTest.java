@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_AFTER_SEND;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_BODY_IDLE;
+import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_BODY_RATE;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_BODY_TOTAL;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_HANDSHAKE;
 import static org.sensepitch.edge.IngressTimeoutHandler.RECEIVE_HEAD;
@@ -13,9 +14,11 @@ import static org.sensepitch.edge.IngressTimeoutHandler.SEND_BODY_IDLE;
 
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.DefaultHttpContent;
@@ -79,6 +82,15 @@ class TimeoutsTest {
   RequestLogger requestLog = requestLogCapture.plainText();
 
   EmbeddedChannel upstreamChannel;
+
+  /// When set, the upstream channel forwards its responses with the production [ForwardHandler]
+  /// and its flushes are held by this blocker, so a body it does not take pauses the client reads
+  FlowAndExceptionTest.FlushBlocker upstreamFlushBlocker;
+
+  /// When set, [MockUpstream] leaves the connect pending in [#pendingConnect]
+  boolean deferConnect;
+
+  Promise<Channel> pendingConnect;
 
   EmbeddedChannel ingressChannel = ingressChannel(cfg);
 
@@ -708,13 +720,13 @@ class TimeoutsTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   public void failedConnectBeforeTheBodyIsNoReceiveTimeout(boolean chunked) {
-    holdConnect = true;
+    deferConnect = true;
     ingressChannel.writeInbound(requestWithBody("/x", chunked));
     rattle();
     assertThat(ingressChannel.config().isAutoRead()).isFalse();
     ticker.advance(5, SECONDS);
     rattle();
-    heldConnect.setFailure(new ConnectException("Connection refused"));
+    pendingConnect.setFailure(new ConnectException("Connection refused"));
     rattle();
     assertThat(ingressChannel.config().isAutoRead()).isTrue();
     ticker.advance(4, SECONDS);
@@ -737,10 +749,10 @@ class TimeoutsTest {
   /// After a failed connect the receive timeout still bounds a client that sends no body
   @Test
   public void failedConnectThenClientStallsGetsReceiveTimeout() {
-    holdConnect = true;
+    deferConnect = true;
     ingressChannel.writeInbound(requestWithBody("/x", false));
     rattle();
-    heldConnect.setFailure(new ConnectException("Connection refused"));
+    pendingConnect.setFailure(new ConnectException("Connection refused"));
     rattle();
     ticker.advance(9, SECONDS);
     rattle();
@@ -942,6 +954,337 @@ class TimeoutsTest {
         .withMessageContaining("receiveBodyTimeoutSeconds");
   }
 
+  /// The minimum body rate is on by default: a configuration loaded from YAML without its keys
+  /// gives a body of 10000 bytes, sent at once after the head, 20 s grace plus 20 s at 500
+  /// bytes/s. The receive timeout is raised, so the idle body timeout does not come first.
+  @Test
+  public void slowBodyGetsRateTimeoutByDefault() {
+    useConfig(
+        Main.parseConfig("listen:\n  connection:\n    receiveTimeoutSeconds: 60\n")
+            .listen()
+            .connection());
+    ingressChannel.writeInbound(requestWithBody("/no-response", false, 20000));
+    ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[10000])));
+    assertThat(scheduledTasks()).isEqualTo(1);
+    ticker.advance(39, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat((Object) ingressChannel.readOutbound()).isNull();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    HttpResponse response = ingressChannel.readOutbound();
+    assertThat(response.status()).isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(0);
+    assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.REQUEST_TIMEOUT);
+    assertOutcomeCount(RequestOutcome.REQUEST_TIMEOUT, 1);
+  }
+
+  /// The connection configuration with the minimum body rate of the defaults, 500 bytes/s after
+  /// 20 s, and a receive timeout of 60 s
+  private ConnectionConfig rateConfig(int receiveBodyTimeoutSeconds) {
+    return cfg.toBuilder()
+        .receiveTimeoutSeconds(60)
+        .receiveBodyTimeoutSeconds(receiveBodyTimeoutSeconds)
+        .minReceiveBodyBytesPerSecond(500)
+        .receiveBodyGraceSeconds(20)
+        .build();
+  }
+
+  /// A body at 1000 bytes/s, above the minimum rate, completes. Its parts only count bytes, the
+  /// one timer of the connection stays the only scheduled task.
+  @Test
+  public void bodyAboveTheRateCompletes() {
+    useConfig(rateConfig(0));
+    ingressChannel.writeInbound(requestWithBody("/empty-length", true));
+    for (int i = 0; i < 60; i++) {
+      ticker.advance(1, SECONDS);
+      rattle();
+      ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[1000])));
+      assertThat(scheduledTasks()).isEqualTo(1);
+    }
+    ingressChannel.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+    rattle();
+    HttpResponse response = ingressChannel.readOutbound();
+    assertThat(response.status()).isEqualTo(HttpResponseStatus.OK);
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+  }
+
+  /// A body at 400 bytes/s, below the minimum rate: the deadline moves with every part, 20 s plus
+  /// 0.8 s per second, so the timer reschedules itself until the body falls behind at 96 s, where
+  /// the 38000 bytes received until 95 s are due. A total longer than that does not interfere.
+  @Test
+  public void bodyBelowTheRateFallsBehind() {
+    useConfig(rateConfig(200));
+    ingressChannel.writeInbound(requestWithBody("/no-response", true));
+    for (int i = 0; i < 95; i++) {
+      ticker.advance(1, SECONDS);
+      rattle();
+      assertThat(ingressChannel.isActive()).isTrue();
+      ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[400])));
+    }
+    assertThat(scheduledTasks()).isEqualTo(1);
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(((HttpResponse) ingressChannel.readOutbound()).status())
+        .isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(0);
+  }
+
+  /// A total body timeout below the rate deadline fires first, with its own phase
+  @Test
+  public void totalBeforeTheRateDeadline() {
+    useConfig(rateConfig(25));
+    ingressChannel.writeInbound(requestWithBody("/no-response", false, 20000));
+    ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[10000])));
+    ticker.advance(24, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+  }
+
+  /// The total and the rate deadline due at the same time: the total wins, counted once
+  @Test
+  public void totalAndRateDueTogether() {
+    useConfig(rateConfig(20));
+    ingressChannel.writeInbound(requestWithBody("/no-response", true));
+    ticker.advance(20, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+  }
+
+  /// `minReceiveBodyBytesPerSecond` 0 switches the rate off: a body without a byte gets the idle
+  /// body timeout at 60 s, not the rate deadline at the end of the grace time
+  @Test
+  public void rateZeroIsOff() {
+    useConfig(rateConfig(0).toBuilder().minReceiveBodyBytesPerSecond(0).build());
+    ingressChannel.writeInbound(requestWithBody("/no-response", true));
+    ticker.advance(59, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+  }
+
+  /// A request without a body gets no rate deadline, the head alone is bounded by the receive
+  /// timeout
+  @Test
+  public void requestWithoutBodyHasNoRateDeadline() {
+    useConfig(rateConfig(0));
+    ingressChannel.writeInbound(
+        new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/no-response"));
+    ticker.advance(59, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+  }
+
+  /// An upstream that does not take the body fast enough holds the client's reads, see
+  /// [ForwardHandler#channelWritabilityChanged]. That time is the edge's, not the client's: the
+  /// rate deadline, 20 s grace plus 10 s for the 5000 bytes received, stands still during the
+  /// pause and moves later by its 35 s, the idle timeout of 60 s does not pass either. Once the
+  /// upstream takes the body, the rest at 1000 bytes/s completes. Review of the
+  /// `minimum-receive-body-rate` turn: before, the client got a `receive_body_rate` 408 at 30 s.
+  @Test
+  public void upstreamBackpressureDoesNotCountAgainstTheRate() {
+    startUploadToBlockedUpstream();
+    ticker.advance(35, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat((Object) ingressChannel.readOutbound()).isNull();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+    upstreamFlushBlocker.release(upstreamChannel);
+    rattle();
+    assertThat(ingressChannel.config().isAutoRead()).isTrue();
+    for (int i = 0; i < 15; i++) {
+      ticker.advance(1, SECONDS);
+      rattle();
+      assertThat(ingressChannel.isActive()).isTrue();
+      ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[1000])));
+      rattle();
+    }
+    ingressChannel.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+    rattle();
+    HttpResponse response = ingressChannel.readOutbound();
+    assertThat(response.status()).isEqualTo(HttpResponseStatus.OK);
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(0);
+    assertThat(requestLogCapture.outcomes()).doesNotContain(RequestOutcome.REQUEST_TIMEOUT);
+    assertThat(scheduledTasks()).isEqualTo(1);
+    upstreamChannel.finishAndReleaseAll();
+  }
+
+  /// The pause is credited once: after a pause of 35 s a client that sends 10 bytes/s, below the
+  /// rate, is due at 20 s grace + 35 s pause + 10 s for the 5000 bytes + 0.02 s per second sent,
+  /// so it is still open at 65 s and gets the `receive_body_rate` 408 before 66 s
+  @Test
+  public void slowClientAfterBackpressureGetsTheRateTimeout() {
+    startUploadToBlockedUpstream();
+    ticker.advance(35, SECONDS);
+    rattle();
+    upstreamFlushBlocker.release(upstreamChannel);
+    rattle();
+    for (int i = 0; i < 30; i++) {
+      ticker.advance(1, SECONDS);
+      rattle();
+      assertThat(ingressChannel.isActive()).isTrue();
+      ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[10])));
+    }
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(((HttpResponse) ingressChannel.readOutbound()).status())
+        .isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(0);
+    upstreamChannel.finishAndReleaseAll();
+  }
+
+  /// The idle receive timeout still runs during the pause: an upstream that holds the client's
+  /// reads for 60 s ends the exchange with `receive_body_idle`, not with the rate
+  @Test
+  public void idleTimeoutRunsOnDuringBackpressure() {
+    startUploadToBlockedUpstream();
+    ticker.advance(59, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+    upstreamChannel.finishAndReleaseAll();
+  }
+
+  /// A response that ends while the client reads are paused resumes them, the pause ends with
+  /// the exchange and the next request on the connection has no pause to credit
+  @Test
+  public void responseDuringBackpressureEndsThePause() {
+    startUploadToBlockedUpstream();
+    upstreamChannel.writeInbound(emptyLengthResponse());
+    rattle();
+    HttpResponse response = ingressChannel.readOutbound();
+    assertThat(response.status()).isEqualTo(HttpResponseStatus.OK);
+    assertThat(ingressChannel.config().isAutoRead()).isTrue();
+    upstreamChannel.finishAndReleaseAll();
+  }
+
+  /// A request with a body to an upstream on [ForwardHandler] whose flushes are held, a body
+  /// part of 5000 bytes makes it unwritable, which pauses the client reads. Rate configuration
+  /// [#rateConfig] without a total.
+  private void startUploadToBlockedUpstream() {
+    useConfig(rateConfig(0));
+    upstreamFlushBlocker = new FlowAndExceptionTest.FlushBlocker();
+    ingressChannel.writeInbound(requestWithBody("/empty-length", false, 20000));
+    rattle();
+    upstreamChannel.config().setWriteBufferWaterMark(new WriteBufferWaterMark(1000, 2000));
+    upstreamFlushBlocker.blocked = true;
+    ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[5000])));
+    rattle();
+    assertThat(upstreamChannel.isWritable()).isFalse();
+    assertThat(ingressChannel.config().isAutoRead()).isFalse();
+  }
+
+  /// The wait for the upstream connect holds the client's reads too, see [DownstreamHandler]: a
+  /// connect that takes 25 s, past the 20 s grace, is no rate timeout, the deadline moves to 45 s
+  /// and is due there, without a further byte of the body
+  @Test
+  public void upstreamConnectDoesNotCountAgainstTheRate() {
+    useConfig(rateConfig(0));
+    deferConnect = true;
+    ingressChannel.writeInbound(requestWithBody("/no-response", false, 1000));
+    assertThat(ingressChannel.config().isAutoRead()).isFalse();
+    ticker.advance(25, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+    pendingConnect.setSuccess(upstreamChannel(ingressChannel));
+    rattle();
+    assertThat(ingressChannel.config().isAutoRead()).isTrue();
+    ticker.advance(19, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(1);
+  }
+
+  /// A failed upstream connect ends the connect pause too, see [DownstreamHandler]: the connect
+  /// fails after 5 s, the rate deadline moves by those 5 s to 25 s plus 0.02 s per second for a
+  /// body at 10 bytes/s, below the rate, so the client is still open at 25 s and gets the
+  /// `receive_body_rate` 408 before 26 s, each part within the idle receive timeout. Review of
+  /// the `exclude-read-pauses-from-body-rate` turn: before, the pause held on after the failure
+  /// and the rate deadline was never due, the body was bounded by the idle timeout only.
+  @Test
+  public void failedUpstreamConnectEndsTheRatePause() {
+    useConfig(rateConfig(0));
+    deferConnect = true;
+    ingressChannel.writeInbound(requestWithBody("/no-response", false, 20000));
+    ticker.advance(5, SECONDS);
+    rattle();
+    pendingConnect.setFailure(new ConnectException("refused"));
+    rattle();
+    for (int i = 0; i < 20; i++) {
+      ticker.advance(1, SECONDS);
+      rattle();
+      assertThat(ingressChannel.isActive()).isTrue();
+      ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[10])));
+    }
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(((HttpResponse) ingressChannel.readOutbound()).status())
+        .isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat((Object) ingressChannel.readOutbound()).isNull();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(0);
+    assertOutcomeCount(RequestOutcome.REQUEST_TIMEOUT, 1);
+  }
+
+  /// A body sent fast enough after a failed upstream connect still ends with the 502 of the
+  /// connect failure once it is complete, no rate timeout
+  @Test
+  public void failedUpstreamConnectWithBodyInTimeIsAnswered() {
+    useConfig(rateConfig(0));
+    deferConnect = true;
+    ingressChannel.writeInbound(requestWithBody("/no-response", false, 2000));
+    ticker.advance(5, SECONDS);
+    rattle();
+    pendingConnect.setFailure(new ConnectException("refused"));
+    rattle();
+    for (int i = 0; i < 2; i++) {
+      ticker.advance(1, SECONDS);
+      rattle();
+      ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[1000])));
+    }
+    ingressChannel.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+    rattle();
+    HttpResponse response = ingressChannel.readOutbound();
+    assertThat(response.status().code()).isEqualTo(502);
+    assertThat(response.status().reasonPhrase()).isEqualTo("Upstream connection problem");
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
+    assertThat((Object) ingressChannel.readOutbound()).isNull();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertOutcomeCount(RequestOutcome.UPSTREAM_CONNECT_FAILED, 1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+  }
+
   /// The tasks scheduled on the event loop of the ingress channel, which only the timer of
   /// [IngressTimeoutHandler] uses in this pipeline. A cancelled task is removed from the queue at
   /// once, since the test runs on the event loop. Netty offers no public count, so it is read by
@@ -1013,72 +1356,74 @@ class TimeoutsTest {
   }
 
   Channel upstreamChannel(Channel ingressChannel) {
+    ChannelHandler responder = responder(ingressChannel);
     return upstreamChannel =
         EmbeddedChannel.builder()
             .ticker(ticker)
             .handlers(
-                new ChannelOutboundHandlerAdapter() {
-                  String uri;
-
-                  /// Answers when the request is complete, like a real upstream, or at once for
-                  /// an early response. The URI selects the response.
-                  @Override
-                  public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
-                      throws Exception {
-                    if (msg instanceof HttpRequest request) {
-                      uri = request.uri();
-                      if (uri.contains("early")) {
-                        respond(ingressChannel);
-                      }
-                    }
-                    if (msg instanceof LastHttpContent
-                        && !uri.contains("no-response")
-                        && !uri.contains("early")) {
-                      respond(ingressChannel);
-                    }
-                    super.write(ctx, msg, promise);
-                  }
-
-                  void respond(Channel ingressChannel) {
-                    FullHttpResponse response =
-                        new DefaultFullHttpResponse(
-                            HttpVersion.HTTP_1_1,
-                            uri.contains("no-content")
-                                ? HttpResponseStatus.NO_CONTENT
-                                : HttpResponseStatus.OK);
-                    if (uri.contains("empty-length") || uri.contains("early")) {
-                      response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0);
-                    }
-                    if (uri.contains("chunked")) {
-                      HttpUtil.setTransferEncodingChunked(response, true);
-                    }
-                    if (uri.contains("text")) {
-                      response.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/plain");
-                    }
-                    if (uri.contains("multipart")) {
-                      response
-                          .headers()
-                          .set(HttpHeaderNames.CONTENT_TYPE, "multipart/byteranges; boundary=b");
-                    }
-                    ingressChannel.writeAndFlush(response);
-                  }
-                })
+                upstreamFlushBlocker == null
+                    ? new ChannelHandler[] {responder}
+                    : new ChannelHandler[] {
+                      upstreamFlushBlocker,
+                      responder,
+                      new ForwardHandler(ingressChannel, proxyMetrics, "upstream")
+                    })
             .build();
   }
 
-  /// The next connect of [MockUpstream] stays pending in [#heldConnect], the test completes it
-  boolean holdConnect;
+  /// The upstream's answer to a request, see [#upstreamChannel]
+  private static ChannelHandler responder(Channel ingressChannel) {
+    return new ChannelOutboundHandlerAdapter() {
+      String uri;
 
-  /// The pending connect, see [#holdConnect]
-  Promise<Channel> heldConnect;
+      /// Answers when the request is complete, like a real upstream, or at once for
+      /// an early response. The URI selects the response.
+      @Override
+      public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+          throws Exception {
+        if (msg instanceof HttpRequest request) {
+          uri = request.uri();
+          if (uri.contains("early")) {
+            respond(ingressChannel);
+          }
+        }
+        if (msg instanceof LastHttpContent
+            && !uri.contains("no-response")
+            && !uri.contains("early")) {
+          respond(ingressChannel);
+        }
+        super.write(ctx, msg, promise);
+      }
+
+      void respond(Channel ingressChannel) {
+        FullHttpResponse response =
+            new DefaultFullHttpResponse(
+                HttpVersion.HTTP_1_1,
+                uri.contains("no-content") ? HttpResponseStatus.NO_CONTENT : HttpResponseStatus.OK);
+        if (uri.contains("empty-length") || uri.contains("early")) {
+          response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0);
+        }
+        if (uri.contains("chunked")) {
+          HttpUtil.setTransferEncodingChunked(response, true);
+        }
+        if (uri.contains("text")) {
+          response.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/plain");
+        }
+        if (uri.contains("multipart")) {
+          response.headers().set(HttpHeaderNames.CONTENT_TYPE, "multipart/byteranges; boundary=b");
+        }
+        ingressChannel.writeAndFlush(response);
+      }
+    };
+  }
 
   class MockUpstream implements Upstream {
 
     @Override
     public Future<Channel> connect(ChannelHandlerContext downstreamContext) {
       Promise<Channel> promise = downstreamContext.executor().newPromise();
-      if (holdConnect) {
-        return heldConnect = promise;
+      if (deferConnect) {
+        return pendingConnect = promise;
       }
       Channel upstreamChannel = upstreamChannel(downstreamContext.channel());
       promise.setSuccess(upstreamChannel);

@@ -8,6 +8,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.FullHttpResponse;
+import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpRequest;
@@ -37,6 +38,7 @@ import java.util.function.Consumer;
 ///   with TLS established gets a 408, also when the client has sent no byte of a request yet
 /// - [#RECEIVE_BODY_IDLE] the body stalled for the receive timeout
 /// - [#RECEIVE_BODY_TOTAL] the body was not complete after `receiveBodyTimeoutSeconds`
+/// - [#RECEIVE_BODY_RATE] the body arrived slower than `minReceiveBodyBytesPerSecond`
 /// - [#RECEIVE_AFTER_SEND] the rest of the body after an early response stalled
 /// - [#SEND_BODY_IDLE] no write completed for the send timeout
 ///
@@ -66,8 +68,17 @@ import java.util.function.Consumer;
 /// that is sent slowly. For a request with a body the current timer is capped by a fixed deadline,
 /// `receiveBodyTimeoutSeconds` from the complete head (see [ConnectionConfig]). When the body
 /// is not complete by then and no final response has started, the client gets a 408 and the
-/// connection is closed, counted with [#RECEIVE_BODY_TOTAL]. When both are due at once, the idle
-/// timeout wins.
+/// connection is closed, counted with [#RECEIVE_BODY_TOTAL]. The timer is capped as well by the
+/// minimum body rate: the body must be complete by the complete head plus
+/// `receiveBodyGraceSeconds` plus the received body bytes divided by
+/// `minReceiveBodyBytesPerSecond`, like Apache's `MinRate`. That deadline moves later with every
+/// received byte, so it is computed when the timer runs. When it passes, the client gets a 408,
+/// counted with [#RECEIVE_BODY_RATE]. When several are due at once, the idle timeout wins, then
+/// the total. The rate counts only the time in which the edge reads from the client: while the
+/// edge itself holds the client's reads, waiting for the upstream connect ([DownstreamHandler]) or
+/// for an upstream that does not take the body fast enough ([ForwardHandler]), the rate deadline
+/// stands still and moves later by the time of the pause, see [#receivePaused]. The idle timeout
+/// and the total run on during such a pause, they still bound an upstream that stalls.
 /// A response, including an early one, ends it: from then on the timeouts of the response apply.
 ///
 /// With a [DownstreamHandler] in the pipeline, a 408 is its [DownstreamHandler#completeWithError]:
@@ -103,8 +114,15 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
   static final String RECEIVE_HEAD = "receive_head";
   static final String RECEIVE_BODY_IDLE = "receive_body_idle";
   static final String RECEIVE_BODY_TOTAL = "receive_body_total";
+  static final String RECEIVE_BODY_RATE = "receive_body_rate";
   static final String RECEIVE_AFTER_SEND = "receive_after_send";
   static final String SEND_BODY_IDLE = "send_body_idle";
+
+  /// The edge stopped or resumed reading from the client, see [#receivePaused]
+  enum ReceivePause {
+    PAUSED,
+    RESUMED
+  }
 
   private final ConnectionConfig config;
   private final Consumer<Channel> shutdownDelivered;
@@ -216,6 +234,18 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
     ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
   }
 
+  /// Tells the [IngressTimeoutHandler] of the client channel that the edge stopped (`paused`) or
+  /// resumed reading from the client, so the time of the pause does not count against the minimum
+  /// body rate, see the class doc. Callable from any thread: the event is passed through the
+  /// client pipeline, which runs it on the client's event loop. Without an [IngressTimeoutHandler]
+  /// the event reaches the end of the pipeline and is dropped. A caller ends every pause it starts
+  /// on each path that keeps the exchange going, e.g. a failed upstream connect, whose body is
+  /// still read: while paused the rate deadline is never due. A pause left when the exchange ends
+  /// is dropped with its timer, see [#write].
+  static void receivePaused(Channel client, boolean paused) {
+    client.pipeline().fireUserEventTriggered(paused ? ReceivePause.PAUSED : ReceivePause.RESUMED);
+  }
+
   @Override
   public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
     task.cancel();
@@ -232,6 +262,10 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
   /// closed at once, a busy one after its response, see [TrackIngressConnectionsHandler#drain()]
   @Override
   public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+    if (evt instanceof ReceivePause pause) {
+      task.pause(pause == ReceivePause.PAUSED);
+      return;
+    }
     if (evt instanceof SslHandshakeCompletionEvent completion && completion.isSuccess()) {
       tlsEstablished = true;
     }
@@ -258,6 +292,12 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
             config.receiveBodyTimeoutSeconds(),
             () -> answerRequestTimeout(ctx, RECEIVE_BODY_TOTAL));
       }
+      if (receiving && config.minReceiveBodyBytesPerSecond() > 0) {
+        task.rate(
+            config.receiveBodyGraceSeconds(),
+            config.minReceiveBodyBytesPerSecond(),
+            () -> answerRequestTimeout(ctx, RECEIVE_BODY_RATE));
+      }
     }
     if (msg instanceof LastHttpContent) {
       receiving = false;
@@ -281,6 +321,9 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
           };
     } else {
       task.touch();
+      if (msg instanceof HttpContent content) {
+        task.received(content.content().readableBytes());
+      }
     }
     super.channelRead(ctx, msg);
   }
@@ -395,10 +438,15 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
   }
 
   /// The one timer of a connection: an idle deadline, `timeoutSeconds` after the last
-  /// [#touch], optionally capped by a fixed deadline with its own action, see [#cap]. At most one
-  /// future is scheduled, at the nearer of the two deadlines or earlier; a run before the deadline
-  /// schedules the rest of the delay.
+  /// [#touch], optionally capped by a fixed deadline, see [#cap], and by a minimum rate, see
+  /// [#rate], each with its own action. At most one future is scheduled, at the nearest of the
+  /// deadlines or earlier; a run before the deadline schedules the rest of the delay. While the
+  /// client reads are paused, see [#pause], the rate deadline is not due.
   private abstract static class TimeoutTask implements Runnable {
+    /// Limit of the delay of the rate deadline, far beyond any timeout, so deadlines compare
+    /// without overflow
+    private static final long MAX_RATE_DELAY_NS = Long.MAX_VALUE / 4;
+
     private final ChannelHandlerContext ctx;
     private final long timeoutNs;
     private long lastTimeActiveNs;
@@ -412,6 +460,24 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
 
     /// The fixed deadline of the cap, valid while `capFire` is set
     private long capNs;
+
+    /// Action of the rate deadline, or `null` when the timer has no minimum rate
+    private Runnable rateFire;
+
+    /// Start of the rate deadline, the end of the grace time, valid while `rateFire` is set
+    private long rateStartNs;
+
+    /// The minimum rate, valid while `rateFire` is set
+    private long bytesPerSecond;
+
+    /// Bytes received, see [#received]
+    private long receivedBytes;
+
+    /// The edge holds the client's reads, see [#pause]
+    private boolean paused;
+
+    /// Start of the current pause, valid while `paused` is set
+    private long pausedSinceNs;
 
     TimeoutTask(ChannelHandlerContext ctx, long timeoutSeconds) {
       this.ctx = ctx;
@@ -434,7 +500,53 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
     private void cap(long seconds, Runnable fire) {
       capNs = now() + TimeUnit.SECONDS.toNanos(seconds);
       capFire = fire;
-      if (capNs - scheduledNs < 0) {
+      scheduleIfNearer();
+    }
+
+    /// Caps the timer by a minimum rate: a deadline `graceSeconds` from now plus the time the
+    /// bytes [#received] take at `bytesPerSecond`. When it is due, `fire` runs instead of
+    /// [#fire]. Received bytes move the deadline later, so it is computed when the timer runs.
+    private void rate(long graceSeconds, long bytesPerSecond, Runnable fire) {
+      rateStartNs = now() + TimeUnit.SECONDS.toNanos(graceSeconds);
+      // a pause that began before counts from here, the rate starts now
+      pausedSinceNs = now();
+      this.bytesPerSecond = bytesPerSecond;
+      rateFire = fire;
+      scheduleIfNearer();
+    }
+
+    /// Notes that the edge stopped (`true`) or resumed (`false`) reading from the client. The time
+    /// in between moves the start of the rate deadline later, so the client is not blamed for the
+    /// edge's own backpressure. While paused the rate deadline is not due; a run of the future
+    /// reschedules for the other deadlines. A repeated call with the same state is ignored.
+    private void pause(boolean pause) {
+      if (pause == paused) {
+        return;
+      }
+      paused = pause;
+      if (pause) {
+        pausedSinceNs = now();
+        return;
+      }
+      rateStartNs += now() - pausedSinceNs;
+      scheduleIfNearer();
+    }
+
+    /// Records received bytes for the rate deadline, no scheduling
+    private void received(int bytes) {
+      receivedBytes += bytes;
+    }
+
+    /// The deadline of the minimum rate. The delay is limited, so that a huge byte count cannot
+    /// overflow into the past.
+    private long rateDeadlineNs() {
+      long delayNs = (long) (receivedBytes * 1e9 / bytesPerSecond);
+      return rateStartNs + Math.min(delayNs, MAX_RATE_DELAY_NS);
+    }
+
+    /// Moves the future when a new cap is nearer than the time it is scheduled for
+    private void scheduleIfNearer() {
+      if (deadlineNs() - scheduledNs < 0) {
         cancel();
         schedule();
       }
@@ -447,11 +559,14 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
       }
     }
 
-    /// The nearer of the idle deadline and the cap
+    /// The nearest of the idle deadline and the caps
     private long deadlineNs() {
       long deadline = lastTimeActiveNs + timeoutNs;
       if (capFire != null && capNs - deadline < 0) {
-        return capNs;
+        deadline = capNs;
+      }
+      if (rateFire != null && !paused && rateDeadlineNs() - deadline < 0) {
+        deadline = rateDeadlineNs();
       }
       return deadline;
     }
@@ -476,9 +591,11 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
       future = null;
       if (lastTimeActiveNs + timeoutNs - now <= 0) {
         fire();
-      } else {
-        // due, but not idle: the cap is due
+      } else if (capFire != null && capNs - now <= 0) {
         capFire.run();
+      } else {
+        // due, but neither idle nor the cap: the rate deadline is due
+        rateFire.run();
       }
     }
 

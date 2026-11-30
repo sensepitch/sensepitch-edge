@@ -37,7 +37,7 @@ A summary of "Implementation plan"; the reasons are in "Design decisions" and in
 | 2 | `maxInitialLineLength` and `maxHeaderSize` configurable | done 2026-11-28 | nothing |
 | 3 | `receiveBodyTimeoutSeconds` on by default | to do | the value, e.g. 300 s |
 | 4 | the counter `sensepitch_ingress_timeout` with `receive_*` and `send_*` phases, `receive_body_idle` apart from the head | done 2026-11-29 | nothing |
-| 5 | a minimum receive body rate, 500 bytes/s after 20 s, phase `receive_body_rate` | to do | nothing |
+| 5 | a minimum receive body rate, 500 bytes/s after 20 s, phase `receive_body_rate` | done 2026-11-29 | nothing |
 | 6 | an optional `maxRequestBodyBytes` | done 2026-11-29 | nothing |
 | 7 | refuse a body in `GET`, `HEAD` and `DELETE` | to do | 400 or 413 |
 | 8 | a bound for a slow read, phase `send_body_total` or `send_body_rate` | reproduce, then research | a total or a minimum send rate |
@@ -557,8 +557,8 @@ test. The tests are proposals, nothing here was run.
   differentiated, as decision A settled. The README has the migration note.
 - `receiveBodyTimeoutSeconds` changes its default from `0` (off) to on: a body that takes longer
   gets 408 (entry 3).
-- A minimum body rate is on by default: a body that averages under 500 bytes/s after 20 s gets 408
-  (entry 5).
+- Done on 2026-11-29: a minimum body rate is on by default, a body that averages under 500
+  bytes/s after 20 s gets 408 (entry 5). The README has the migration note.
 - Done on 2026-11-29: the counter `sensepitch_ingress_receive_timeout` becomes
   `sensepitch_ingress_timeout`, its
   `phase` values are renamed (decision F), a body idle timeout is counted as `receive_body_idle`
@@ -585,7 +585,7 @@ calls `ConnectionConfig.builder()`, e.g. `TimeoutsTest`, gets `0` for every key 
 | 2 | configurable header and request line limits | no | nothing |
 | 3 | `receiveBodyTimeoutSeconds` on by default | default | the value |
 | 4 | timeout counter and phase names, done 2026-11-29 | metric name, labels | nothing |
-| 5 | minimum receive body rate, phase `receive_body_rate` | default, label value | nothing |
+| 5 | minimum receive body rate, phase `receive_body_rate`, done 2026-11-29 | default, label value | nothing |
 | 6 | optional `maxRequestBodyBytes`, done 2026-11-29 | no | nothing |
 | 7 | refuse a body in `GET`, `HEAD`, `DELETE` | behaviour | the status |
 | 8 | bound for a slow read | likely a default and a label value | research |
@@ -706,6 +706,29 @@ change to `Keep-Alive: timeout=` (decision A). What remains of it are the phases
   - [ ] close without a response and without a count when no byte of the request arrived
 
 ### 5. Minimum receive body rate
+
+Implemented on 2026-11-29: `IngressTimeoutHandler` caps its one timer by the rate deadline next to
+the total, computed when the timer runs from the bytes counted per `HttpContent`; when the total,
+the rate and the idle timeout are due at once, the idle timeout wins, then the total. The keys are
+in `ConnectionConfig.DEFAULT`, so a configuration from YAML gets them, while
+`ConnectionConfig.builder()` leaves the rate off. Tested in `TimeoutsTest` (the default from YAML
+with 10000 bytes at once, 1000 and 400 bytes/s, the total first and at the same time, `0` off, a
+request without a body) and `ConfigTest.bodyRateOfTheConnection`. A negative value of either key
+is refused at load. The description below is the state before.
+
+Fixed on 2026-11-29 (review of the `minimum-receive-body-rate` turn): the rate deadline counted
+the time in which the edge itself holds the client's reads, the wait for the upstream connect
+(`DownstreamHandler.augmentHeadersAndForwardRequest` turns `autoRead` off) and the backpressure of
+an upstream that does not take the body fast enough (`ForwardHandler.channelWritabilityChanged`).
+A fast client behind such an upstream got a `408` with `receive_body_rate`, reproduced in
+`TimeoutsTest.upstreamBackpressureDoesNotCountAgainstTheRate` (closed at 30 s of a 35 s pause)
+and `upstreamConnectDoesNotCountAgainstTheRate`. Both places now tell `IngressTimeoutHandler`
+about the pause with a user event through the client pipeline, which also hands it over to the
+client's event loop; the rate deadline is not due during a pause and moves later by its length.
+`slowClientAfterBackpressureGetsTheRateTimeout` checks that a pause is credited once. The idle
+receive timeout and the total still run during a pause (`idleTimeoutRunsOnDuringBackpressure`),
+so an upstream that stalls for `receiveTimeoutSeconds` still ends with a `408` blamed on the
+client; see `IDEAS.md`.
 
 - Change: `minReceiveBodyBytesPerSecond` (default 500) and `receiveBodyGraceSeconds` (default 20) in
   `listen.connection`, names proposed, `0` switches the rate off. For a request with a body the

@@ -406,6 +406,34 @@ public class ConfigTest {
         .hasMessage("maxRequestBodyBytes must be 0 (off) or positive, was -1");
   }
 
+  /// The minimum body rate: the defaults, the keys from YAML, negative values refused at load
+  @Test
+  public void bodyRateOfTheConnection() {
+    ConnectionConfig defaults =
+        Main.parseConfig("listen:\n  connection:\n    receiveTimeoutSeconds: 5\n")
+            .listen()
+            .connection();
+    assertEquals(500, defaults.minReceiveBodyBytesPerSecond());
+    assertEquals(20, defaults.receiveBodyGraceSeconds());
+    ConnectionConfig set =
+        Main.parseConfig(
+                "listen:\n  connection:\n    minReceiveBodyBytesPerSecond: 0\n"
+                    + "    receiveBodyGraceSeconds: 60\n")
+            .listen()
+            .connection();
+    assertEquals(0, set.minReceiveBodyBytesPerSecond());
+    assertEquals(60, set.receiveBodyGraceSeconds());
+    assertThatThrownBy(
+            () ->
+                Main.parseConfig("listen:\n  connection:\n    minReceiveBodyBytesPerSecond: -1\n"))
+        .rootCause()
+        .hasMessage("minReceiveBodyBytesPerSecond must be 0 (off) or positive, was -1");
+    assertThatThrownBy(
+            () -> Main.parseConfig("listen:\n  connection:\n    receiveBodyGraceSeconds: -1\n"))
+        .rootCause()
+        .hasMessage("receiveBodyGraceSeconds must be 0 or positive, was -1");
+  }
+
   /// A nested record starts from its `DEFAULT`, so the YAML only needs the values that differ.
   @Test
   public void nestedRecordStartsFromDefault() {

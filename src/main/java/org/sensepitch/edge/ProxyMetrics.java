@@ -278,8 +278,8 @@ public class ProxyMetrics implements HasMultipleMetrics {
               .build());
 
   /// Timeouts of the client connection by ingress and phase: `receive_handshake`, `receive_head`,
-  /// `receive_body_idle`, `receive_body_total`, `receive_after_send` or `send_body_idle`, see
-  /// [IngressTimeoutHandler]
+  /// `receive_body_idle`, `receive_body_total`, `receive_body_rate`, `receive_after_send` or
+  /// `send_body_idle`, see [IngressTimeoutHandler]
   public final Counter ingressTimeoutCounter =
       metricSet.add(
           Counter.builder()

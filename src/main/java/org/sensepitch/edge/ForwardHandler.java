@@ -127,10 +127,11 @@ public class ForwardHandler extends ChannelInboundHandlerAdapter {
 
   /// Flush if output buffer is full and apply back pressure to downstream: pause the client reads
   /// if they are on, and resume only a pause imposed here, when the upstream is writable again or
-  /// at the end of the response, see [#resumeDownstreamReads()]. Today nothing else switches the
-  /// client reads off while the upstream is unwritable: the pause of [DownstreamHandler] during the
-  /// upstream connect ends before the request is flushed. The guard keeps a future second reason
-  /// to pause, e.g. rate limiting, intact.
+  /// at the end of the response, see [#resumeDownstreamReads()]. The pause does not count against
+  /// the client's minimum body rate, see [IngressTimeoutHandler#receivePaused]. Today nothing else
+  /// switches the client reads off while the upstream is unwritable: the pause of
+  /// [DownstreamHandler] during the upstream connect ends before the request is flushed. The guard
+  /// keeps a future second reason to pause, e.g. rate limiting, intact.
   @Override
   public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
     if (downstream == null) {
@@ -142,6 +143,7 @@ public class ForwardHandler extends ChannelInboundHandlerAdapter {
       if (downstream.config().isAutoRead()) {
         pausedDownstreamReads = true;
         downstream.setOption(ChannelOption.AUTO_READ, false);
+        IngressTimeoutHandler.receivePaused(downstream, true);
       }
       flush(ctx);
     }
@@ -152,6 +154,7 @@ public class ForwardHandler extends ChannelInboundHandlerAdapter {
     if (pausedDownstreamReads) {
       pausedDownstreamReads = false;
       downstream.setOption(ChannelOption.AUTO_READ, true);
+      IngressTimeoutHandler.receivePaused(downstream, false);
     }
   }
 

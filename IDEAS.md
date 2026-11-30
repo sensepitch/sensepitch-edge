@@ -182,3 +182,21 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   run showed that a `408` the client did not read was never closed; it now passes the send
   timeout. Operators, medium importance. From the `drop-upstream-before-body-408` turn,
   2026-11-29.
+- The minimum body rate no longer counts the time in which the edge holds the client's reads
+  (upstream connect, upstream backpressure), but the idle `receiveTimeoutSeconds` and the total
+  `receiveBodyTimeoutSeconds` still do: an upstream that does not take the body for the receive
+  timeout ends the exchange with a `408` `receive_body_idle` (seen in
+  `TimeoutsTest.idleTimeoutRunsOnDuringBackpressure`), counted and logged as if the client was
+  slow. Whether a stalled upstream gets a bound of its own, another phase or outcome (e.g. a `504`
+  or `upstream_timeout`), or whether the pause should hold the idle timeout too, is the user's
+  decision. Operators, low importance, the connection ends either way. From the
+  `exclude-read-pauses-from-body-rate` turn, 2026-11-29.
+- Fixed on this branch the note of the `resume-reads-after-failed-connect` bullet (branch
+  `claude-private/resume-reads-after-failed-connect`, 66fb697): the connect pause of the minimum
+  body rate ended only when the upstream connect succeeded, so after a failed connect the rate
+  deadline was never due and a body trickled to a dead upstream was bounded by the idle timeout
+  only (seen in `TimeoutsTest.failedUpstreamConnectEndsTheRatePause` on d82c9e7: still open at
+  26 s). `DownstreamHandler` now ends the pause before the success and failure branches. When
+  this meets 66fb697, which turns the reads on again in the failure branch, the merged connect
+  listener must keep the pause end for both outcomes. Operators, low importance until the
+  branches meet. From the `end-rate-pause-on-failed-connect` turn, 2026-11-29.

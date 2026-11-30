@@ -196,8 +196,7 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   and its compatibility note are an entry of the
   [implementation plan](doc/design/slow-client-protection-draft.md#implementation-plan); open
   values are marked `[ ]` there and settled when the step starts.
-  - Entries 3 and 5: bound a slow upload. `receiveBodyTimeoutSeconds` on by default, and a minimum
-    receive body rate of 500 bytes/s after 20 s, phase `receive_body_rate`.
+  - Entry 3: bound a slow upload, `receiveBodyTimeoutSeconds` on by default.
     - BLOCKED (entry 3): the default value is not decided (the draft says only "e.g. 300 s").
   - Entry 7: refuse a body in `GET`, `HEAD` and `DELETE`.
     - BLOCKED (entry 7): the answer is not decided, 400 with outcome `completed` or 413 with
