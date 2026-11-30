@@ -116,3 +116,8 @@ New ideas can be added here. An idea should be brief, for which audience its rel
 - Done: the bullet "The plain HTTP redirect takes its port from `listen.httpsPort`" is fixed by
   the optional `listen.redirectHttpsPort` (default `0`, uses `httpsPort`); the chart sets it to
   443. From the `public-https-port-for-redirect` turn, 2026-11-29.
+- Done: the default `Strict-Transport-Security` is now also on the responses the edge generates
+  itself (the bullet above), by `StrictTransportSecurityHandler` at the front of
+  `Proxy#addHttpHandlers`. Not covered by a test of its own: a `408` of `IngressTimeoutHandler`
+  passes the same handler (inferred from the pipeline order). From the
+  `hsts-on-edge-generated-responses` turn, 2026-11-29.

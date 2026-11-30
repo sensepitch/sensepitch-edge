@@ -21,7 +21,6 @@ import io.netty.handler.codec.http.HttpStatusClass;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
-import io.netty.util.AsciiString;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.FutureListener;
@@ -52,10 +51,6 @@ import java.util.Set;
 public class DownstreamHandler extends ChannelDuplexHandler {
 
   private static final ProxyLogger LOG = ProxyLogger.get(DownstreamHandler.class);
-
-  private static final AsciiString STRICT_TRANSPORT_SECURITY =
-      AsciiString.cached("Strict-Transport-Security");
-  private static final String DEFAULT_HSTS_POLICY = "max-age=31536000";
 
   /// Methods whose request may be sent again after a connection failure, RFC 9110, section 9.2.2
   private static final Set<HttpMethod> IDEMPOTENT_METHODS =
@@ -456,11 +451,8 @@ public class DownstreamHandler extends ChannelDuplexHandler {
           upstreamKeepAlive = false;
         }
       }
+      // before the StrictTransportSecurityHandler, so a hop-by-hop policy gets the default
       stripHopByHopHeaders(headers);
-      // forwarded and configured static responses, edge generated ones do not pass here
-      if (upstreamChannelFuture != null && !headers.contains(STRICT_TRANSPORT_SECURITY)) {
-        headers.set(STRICT_TRANSPORT_SECURITY, DEFAULT_HSTS_POLICY);
-      }
       informationalResponse = response.status().codeClass() == HttpStatusClass.INFORMATIONAL;
       if (!informationalResponse) {
         responseStarted = true;

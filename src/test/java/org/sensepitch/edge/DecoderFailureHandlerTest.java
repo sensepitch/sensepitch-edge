@@ -134,6 +134,7 @@ class DecoderFailureHandlerTest {
   void malformedRequestIs400() {
     String response = send("GET / HTTX/1.1\r\nHost: example.com\r\n\r\n");
     assertThat(response).startsWith("HTTP/1.1 400 Bad Request\r\n");
+    assertThat(response).containsIgnoringCase("strict-transport-security: max-age=31536000\r\n");
     assertRejected(response, 400, RequestOutcome.COMPLETED);
   }
 
@@ -190,11 +191,15 @@ class DecoderFailureHandlerTest {
   void plainListenerUsesTheLimits() {
     useLimits(4096, 8192, true);
     String header = "X-Large: " + "a".repeat(TOO_LARGE_HEADER_BYTES) + "\r\n";
-    assertThat(send(request("/", header))).startsWith("HTTP/1.1 400 Bad Request\r\n");
+    assertThat(send(request("/", header)))
+        .startsWith("HTTP/1.1 400 Bad Request\r\n")
+        .doesNotContainIgnoringCase("strict-transport-security");
     useLimits(4096, 16384, true);
     assertThat(send(request("/", header)))
         .startsWith("HTTP/1.1 308 Permanent Redirect\r\n")
-        .contains("location: https://example.com/\r\n");
+        .contains("location: https://example.com/\r\n")
+        // RFC 6797, section 7.2: never sent over plain HTTP
+        .doesNotContainIgnoringCase("strict-transport-security");
   }
 
   /// The decoder discards the head, so the request has no host: counted as a missing host

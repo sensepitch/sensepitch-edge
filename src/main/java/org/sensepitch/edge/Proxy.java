@@ -718,6 +718,9 @@ public class Proxy implements ProxyContext {
   private static final StripEdgeHeadersHandler STRIP_EDGE_HEADERS_HANDLER =
       new StripEdgeHeadersHandler();
 
+  private static final StrictTransportSecurityHandler STRICT_TRANSPORT_SECURITY_HANDLER =
+      new StrictTransportSecurityHandler();
+
   private static final DecoderFailureHandler DECODER_FAILURE_HANDLER = new DecoderFailureHandler();
 
   /// Adds the HTTP handlers of a connection behind its TLS handlers, the request pipeline. Fails
@@ -736,6 +739,8 @@ public class Proxy implements ProxyContext {
       throw new IllegalStateException("No TLS session handler in front of the request pipeline");
     }
     tls.requireTls(pipeline);
+    // first, so every response written by the handlers below carries the policy
+    pipeline.addLast(STRICT_TRANSPORT_SECURITY_HANDLER);
     pipeline.addLast(STRIP_EDGE_HEADERS_HANDLER);
     // takes the headers before any handler below changes their order
     pipeline.addLast(fingerprintHandler);

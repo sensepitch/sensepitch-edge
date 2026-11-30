@@ -256,17 +256,22 @@ preload entry is hard to undo. If the upstream sends its own `Strict-Transport-S
 edge keeps it and adds none, also `max-age=0` that clears a remembered policy, so an application
 decides about `includeSubDomains` and `preload` itself, without configuration of the edge.
 
-[`DownstreamHandler`](../../src/main/java/org/sensepitch/edge/DownstreamHandler.java) adds the
-header after it removed the hop-by-hop headers, to forwarded responses and to the static
-responses a site configures (`response:` with `location`, `text` or `file`). The static ones
-need it from the edge, because no upstream stands behind them that could send it and their
-configuration has no way to add headers. And a host that only redirects, like a bare domain to
+[`StrictTransportSecurityHandler`](../../src/main/java/org/sensepitch/edge/StrictTransportSecurityHandler.java)
+adds the header to every response of the request pipeline that has none. It is the first handler
+of `Proxy#addHttpHandlers`, so every response passes it: forwarded ones, after
+[`DownstreamHandler`](../../src/main/java/org/sensepitch/edge/DownstreamHandler.java) removed the
+hop-by-hop headers, the static responses a site configures (`response:` with `location`, `text`
+or `file`), and the responses the edge generates itself, e.g. the protection challenge, the
+fallback and error pages, the answers to an unserviced host and timeouts. A client whose first
+response is a challenge learns the policy from it. The static ones need it from the edge,
+because no upstream stands behind them that could send it and their configuration has no way to
+add headers. And a host that only redirects, like a bare domain to
 `www`, needs it most: users type the bare domain, so its first request is the one a browser
 would otherwise send in plaintext, and only an HSTS header from that host itself prevents that.
 
 The consequence: a host that moves from the edge to a plaintext server stays HTTPS only in the
-browsers that saw it, for up to a year. Under this design that is intended. Responses the edge
-generates itself do not carry the header yet, see [Limitations](#limitations).
+browsers that saw it, for up to a year. Under this design that is intended. Before 2026-11-29
+the responses the edge generates itself carried no header.
 
 ### Restricted Gateway API subset
 
@@ -313,10 +318,6 @@ handshake, connection reuse) and is decided on its own; it is not planned yet.
 - Clients without TLS get only the redirect.
 - The plain HTTP listener is counted, not logged: an individual request on port 80 cannot be
   investigated afterwards, see [Port 80 is counted, not logged](#port-80-is-counted-not-logged).
-- Responses the edge generates itself carry no HSTS header: the protection challenge, the
-  fallback pages of `FallbackHandler`, the error pages of `ExceptionHandler` and the answers to
-  an unserviced host. They are written before `DownstreamHandler` or after it dropped the
-  upstream, see [HSTS always, not configurable](#hsts-always-not-configurable).
 - No HTTP/2 or HTTP/3 yet, and the connection to the upstream is plaintext.
 
 ## Planned improvements

@@ -423,6 +423,24 @@ class CompleteTest {
         .then_the_response_header_values_are("Strict-Transport-Security", "max-age=31536000");
   }
 
+  /// Responses the edge generates itself carry the default HSTS policy too, see
+  /// [StrictTransportSecurityHandler]: the protection challenge, the answer to an unknown host and
+  /// the redirect of an unserviced host. A client whose first response is the challenge learns
+  /// the policy from it.
+  @Test
+  void edgeGeneratedResponsesCarryHsts() {
+    steps
+        .when_requesting("withprotection.com", "/")
+        .then_the_response_status_is(HttpResponseStatus.FORBIDDEN)
+        .then_the_response_header_values_are("Strict-Transport-Security", "max-age=31536000")
+        .when_requesting("unknown.com", "anything")
+        .then_the_response_status_is(HttpResponseStatus.BAD_REQUEST)
+        .then_the_response_header_values_are("Strict-Transport-Security", "max-age=31536000")
+        .when_requesting("unserviced-domain.com", "/")
+        .then_the_response_status_is(HttpResponseStatus.TEMPORARY_REDIRECT)
+        .then_the_response_header_values_are("Strict-Transport-Security", "max-age=31536000");
+  }
+
   @AfterEach
   void finish() {
     steps.finish_and_check_for_leaks();

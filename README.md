@@ -570,6 +570,18 @@ Before, these headers were named `X-Sensepitch-Ja4`, `X-Sensepitch-Ja4-Raw`,
 `X-Senseptich-Admission-Bypass` and `sensepitch-token`. `Sp-Traffic-Type` replaces
 `sensepitch-flavor` (`user`, `crawler`, `deflect`).
 
+## Headers sent to the client
+
+Every HTTPS response carries `Strict-Transport-Security: max-age=31536000` (one year, without
+`includeSubDomains` and `preload`), unless the upstream sent its own policy, which is kept, also
+`max-age=0`. It is not configurable, see "HSTS always, not configurable" in
+[encrypted-transport.md](doc/design/encrypted-transport.md). The redirect of the plain HTTP
+listener carries none, RFC 6797 forbids it over plain HTTP.
+
+Before 2026-11-29 only forwarded and configured static responses carried HSTS; the responses
+the edge generates itself, e.g. the protection challenge, fallback and error pages, the answers
+to an unserviced host and timeouts, carry it now too.
+
 ## Fingerprinting
 
 Client fingerprints help to detect a client that claims to be a browser it is not. They are not
