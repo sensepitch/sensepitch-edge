@@ -153,11 +153,11 @@ done or merged. Items after item 3 build on its deployment check on a local kind
     sends every path but `/` to `https://www.…/NOT_FOUND` with a `301` and drops the query, the
     gap analysis assumed the path is kept. Options and sources in
     [www-redirect-draft.md](doc/design/www-redirect-draft.md).
-    1. A test through the production pipeline (`CompleteTest`) that records today's answer for
-       `/`, `/path?query` and a `POST`: status, `Location`, connection closed.
-    2. The change, the README note and the gap analysis row, as chosen in the draft.
-       - BLOCKED: waits for the unchecked choices of the draft (path kept or not, status for
-         non-`GET`, breaking change note).
+    Today's answers are recorded by `CompleteTest.wwwRedirect*`.
+    - The change, the README note and the gap analysis row, as chosen in the draft; adjust the
+      `CompleteTest.wwwRedirect*` tests.
+      - BLOCKED: waits for the unchecked choices of the draft (path kept or not, status for
+        non-`GET`, breaking change note).
 - [ ] 18. a missing certificate of one host fails the startup and rejects the whole reload:
   `SslSetup.build` loads a bundle for every known host with `listen.letsEncrypt`. So a new host
   can only be added after cert-manager has written its Secret, and the reload carries no other
@@ -213,8 +213,8 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   - Entry 7: refuse a body in `GET`, `HEAD` and `DELETE`.
     - BLOCKED (entry 7): the answer is not decided, 400 with outcome `completed` or 413 with
       `request_too_large`, see the draft's entry 7.
-  - Entry 8: slow read, researched on 2026-11-29, see the draft's entry 8.
-    - First characterize the current behaviour with a simulated clock in `TimeoutsTest`.
+  - Entry 8: slow read, researched and reproduced (`TimeoutsTest.slowReadIsNotBounded`) on
+    2026-11-29, see the draft's entry 8.
     - BLOCKED (send bound only): idle only, a total or a minimum send rate, its default and what
       counts as progress are open in the draft's entry 8.
 

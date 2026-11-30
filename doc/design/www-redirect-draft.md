@@ -61,22 +61,37 @@ What the code does on `main` (ea1b05a, read 2026-11-29):
   appends the raw path and query. So `http://example.org/products/42` first gets `308` to
   `https://example.org/products/42`, then `301` to `https://www.example.org/NOT_FOUND`.
 
-Observed on 2026-11-29 with a throwaway JUnit test (not committed) through the production
-pipeline (`CompleteTest.Steps`, `Proxy#addHttpHandlers`), a site `www.example.org` and
-`listen.hosts: [example.org]`:
+Recorded by committed tests in
+[`CompleteTest`](../../src/test/java/org/sensepitch/edge/CompleteTest.java), through the
+production pipeline (`CompleteTest.Steps`, `Proxy#addHttpHandlers`), with a site
+`www.example.org` and `listen.hosts: [example.org]`. `wwwRedirectDropsPathAndQuery` covers the
+`GET` rows, `wwwRedirectOfPostWithBody` and `wwwRedirectOfPostClosesAfterTheBody` the `POST`:
 
-| Request target for `example.org` | Status | `Location` | Connection |
-|---|---|---|---|
-| `/` | 301 | `https://www.example.org` | closed |
-| `/products/42` | 301 | `https://www.example.org/NOT_FOUND` | closed |
-| `/?utm=x` | 301 | `https://www.example.org/NOT_FOUND` | closed |
-| `/a?b=c` | 301 | `https://www.example.org/NOT_FOUND` | closed |
-| `https://example.org/x` | 301 | `https://www.example.org/NOT_FOUND` | closed |
+| Request for `example.org` | Status | `Location` | `Connection` | Closed |
+|---|---|---|---|---|
+| `GET /` | 301 | `https://www.example.org` | `close` | yes |
+| `GET /products/42` | 301 | `https://www.example.org/NOT_FOUND` | `close` | yes |
+| `GET /?utm=x` | 301 | `https://www.example.org/NOT_FOUND` | `close` | yes |
+| `GET /a?b=c` | 301 | `https://www.example.org/NOT_FOUND` | `close` | yes |
+| `GET https://example.org/x` | 301 | `https://www.example.org/NOT_FOUND` | `close` | yes |
+| `POST /form`, `Content-Length` body | 301 | `https://www.example.org/NOT_FOUND` | `close` | after body |
 
-No committed test covers a `www.` redirect with a path:
-[`UnservicedHostHandlerBDDTest`](../../src/test/java/org/sensepitch/edge/UnservicedHostHandlerBDDTest.java)
-only requests `/` for the mapped host, and `CompleteTest.redirectUnserviced` covers
-`defaultLocation` only.
+What the tests verify beyond the table:
+
+- The `POST` is answered on its head. When the body follows later, the connection stays open
+  until the `LastHttpContent` is read and closes then; no second response is written and the
+  request log has one line, `301`. Removing the `closeAfterRequest` close in
+  `IngressTimeoutHandler` fails both `POST` tests, so the close path the code reading above
+  describes is the one taken.
+- The body parts are released (reference count 0), dropped by `skipFollowingContent`.
+- The request log records the request target as received: `/` for `/?utm=x` (the path without
+  the query), `/a` for `/a?b=c`, and `https://example.org/x` for the absolute form.
+- `defaultLocationSendsQueryToNotFound`: `defaultLocation` sends `/?utm=x` to `/NOT_FOUND` too.
+- Changing the code to append the request target instead of `/NOT_FOUND` fails all four new
+  tests and `redirectUnserviced`.
+
+Still inferred, not tested: the behaviour on real sockets (the tests use an `EmbeddedChannel`
+with the HTTP objects already decoded), and what browsers and crawlers do with the `301`.
 
 ## Design decisions
 
@@ -178,6 +193,6 @@ site-move page, which speaks of a site move, not of a bare host.
 
 ## Planned improvements
 
-The steps are in `TODO.md`, Kubernetes item 16, "Redirect of a bare host to `www.`": a test that
-reproduces today's behaviour through the production pipeline, then the change once the choices
-above are made.
+The steps are in `TODO.md`, Kubernetes item 16, "Redirect of a bare host to `www.`". The
+reproducing tests exist (see the overview); the change waits for the choices above, and the
+tests in `CompleteTest` then change with it.

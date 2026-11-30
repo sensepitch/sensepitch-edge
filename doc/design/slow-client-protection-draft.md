@@ -40,7 +40,7 @@ A summary of "Implementation plan"; the reasons are in "Design decisions" and in
 | 5 | a minimum receive body rate, 500 bytes/s after 20 s, phase `receive_body_rate` | done 2026-11-29 | nothing |
 | 6 | an optional `maxRequestBodyBytes` | done 2026-11-29 | nothing |
 | 7 | refuse a body in `GET`, `HEAD` and `DELETE` | to do | 400 or 413 |
-| 8 | a bound for a slow read, phase `send_body_total` or `send_body_rate` | researched 2026-11-29, reproduce next | idle only, a total or a minimum send rate; the default; what counts as progress |
+| 8 | a bound for a slow read, phase `send_body_total` or `send_body_rate` | researched and reproduced 2026-11-29, the bound next | idle only, a total or a minimum send rate; the default; what counts as progress |
 
 Not covered: the number of connections one client address holds. Each entry bounds how long a
 connection is held, not how many there are, see "Planned improvements".
@@ -214,9 +214,10 @@ connection". "Today" is read from the code. The planned bound refers to the entr
   bound is the total wait for the head, which is the subject of decision A.
 - None of the vectors before the complete head holds an upstream connection. Slow POST and slow
   read do, which is why the bounds of the body (entries 3 and 5) matter for the upstream.
-- Slow read is inferred from the code, not tested. `sendTimeoutSeconds` is an idle timeout, so a
-  client that accepts a few bytes before each 30 s elapse holds the connection, the upstream
-  connection and the response without end. Entry 8 reproduces it first, then bounds it.
+- Slow read is reproduced on a mock ticker (`TimeoutsTest.slowReadIsNotBounded`), not against a
+  real socket. `sendTimeoutSeconds` is an idle timeout, so a client that accepts a few bytes
+  before each 30 s elapse holds the connection, the upstream connection and the response without
+  end. Entry 8 bounds it.
 - The number of connections is not bounded per client. One address can hold many connections
   in any of the states above. Limiting it per client address is follow-up work, see "Planned
   improvements".
@@ -646,7 +647,7 @@ calls `ConnectionConfig.builder()`, e.g. `TimeoutsTest`, gets `0` for every key 
 | 5 | minimum receive body rate, phase `receive_body_rate`, done 2026-11-29 | default, label value | nothing |
 | 6 | optional `maxRequestBodyBytes`, done 2026-11-29 | no | nothing |
 | 7 | refuse a body in `GET`, `HEAD`, `DELETE` | behaviour | the status |
-| 8 | bound for a slow read | a label value, a default if on | the reproducing test, then the choice |
+| 8 | bound for a slow read | a label value, a default if on | the choice; the reproducing test is done |
 
 Entry 4 renamed the counter and all its phases at once, so dashboards changed once. Within entry
 5 the rate and its phase value land together. No entry needs another: entry 1 counts with
@@ -870,7 +871,8 @@ What the timer sees today (code read on `main` at `ea1b05a`, Netty facts from `j
   flushes an empty buffer in a loop. That write passes `IngressTimeoutHandler.write`, so its
   completion moves the timer too; it completes after the data queued before it (inferred from the
   order of the outbound buffer), so it should not count as progress of its own. The reproducing
-  test checks this.
+  tests check that writing it does not move the timer; that it completes only after the data
+  before it is still inferred, see below.
 - What a slow reader holds: the connection, the upstream connection, up to the high water mark in
   Netty's outbound buffer and the kernel send buffer (its size not measured).
 
@@ -886,10 +888,21 @@ Comparison, from "Send-side timeouts":
 | Go net/http | none | `WriteTimeout`, off | none |
 | the edge | `sendTimeoutSeconds` 30 s | none | none |
 
-- First a test that reproduces it, before a bound is built: in `TimeoutsTest` with the
-  `MockTicker`, a response written in parts, each write completing just before
-  `sendTimeoutSeconds`; the connection stays open well beyond any total that would be chosen,
-  e.g. 10 parts over 290 s, and nothing is counted.
+- Reproduced on 2026-11-29 in `TimeoutsTest` with the `MockTicker`, no behaviour changed. A
+  `SlowSocket` handler next to the transport holds every write until the test completes it, in
+  the order written; the embedded channel would complete each write at once.
+  - `slowReadIsNotBounded`: the upstream delivers a head, 10 parts and the last content at once;
+    the test completes one write every 19 s, just before the test's `sendTimeoutSeconds` of 20 s.
+    The connection is open 190 s after the head, nothing is counted in
+    `sensepitch_ingress_timeout` and no outcome is reported. A stall of the full 20 s then closes
+    it with `send_body_idle` and `response_write_timeout`, counted once.
+  - `flushWhileNotWritableIsNoProgress`: the channel made unwritable (user-defined writability of
+    its outbound buffer) makes `DownstreamHandler` stop reading from the upstream and write the
+    empty buffer, which the `SlowSocket` holds; the timeout still fires 20 s after the last
+    completed write, not after the empty buffer was written.
+  - Still inferred, not tested: that Netty completes the empty buffer only after the data queued
+    before it (the `SlowSocket` completes in order by construction; on the embedded channel the
+    flush loop would complete it at once and spin), and when a real socket completes a write.
 - Change, open (one bound or none; each caps the write timer and schedules no task of its own, one
   timer per connection):
   - [ ] idle only, as today, like NGINX, Apache and HAProxy; the README names the limit. No
@@ -940,7 +953,8 @@ Comparison, from "Send-side timeouts":
   plain text at tag `v3.2.0` was read instead. RFC 9110 sections 15.5.9 (408) and 15.5.14 (413)
   were read on 2026-11-28 for the implementation plan.
 - The plan's entry 1 (no timer on the plain HTTP listener) is read from the code, not measured.
-- Entry 8 (slow read) is read from the code and Netty's bytecode, not tested. Its research read
+- Entry 8 (slow read) is reproduced on a mock ticker with a stand-in for the socket, not against
+  a real socket or a real slow client. Its research read
   documentation only, no product was run against a slow reader; HAProxy's `configuration.txt`
   was read in parts, so a send bound elsewhere in it is not excluded. The default of Envoy's
   `max_stream_duration` and the size of the kernel send buffer were not read.

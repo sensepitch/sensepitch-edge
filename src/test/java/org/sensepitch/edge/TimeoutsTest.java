@@ -43,6 +43,7 @@ import io.netty.util.concurrent.Promise;
 import java.lang.reflect.Field;
 import java.net.ConnectException;
 import java.nio.channels.ClosedChannelException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -386,6 +387,126 @@ class TimeoutsTest {
     assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(1);
     assertErrorCount("responding", "timeout", 1);
     assertErrorCount("responding", "other", 0);
+  }
+
+  /// A slow read is not bounded, a known limitation, see entry 8 of
+  /// `doc/design/slow-client-protection-draft.md`: the send timeout is an idle timeout that every
+  /// completed write moves. The upstream delivers the whole response at once; a client that takes
+  /// one part just before the send timeout of 20 s elapses holds the connection for 10 parts,
+  /// 190 s, nearly ten times the send timeout, and nothing is counted. Only a stall of the full
+  /// send timeout closes it.
+  @Test
+  public void slowReadIsNotBounded() {
+    SlowSocket socket = slowSocket();
+    sendRequest("/no-response");
+    rattle();
+    ingressChannel.writeAndFlush(chunkedResponse());
+    for (int i = 0; i < 10; i++) {
+      ingressChannel.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(BODY)));
+    }
+    ingressChannel.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT);
+    assertThat(socket.pending()).isEqualTo(12);
+    socket.complete();
+    for (int i = 0; i < 10; i++) {
+      ticker.advance(19, SECONDS);
+      rattle();
+      assertThat(ingressChannel.isActive()).isTrue();
+      socket.complete();
+    }
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isZero();
+    assertOutcomeCount(RequestOutcome.RESPONSE_WRITE_TIMEOUT, 0);
+    // the client stops taking the response, the last content stays pending
+    ticker.advance(19, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(socket.pending()).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(1);
+    assertOutcomeCount(RequestOutcome.RESPONSE_WRITE_TIMEOUT, 1);
+    assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.RESPONSE_WRITE_TIMEOUT);
+  }
+
+  /// While the client does not take the response, the channel becomes unwritable:
+  /// [DownstreamHandler#channelWritabilityChanged] stops reading from the upstream and writes an
+  /// empty buffer to flush, which passes [IngressTimeoutHandler]. Writing it does not move the send
+  /// timeout, only a completed write would, see entry 8 of
+  /// `doc/design/slow-client-protection-draft.md`. Whether Netty completes the empty buffer only
+  /// after the data queued before it is not tested here: [SlowSocket] completes in order.
+  @Test
+  public void flushWhileNotWritableIsNoProgress() {
+    SlowSocket socket = slowSocket();
+    sendRequest("/no-response");
+    rattle();
+    ingressChannel.writeAndFlush(chunkedResponse());
+    ingressChannel.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(BODY)));
+    socket.complete();
+    ticker.advance(10, SECONDS);
+    rattle();
+    ingressChannel.unsafe().outboundBuffer().setUserDefinedWritability(1, false);
+    rattle();
+    assertThat(upstreamChannel.config().isAutoRead()).isFalse();
+    assertThat(socket.pending()).isEqualTo(2);
+    assertThat(socket.last()).isSameAs(Unpooled.EMPTY_BUFFER);
+    // 20 s after the head was taken, not after the empty buffer was written
+    ticker.advance(9, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(1);
+  }
+
+  private static HttpResponse chunkedResponse() {
+    HttpResponse response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+    HttpUtil.setTransferEncodingChunked(response, true);
+    return response;
+  }
+
+  /// Puts a [SlowSocket] next to the transport of the ingress channel
+  private SlowSocket slowSocket() {
+    SlowSocket socket = new SlowSocket();
+    ingressChannel.pipeline().addFirst(socket);
+    return socket;
+  }
+
+  /// Stands in for the socket of a client that reads slowly: holds every write until the test
+  /// completes it, in the order written. The embedded channel completes a write at once.
+  private static final class SlowSocket extends ChannelOutboundHandlerAdapter {
+
+    private final ArrayDeque<Object> messages = new ArrayDeque<>();
+    private final ArrayDeque<ChannelPromise> promises = new ArrayDeque<>();
+    private ChannelHandlerContext ctx;
+
+    @Override
+    public void handlerAdded(ChannelHandlerContext ctx) {
+      this.ctx = ctx;
+    }
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+      messages.add(msg);
+      promises.add(promise);
+    }
+
+    /// A held write is flushed when the test completes it
+    @Override
+    public void flush(ChannelHandlerContext ctx) {}
+
+    /// The client took the oldest pending write
+    void complete() {
+      ctx.writeAndFlush(messages.remove(), promises.remove());
+    }
+
+    int pending() {
+      return messages.size();
+    }
+
+    Object last() {
+      return messages.peekLast();
+    }
   }
 
   /// The upstream starts responding before the request body is complete, e.g. with an early 413.

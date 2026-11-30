@@ -17,6 +17,7 @@ import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
@@ -148,6 +149,100 @@ class CompleteTest {
         .when_requesting("unserviced-domain.com", "/")
         .then_the_response_status_is(HttpResponseStatus.TEMPORARY_REDIRECT)
         .then_the_response_location_header_is("https://sensepitch.io")
+        .then_channel_closed();
+  }
+
+  /// The configuration of the www redirect: only `www.example.org` is a site, the bare host
+  /// `example.org` is a known host from `listen.hosts`, see `doc/design/www-redirect-draft.md`
+  static final ProxyConfig WWW_REDIRECT_CONFIG =
+      COMMON_CONFIG.toBuilder()
+          .listen(COMMON_CONFIG.listen().toBuilder().hosts(List.of("example.org")).build())
+          .sites(
+              Map.of(
+                  "www.example.org",
+                  SiteConfig.builder()
+                      .response(ResponseConfig.builder().text("www site").build())
+                      .protection(ProtectionConfig.builder().disable(true).build())
+                      .build()))
+          .build();
+
+  /// Known limitation, recorded as it is today: the bare host is redirected to `www.` with a
+  /// permanent `301`, but only `/` keeps its target; every other request target, also `/` with a
+  /// query and the absolute form, is sent to `/NOT_FOUND` and the path and query are lost. Each
+  /// answer closes the connection. Whether the path is kept is open, see
+  /// `doc/design/www-redirect-draft.md` and the BLOCKED step of Kubernetes item 16 in `TODO.md`.
+  @Test
+  void wwwRedirectDropsPathAndQuery() {
+    steps = new Steps().given_initialized_proxy_with(WWW_REDIRECT_CONFIG);
+    steps
+        .when_requesting("example.org", "/")
+        .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
+        .then_the_response_location_header_is("https://www.example.org")
+        .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
+        .then_channel_closed();
+    for (String target : List.of("/products/42", "/?utm=x", "/a?b=c", "https://example.org/x")) {
+      steps
+          .when_requesting("example.org", target)
+          .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
+          .then_the_response_location_header_is("https://www.example.org/NOT_FOUND")
+          .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
+          .then_channel_closed();
+    }
+    steps.then_the_request_log_is(
+        "GET / 301",
+        "GET /products/42 301",
+        "GET / 301",
+        "GET /a 301",
+        "GET https://example.org/x 301");
+  }
+
+  /// Known limitation, as [#wwwRedirectDropsPathAndQuery]: a `POST` to the bare host gets the same
+  /// `301` to `/NOT_FOUND`, which a client may follow with a `GET` (RFC 9110, section 15.4.2), see
+  /// `doc/design/www-redirect-draft.md`. The head is answered before the body is read, so with the
+  /// body right behind the head the connection closes once the body is read, as in
+  /// [#wwwRedirectOfPostClosesAfterTheBody].
+  @Test
+  void wwwRedirectOfPostWithBody() {
+    steps = new Steps().given_initialized_proxy_with(WWW_REDIRECT_CONFIG);
+    steps
+        .when_sending_head(HttpMethod.POST, "example.org", "/form", 5, "hello")
+        .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
+        .then_the_response_location_header_is("https://www.example.org/NOT_FOUND")
+        .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
+        .then_channel_closed()
+        .then_no_further_response()
+        .then_the_request_log_is("POST /form 301");
+  }
+
+  /// A `POST` whose body arrives after the head gets the `301` on the head. The connection stays
+  /// open until the request is complete: [IngressTimeoutHandler] closes it after the request, and
+  /// [UnservicedHost.Handler] drops the body, so no site answers it.
+  @Test
+  void wwwRedirectOfPostClosesAfterTheBody() {
+    steps = new Steps().given_initialized_proxy_with(WWW_REDIRECT_CONFIG);
+    steps
+        .when_sending_head(HttpMethod.POST, "example.org", "/form", 10)
+        .then_the_response_status_is(HttpResponseStatus.MOVED_PERMANENTLY)
+        .then_the_response_location_header_is("https://www.example.org/NOT_FOUND")
+        .then_the_response_header_is(HttpHeaderNames.CONNECTION, "close")
+        .then_channel_open()
+        .when_sending_body("hello")
+        .then_channel_open()
+        .when_sending_body("world", true)
+        .then_channel_closed()
+        .then_no_further_response()
+        .then_the_request_log_is("POST /form 301");
+  }
+
+  /// Known limitation of `unservicedHost.defaultLocation`, as for the www redirect: only the exact
+  /// target `/` keeps it, `/` with a query gets `/NOT_FOUND`, see the IDEAS.md bullet of the
+  /// `www-redirect-path-research` turn.
+  @Test
+  void defaultLocationSendsQueryToNotFound() {
+    steps
+        .when_requesting("unserviced-domain.com", "/?utm=x")
+        .then_the_response_status_is(HttpResponseStatus.TEMPORARY_REDIRECT)
+        .then_the_response_location_header_is("https://sensepitch.io/NOT_FOUND")
         .then_channel_closed();
   }
 
@@ -564,6 +659,68 @@ class CompleteTest {
       assertThat(msg).isNotNull();
       assertThat(msg).isInstanceOf(FullHttpResponse.class);
       response = (HttpResponse) msg;
+      return this;
+    }
+
+    /// Sends a request head with `Content-Length: contentLength` and the `parts` of its body, the
+    /// last one as [LastHttpContent], and reads the response the head got
+    @Step
+    Steps when_sending_head(
+        HttpMethod method, String host, String uri, int contentLength, String... parts) {
+      newChannelIfNeeded();
+      DefaultHttpRequest req = new DefaultHttpRequest(HTTP_1_1, method, uri);
+      req.headers().set(HttpHeaderNames.HOST, host);
+      req.headers().set(HttpHeaderNames.CONTENT_LENGTH, contentLength);
+      lastRequest = req;
+      ingressChannel.writeInbound(req);
+      for (int i = 0; i < parts.length; i++) {
+        when_sending_body(parts[i], i == parts.length - 1);
+      }
+      Object msg = ingressChannel.readOutbound();
+      assertThat(msg).isInstanceOf(FullHttpResponse.class);
+      response = (HttpResponse) msg;
+      return this;
+    }
+
+    @Step
+    Steps when_sending_body(String part) {
+      return when_sending_body(part, false);
+    }
+
+    /// Sends a part of the request body, the last one as [LastHttpContent]
+    @Step
+    Steps when_sending_body(String part, boolean last) {
+      ByteBuf buf = Unpooled.copiedBuffer(part, StandardCharsets.US_ASCII);
+      HttpContent content = last ? new DefaultLastHttpContent(buf) : new DefaultHttpContent(buf);
+      referenceCounted.add(content);
+      ingressChannel.writeInbound(content);
+      return this;
+    }
+
+    @Step
+    Steps then_no_further_response() {
+      assertThat((Object) ingressChannel.readOutbound()).isNull();
+      return this;
+    }
+
+    /// The request log lines in order, each as `method path status`
+    @Step
+    Steps then_the_request_log_is(String... lines) {
+      List<String> logged = new ArrayList<>();
+      for (String text : requestLog.lines()) {
+        try {
+          JsonNode line = new ObjectMapper().readTree(text);
+          logged.add(
+              logField(line, "http.request.method")
+                  + " "
+                  + logField(line, "url.path")
+                  + " "
+                  + logField(line, "http.response.status_code"));
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        }
+      }
+      assertThat(logged).containsExactly(lines);
       return this;
     }
 
