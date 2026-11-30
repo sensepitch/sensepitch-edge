@@ -240,8 +240,10 @@ public class DownstreamHandler extends ChannelDuplexHandler {
     completeWithError(ctx, status);
   }
 
-  /// Called by the listener of the upstream connect, on the event loop of the client channel. Uses
-  /// no state of this handler, so the upstream channel may run on another loop.
+  /// Forwards a part of the request body; after a failed connect it is dropped, the failure is
+  /// answered when the last content arrives, see [#augmentHeadersAndForwardRequest]. Called by the
+  /// listener of the upstream connect, on the event loop of the client channel. Uses no state of
+  /// this handler, so the upstream channel may run on another loop.
   void forwardContent(Future<Channel> future, HttpContent msg) {
     if (future.isSuccess()) {
       future.resultNow().write(msg);
@@ -337,7 +339,12 @@ public class DownstreamHandler extends ChannelDuplexHandler {
     return true;
   }
 
-  /// Send the HTTP request, which may include content, upstream
+  /// Send the HTTP request, which may include content, upstream. For a request with a body the
+  /// client's reads are off while the upstream connects, so the body does not pile up in memory.
+  /// The connect turns them on again, also when it fails: the body is then read and dropped, see
+  /// [#forwardContent], and the failure is answered after the last content, see
+  /// [#forwardLastContentAndFlush], so the client gets the 502 or 503 without unread data.
+  /// The receive timeouts of [IngressTimeoutHandler] bound a client that sends no more.
   void augmentHeadersAndForwardRequest(ChannelHandlerContext ctx, HttpRequest request) {
     boolean contentExpected =
         (HttpUtil.isContentLengthSet(request) || HttpUtil.isTransferEncodingChunked(request))
@@ -354,13 +361,12 @@ public class DownstreamHandler extends ChannelDuplexHandler {
               assert ctx.executor().inEventLoop();
               if (future.isSuccess()) {
                 future.resultNow().write(request);
-                if (contentExpected) {
-                  ctx.channel().config().setAutoRead(true);
-                }
               } else {
                 ReferenceCountUtil.release(request);
-                // ignore, only react to an upstream connection problem after receiving
-                // LastHttpContent
+                // answered after the LastHttpContent, which needs the reads on
+              }
+              if (contentExpected) {
+                ctx.channel().config().setAutoRead(true);
               }
             });
   }

@@ -16,6 +16,7 @@ import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
@@ -33,6 +34,8 @@ import net.serenitybdd.junit5.SerenityJUnit5Extension;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /// An upstream failure ends the exchange in [DownstreamHandler#completeWithError]: before the
 /// response has started the client gets a 502, afterwards the connections are dropped without a
@@ -145,6 +148,58 @@ class UpstreamFailureBDDTest {
     }
   }
 
+  /// A request with a body: the edge holds the client's reads while the upstream connects, so
+  /// the body cannot pile up in memory. A failed connect turns them on again: the body is read and
+  /// dropped, and the error is answered after its end, as for a request without a body. With the
+  /// reads left off the body was never read and the client got a 408 after the receive timeout.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void connectFailureBeforeTheBodyIsAnswered(boolean chunked) {
+    try (Steps steps = new Steps()) {
+      steps
+          .given_a_request_head_with_a_body_while_the_upstream_is_connecting(chunked)
+          .then_the_client_reads_are_off()
+          .when_the_upstream_connect_fails()
+          .then_the_client_reads_are_on()
+          .then_the_client_received_nothing()
+          .when_the_client_sends_the_body()
+          .then_the_client_received_only(502, "Upstream connection problem")
+          .then_the_client_connection_is_closed()
+          .then_the_body_is_released()
+          .then_the_outcome_is(RequestOutcome.UPSTREAM_CONNECT_FAILED)
+          .then_the_failure_is_in_the_request_log(RequestOutcome.UPSTREAM_CONNECT_FAILED);
+    }
+  }
+
+  /// The connection limit fails the connect like a refused connection, the client gets a 503
+  @Test
+  void connectionLimitBeforeTheBodyIsAnswered() {
+    try (Steps steps = new Steps()) {
+      steps
+          .given_a_request_head_with_a_body_while_the_upstream_is_connecting(false)
+          .when_the_upstream_connection_limit_is_reached()
+          .then_the_client_reads_are_on()
+          .when_the_client_sends_the_body()
+          .then_the_client_received_only(503, "Upstream connection limit")
+          .then_the_client_connection_is_closed()
+          .then_the_body_is_released()
+          .then_the_outcome_is(RequestOutcome.UPSTREAM_CONNECTION_LIMIT)
+          .then_the_failure_is_in_the_request_log(RequestOutcome.UPSTREAM_CONNECTION_LIMIT);
+    }
+  }
+
+  /// A successful connect turns the reads on again too, unchanged
+  @Test
+  void connectBeforeTheBodyResumesTheReads() {
+    try (Steps steps = new Steps()) {
+      steps
+          .given_a_request_head_with_a_body_while_the_upstream_is_connecting(true)
+          .when_the_upstream_connect_succeeds()
+          .then_the_client_reads_are_on()
+          .then_the_client_received_nothing();
+    }
+  }
+
   @Test
   void writeFailureAfterTheHeadersDropsTheConnections() {
     try (Steps steps = new Steps()) {
@@ -233,6 +288,7 @@ class UpstreamFailureBDDTest {
     private EmbeddedChannel ingress;
     private EmbeddedChannel upstream;
     private Promise<Channel> connecting;
+    private final List<HttpContent> body = new ArrayList<>();
 
     @Step
     Steps given_a_request_forwarded_upstream() {
@@ -254,8 +310,29 @@ class UpstreamFailureBDDTest {
       return this;
     }
 
+    /// Sends only the head of a `POST` with a body, with a `Content-Length` or chunked
+    @Step
+    Steps given_a_request_head_with_a_body_while_the_upstream_is_connecting(boolean chunked) {
+      HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/data");
+      if (chunked) {
+        request.headers().set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
+      } else {
+        request.headers().set(HttpHeaderNames.CONTENT_LENGTH, 6);
+      }
+      startRequest((UpstreamConnector) ctx -> connecting = ctx.executor().newPromise(), request);
+      return this;
+    }
+
     /// Sends a request without content through the ingress pipeline, shared by the givens
     private void startRequest(UpstreamConnector upstreamConnector) {
+      startRequest(
+          upstreamConnector,
+          new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/data"),
+          LastHttpContent.EMPTY_LAST_CONTENT);
+    }
+
+    /// Sends `messages` through the ingress pipeline, shared by the givens
+    private void startRequest(UpstreamConnector upstreamConnector, Object... messages) {
       RequestLogger logger = requestLog.plainText();
       ingress =
           new EmbeddedChannel(
@@ -270,10 +347,43 @@ class UpstreamFailureBDDTest {
               new DownstreamHandler(upstreamConnector.named(), metrics),
               new ExceptionHandler(metrics));
       ingress.runPendingTasks();
-      ingress.writeInbound(
-          new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/data"),
-          LastHttpContent.EMPTY_LAST_CONTENT);
+      ingress.writeInbound(messages);
       ingress.runPendingTasks();
+    }
+
+    /// The rest of the request, kept to check that it is released
+    @Step
+    Steps when_the_client_sends_the_body() {
+      body.add(new DefaultHttpContent(Unpooled.copiedBuffer(new byte[] {1, 2, 3})));
+      body.add(new DefaultLastHttpContent(Unpooled.copiedBuffer(new byte[] {4, 5, 6})));
+      body.forEach(ingress::writeInbound);
+      ingress.runPendingTasks();
+      return this;
+    }
+
+    @Step
+    Steps then_the_body_is_released() {
+      assertThat(body).isNotEmpty().allSatisfy(part -> assertThat(part.refCnt()).isZero());
+      return this;
+    }
+
+    /// [EmbeddedChannel] reads on regardless, so the setting itself is checked
+    @Step
+    Steps then_the_client_reads_are_off() {
+      assertThat(ingress.config().isAutoRead()).isFalse();
+      return this;
+    }
+
+    @Step
+    Steps then_the_client_reads_are_on() {
+      assertThat(ingress.config().isAutoRead()).isTrue();
+      return this;
+    }
+
+    @Step
+    Steps then_the_client_received_nothing() {
+      assertThat(received()).isEmpty();
+      return this;
     }
 
     @Step
@@ -315,6 +425,22 @@ class UpstreamFailureBDDTest {
     Steps when_the_upstream_connect_fails() {
       failure = new ConnectException("Connection refused");
       connecting.setFailure(failure);
+      ingress.runPendingTasks();
+      return this;
+    }
+
+    @Step
+    Steps when_the_upstream_connection_limit_is_reached() {
+      failure = new Upstream.ConnectionLimitException(UPSTREAM);
+      connecting.setFailure(failure);
+      ingress.runPendingTasks();
+      return this;
+    }
+
+    @Step
+    Steps when_the_upstream_connect_succeeds() {
+      upstream = new EmbeddedChannel(new ForwardHandler(ingress, metrics, UPSTREAM));
+      connecting.setSuccess(upstream);
       ingress.runPendingTasks();
       return this;
     }
@@ -377,6 +503,15 @@ class UpstreamFailureBDDTest {
       HttpResponse response = onlyResponse();
       assertThat(response.status().code()).isEqualTo(502);
       assertThat(response.status().reasonPhrase()).isEqualTo(reason);
+      return this;
+    }
+
+    @Step
+    Steps then_the_client_received_only(int code, String reason) {
+      HttpResponse response = onlyResponse();
+      assertThat(response.status().code()).isEqualTo(code);
+      assertThat(response.status().reasonPhrase()).isEqualTo(reason);
+      assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
       return this;
     }
 

@@ -36,6 +36,7 @@ import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.MockTicker;
 import io.netty.util.concurrent.Promise;
 import java.lang.reflect.Field;
+import java.net.ConnectException;
 import java.util.Collection;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -696,6 +697,60 @@ class TimeoutsTest {
     assertThat(scheduledTasks()).isZero();
   }
 
+  /// The upstream connect fails while the body is awaited: the client's reads, held during the
+  /// connect, are on again, and a body that arrives within the receive timeout ends the exchange
+  /// with the 502 of the connect failure, not with a 408 that blames the client. [EmbeddedChannel]
+  /// reads on regardless of `autoRead`, so the setting is checked; with the reads left off, as
+  /// before 2026-11-29, a real connection never read the body.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void failedConnectBeforeTheBodyIsNoReceiveTimeout(boolean chunked) {
+    holdConnect = true;
+    ingressChannel.writeInbound(requestWithBody("/x", chunked));
+    rattle();
+    assertThat(ingressChannel.config().isAutoRead()).isFalse();
+    ticker.advance(5, SECONDS);
+    rattle();
+    heldConnect.setFailure(new ConnectException("Connection refused"));
+    rattle();
+    assertThat(ingressChannel.config().isAutoRead()).isTrue();
+    ticker.advance(4, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat((Object) ingressChannel.readOutbound()).isNull();
+    ingressChannel.writeInbound(new DefaultLastHttpContent(Unpooled.wrappedBuffer(BODY)));
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    HttpResponse response = ingressChannel.readOutbound();
+    assertThat(response.status().code()).isEqualTo(502);
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(0);
+    assertThat(requestLogCapture.outcomes())
+        .containsExactly(RequestOutcome.UPSTREAM_CONNECT_FAILED);
+    assertOutcomeCount(RequestOutcome.UPSTREAM_CONNECT_FAILED, 1);
+    assertOutcomeCount(RequestOutcome.REQUEST_TIMEOUT, 0);
+  }
+
+  /// After a failed connect the receive timeout still bounds a client that sends no body
+  @Test
+  public void failedConnectThenClientStallsGetsReceiveTimeout() {
+    holdConnect = true;
+    ingressChannel.writeInbound(requestWithBody("/x", false));
+    rattle();
+    heldConnect.setFailure(new ConnectException("Connection refused"));
+    rattle();
+    ticker.advance(9, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(((HttpResponse) ingressChannel.readOutbound()).status())
+        .isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(1);
+    assertOutcomeCount(RequestOutcome.REQUEST_TIMEOUT, 1);
+  }
+
   /// A total body timeout shorter than the receive timeout moves the scheduled timer forward, the
   /// body gets its 408 at the cap, although the receive timeout is not due
   @Test
@@ -863,11 +918,20 @@ class TimeoutsTest {
             .build();
   }
 
+  /// The next connect of [MockUpstream] stays pending in [#heldConnect], the test completes it
+  boolean holdConnect;
+
+  /// The pending connect, see [#holdConnect]
+  Promise<Channel> heldConnect;
+
   class MockUpstream implements Upstream {
 
     @Override
     public Future<Channel> connect(ChannelHandlerContext downstreamContext) {
       Promise<Channel> promise = downstreamContext.executor().newPromise();
+      if (holdConnect) {
+        return heldConnect = promise;
+      }
       Channel upstreamChannel = upstreamChannel(downstreamContext.channel());
       promise.setSuccess(upstreamChannel);
       return promise;
