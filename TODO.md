@@ -60,6 +60,7 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
     `terminationGracePeriodSeconds`.
   - Later, not part of completion: run the same script in GitHub Actions on a hosted Ubuntu
     runner.
+  - BLOCKED: `helm` and `kubeconform` are not provided by the toolshed (kind and Docker are).
 - [ ] 9. node ingress mode in the chart: DaemonSet on labelled ingress nodes, ports 80 and 443 on
   the node addresses.
   - BLOCKED: requires the passing local kind deployment check of item 3.
@@ -87,6 +88,7 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
        arrives by kubelet's symlink swap and the file watcher reloads it, as item 3 verifies.
        The sources may now be `optional`: the edge starts without a host's files, that host
        gets the default certificate and is counted in `sensepitch_tls_hosts_without_certificate`.
+       - Chart validation needs `helm` and `kubeconform`. The kind check needs item 3.
     3. The operator creates the `Certificate`s and the `Issuer` with the DNS-01 solver, the chart
        does not (no cert-manager CRD dependency); an example in the chart README (item 15).
     4. Verify on kind, extending item 3's script: cert-manager with a self-signed CA
@@ -164,6 +166,8 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
     from the prefix. The admission configuration would be shared with all services that
     accept it, anyways.
     - [ ] Implement or define steps, if needed
+      - BLOCKED: sub-step 2a waits for the open choices of the split on branch
+        `claude-private/split-admission-replay-steps` (2a alone or folded into 2b).
 
 ## Ingress, HTTP
 

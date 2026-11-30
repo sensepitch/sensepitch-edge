@@ -80,6 +80,22 @@ public class ClientHelloParserTest {
     assertThat(emptyProtocol.alpn()).isNull();
   }
 
+  /// A protocol name that is longer than the ALPN list announces is not read: it would take the
+  /// bytes of the next extension as the name. The extensions after it are still parsed.
+  @Test
+  public void alpnProtocolLongerThanItsListIsIgnored() {
+    ClientHelloInfo info =
+        ClientHelloParser.parse(
+            new ClientHelloBuilder()
+                .extension(ClientHelloParser.EXT_ALPN, new byte[] {0, 3, 10, 'h', '2'})
+                .sni("example.com")
+                .build());
+    assertThat(info.alpn()).isNull();
+    assertThat(info.sni()).isTrue();
+    assertThat(info.extensions())
+        .containsExactly(ClientHelloParser.EXT_ALPN, ClientHelloParser.EXT_SERVER_NAME);
+  }
+
   @Test
   public void manyExtensionsGrowTheCollectingArray() {
     ClientHelloBuilder builder = new ClientHelloBuilder();

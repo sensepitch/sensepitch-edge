@@ -23,6 +23,38 @@ public class ChallengeTest {
     assertThat(verifyChallengeString("SDkjsdk0aoiewjfoiewjfC")).isEqualTo(0L);
   }
 
+  /// A challenge is accepted while it is less than [TimeBasedChallenge#VERIFY_RANGE] away from
+  /// the server time, in the past and in the future, so a prerecorded answer expires
+  @Test
+  public void challengeIsAcceptedWithinTheVerifyRangeOnly() {
+    long now = 1_764_500_000_000L;
+    long range = TimeBasedChallenge.VERIFY_RANGE;
+    for (long created : new long[] {now, now - range + 1, now + range - 1}) {
+      assertThat(verifyChallengeString(generateChallengeString(created), now))
+          .as("created %d ms from now", created - now)
+          .isEqualTo(created);
+    }
+    for (long created : new long[] {now - range, now + range, now - 10 * range}) {
+      assertThat(verifyChallengeString(generateChallengeString(created), now))
+          .as("created %d ms from now", created - now)
+          .isZero();
+    }
+  }
+
+  /// A correct answer does not make an expired challenge valid: with an empty target prefix every
+  /// nonce fits, so only the time of the challenge decides
+  @Test
+  public void answerToAnExpiredChallengeIsRefused() {
+    ChallengeGenerationAndVerification verification =
+        new ChallengeGenerationAndVerification(new TimeBasedChallenge(), "");
+    long expired = System.currentTimeMillis() - 2 * TimeBasedChallenge.VERIFY_RANGE;
+    assertThat(verification.verifyChallengeResponse(generateChallengeString(expired), "1"))
+        .isZero();
+    String current = verification.generateChallenge();
+    assertThat(verification.verifyChallengeResponse(current, "1"))
+        .isEqualTo(Long.parseLong(current, TimeBasedChallenge.RADIX));
+  }
+
   ChallengeGenerator DUMMY_CHALLENGE_GENERATOR =
       new ChallengeGenerator() {
         @Override
@@ -43,6 +75,15 @@ public class ChallengeTest {
     ChallengeGenerationAndVerification challengeHandler =
         new ChallengeGenerationAndVerification(DUMMY_CHALLENGE_GENERATOR, "888");
     assertThat(challengeHandler.verifyChallengeResponse(challenge, nonce)).isEqualTo(1);
+  }
+
+  /// A nonce whose hash misses the target prefix is refused, even for a valid challenge.
+  /// SHA-256 of `m849b85411659` starts with `a09da3` (computed with Python's `hashlib`).
+  @Test
+  public void nonceMissingTheTargetIsRefused() {
+    ChallengeGenerationAndVerification challengeHandler =
+        new ChallengeGenerationAndVerification(DUMMY_CHALLENGE_GENERATOR, "888");
+    assertThat(challengeHandler.verifyChallengeResponse("m849b8541", "1659")).isZero();
   }
 
   /// The challenge files are served over TLS and BoringSSL needs the plaintext in direct memory, so

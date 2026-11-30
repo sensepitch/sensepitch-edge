@@ -89,3 +89,11 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   framing before forwarding, or preserve valid framing when stripping hop-by-hop headers. This
   was inferred from the code. Security, upstream operators, high importance. From the
   `switch-upstream-header-groups` turn, 2026-11-30.
+- `RecordConstructor`: a record component of a parameterized type other than `List` or `Map`
+  (e.g. `Set<String>`) falls through to `construct((Class) type, ...)` and would fail with a
+  `ClassCastException` instead of a message that names the unsupported type, and the refusal
+  message in `construct` calls `targetType.getName()` after checking `targetType != null`
+  (inferred from the code, not tested; no config record has such a component today). Rejecting
+  an unsupported component type with its name, or dropping the null check, would close the two
+  uncovered branches of `construct` and `createValueObject`. Developers, low importance. From the
+  `cover-risky-missed-branches` turn, 2026-11-30.
