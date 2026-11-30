@@ -1,15 +1,14 @@
 # Redirect of a bare host to `www.` (draft)
 
-**Draft, the choices below are open for the user.** This document covers the redirect that
-[`UnservicedHost`](../../src/main/java/org/sensepitch/edge/UnservicedHost.java) sends for a bare
-host such as `example.org` when only `www.example.org` is served: today every request path other
-than `/` is redirected permanently to `https://www.example.org/NOT_FOUND`, so the path and the
-query are lost. It records what the code does, how comparable servers and the Gateway API
-redirect a bare host, and the options. The row "`listen.hosts` (extra hosts redirected to
-`www.` by `UnservicedHost`)" of
-[3-gap-analysis.md](../kubernetes-support/3-gap-analysis.md) assumed a redirect that keeps the
-path; Kubernetes item 16 in `TODO.md` (port the production configurations) depends on which
-behaviour is wanted.
+**Draft, decided by the maintainer on 2026-11-30, not implemented.** This document covers the
+redirect that [`UnservicedHost`](../../src/main/java/org/sensepitch/edge/UnservicedHost.java) sends
+for a bare host such as `example.org` when only `www.example.org` is served: today every request
+path other than `/` is redirected permanently to `https://www.example.org/NOT_FOUND`, so the path
+and the query are lost. It records what the code does, how comparable servers and the Gateway API
+redirect a bare host, and the decisions. The row "`listen.hosts` (extra hosts redirected to `www.`
+by `UnservicedHost`)" of [3-gap-analysis.md](../kubernetes-support/3-gap-analysis.md) assumed a
+redirect that keeps the path; Kubernetes item 16 in `TODO.md` (port the production configurations)
+depends on which behaviour is wanted.
 
 ## Purpose and scope
 
@@ -95,32 +94,30 @@ with the HTTP objects already decoded), and what browsers and crawlers do with t
 
 ## Design decisions
 
-### Open: what the bare host's redirect keeps
+### The redirect keeps the path and the query
 
-- [ ] A. Keep the path and the query: `https://www.X` + the raw path and query of the request,
-  as the plain HTTP listener, NGINX, Caddy and the Gateway API do (see below). A
-  `www.` site that does not have the path answers it itself, e.g. with its own `404`. Google's
-  site-move guidance asks for each old URL to map to its equivalent.
-- [ ] B. Keep today's `/NOT_FOUND` for every path but `/`. Nothing changes for clients; the
-  gap analysis row is corrected instead, and the Gateway API mapping needs a `ReplaceFullPath`
-  rule as for `defaultLocation`.
-- [ ] C. Configurable, e.g. a key under `unservicedHost`, default A or B. More surface for a
-  choice that, by the sources below, has one common answer.
+`https://www.X` + the raw path and query of the request, as the plain HTTP listener, NGINX,
+Caddy and the Gateway API do (see below). A `www.` site that does not have the path answers it
+itself, e.g. with its own `404`. Google's site-move guidance asks for each old URL to map to its
+equivalent. The target host stays the configured `www.` host, so no open redirect arises.
 
-### Open: the status for methods other than `GET` and `HEAD`
+Not chosen: keep today's `/NOT_FOUND` for every path but `/` (the gap analysis row would have
+been corrected instead, with a `ReplaceFullPath` rule for Gateway API); a key under
+`unservicedHost` choosing between the two, more surface for a choice that, by the sources below,
+has one common answer.
 
-- [ ] Keep `301` for every method. RFC 9110 lets a user agent turn a `POST` into a `GET` after
-  a `301`, so a form posted to the bare host loses its body.
-- [ ] `308` for every method, or `301` for `GET`/`HEAD` and `308` for the others. `308` keeps the
-  method; RFC 9110 notes it "might not be recognized everywhere". Google treats both as
-  permanent.
+### `301` for `GET` and `HEAD`, `308` for the other methods
 
-### Open: a changed `Location` as a breaking change
+`GET` and `HEAD` keep today's `301`. RFC 9110 lets a user agent turn a `POST` into a `GET` after
+a `301`, so a form posted to the bare host would lose its body; `308` keeps the method. Google
+treats both as permanent. Not chosen: `301` for every method (loses the body), `308` for every
+method (RFC 9110 notes it "might not be recognized everywhere", and nothing is gained for `GET`).
 
-- [ ] Treat option A as a breaking change with a dated README note ("Before <date> a bare host
-  redirected every path but `/` to `/NOT_FOUND`"), because a cached `301` and bookmarks of
-  `/NOT_FOUND` stay.
-- [ ] Treat it as a bug fix, mentioned in the README without a migration step.
+### A bug fix, not a breaking change
+
+The README mentions the new `Location` without a migration step: no client is expected to rely
+on landing on `/NOT_FOUND`. Cached `301`s and bookmarks of `/NOT_FOUND` stay, but lead to the
+`www.` site's own answer for that path. Not chosen: a dated breaking-change note.
 
 ## Implementations investigated
 
@@ -185,14 +182,14 @@ site-move page, which speaks of a site move, not of a bare host.
 ## Limitations
 
 - The edge adds no port to the target: a `www.` site reached on another port than 443 is
-  redirected to 443. Unchanged by all options.
+  redirected to 443.
 - `Location: https://www.X` for `/` has no trailing slash; clients treat the empty path of an
-  `https` URI as `/`. Unchanged by all options.
+  `https` URI as `/`.
 - The Gateway API filter's handling of the query is not specified in the comments read; an
-  exact port to Gateway API with option A depends on the implementation.
+  exact port to Gateway API depends on the implementation.
 
 ## Planned improvements
 
 The steps are in `TODO.md`, Kubernetes item 16, "Redirect of a bare host to `www.`". The
-reproducing tests exist (see the overview); the change waits for the choices above, and the
-tests in `CompleteTest` then change with it.
+reproducing tests exist (see the overview); they change with the code, together with the
+README note and the gap analysis row.

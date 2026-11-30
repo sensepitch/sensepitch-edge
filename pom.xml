@@ -111,6 +111,34 @@
         <artifactId>netty-handler</artifactId>
         <version>${netty.version}</version>
     </dependency>
+    <!-- HTTP/3 over QUIC, see doc/design/quic-http3-draft.md. The codec declares the native QUIC
+         library for five platforms (about 12 MB); only the Linux ones of the image and the nodes
+         are shipped. -->
+    <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-codec-http3</artifactId>
+        <version>${netty.version}</version>
+        <exclusions>
+            <exclusion>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-codec-native-quic</artifactId>
+            </exclusion>
+        </exclusions>
+    </dependency>
+    <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-codec-native-quic</artifactId>
+        <version>${netty.version}</version>
+        <classifier>linux-x86_64</classifier>
+        <scope>runtime</scope>
+    </dependency>
+    <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-codec-native-quic</artifactId>
+        <version>${netty.version}</version>
+        <classifier>linux-aarch_64</classifier>
+        <scope>runtime</scope>
+    </dependency>
 
     <dependency>
       <groupId>org.projectlombok</groupId>
@@ -696,6 +724,31 @@
                   <artifact>io.netty:netty-tcnative-boringssl-static:*:windows-*</artifact>
                   <excludes>
                     <exclude>META-INF/license/**</exclude>
+                  </excludes>
+                </filter>
+                <!-- The native QUIC jars ship the same license texts, Maven metadata and
+                     native-image configs (compared byte by byte for 4.2.21.Final); keep the copy
+                     from linux-x86_64, without the two license texts tcnative ships too. Avoids:
+                     [WARNING] netty-codec-native-quic-4.2.21.Final-linux-aarch_64.jar,
+                       netty-codec-native-quic-4.2.21.Final-linux-x86_64.jar define 36 overlapping resources:
+                     [WARNING]   - META-INF/license/LICENSE.aalto-xml.txt
+                     [WARNING] netty-codec-native-quic-4.2.21.Final-linux-aarch_64.jar, ...,
+                       netty-tcnative-boringssl-static-2.0.85.Final-linux-x86_64.jar define 2 overlapping resources:
+                     [WARNING]   - META-INF/license/LICENSE.boringssl.txt
+                     [WARNING]   - META-INF/license/LICENSE.mvn-wrapper.txt -->
+                <filter>
+                  <artifact>io.netty:netty-codec-native-quic:*:linux-aarch_64</artifact>
+                  <excludes>
+                    <exclude>META-INF/license/**</exclude>
+                    <exclude>META-INF/maven/**</exclude>
+                    <exclude>META-INF/native-image/**</exclude>
+                  </excludes>
+                </filter>
+                <filter>
+                  <artifact>io.netty:netty-codec-native-quic:*:linux-x86_64</artifact>
+                  <excludes>
+                    <exclude>META-INF/license/LICENSE.boringssl.txt</exclude>
+                    <exclude>META-INF/license/LICENSE.mvn-wrapper.txt</exclude>
                   </excludes>
                 </filter>
               </filters>

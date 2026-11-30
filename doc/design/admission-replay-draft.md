@@ -527,14 +527,20 @@ and through the configured admission lifetime and applicable skew for its tokens
 also invalidates histories signed by it. Host-only cookies still require a separate transport
 mechanism for use across domains.
 
-### Wire-format choices to settle before shipping readers
+### The wire format is frozen by the implementing change
 
-- [ ] Freeze the new admission marker, field widths, authentication tag length and signed history
-  framing with legacy and new test vectors. The policy decisions above specify deterministic
-  identity and coexistence. They leave the exact token bytes open.
-- [ ] Freeze the signed envelope and target comparison for different literal hash prefixes of
-  equal or greater strength. Record vectors for equal difficulty across sites, a weaker signed
-  target and a mismatched secret before enabling issuance.
+Decided by the maintainer on 2026-11-30: no separate approval step for the exact token bytes. The
+change that implements step 1 proposes and records them in this document, and the maintainer
+reviews them in its diff:
+
+- the new admission marker, field widths, authentication tag length and signed history framing,
+  with legacy and new test vectors. The policy decisions above specify deterministic identity and
+  coexistence; the bytes follow from them.
+- the signed envelope and the target comparison for different literal hash prefixes of equal or
+  greater strength, with vectors for equal difficulty across sites, a weaker signed target and a
+  mismatched secret, recorded before issuance is enabled.
+- base64url in one canonical spelling per field, aliases rejected at decode time (RFC 4648
+  section 3.5, see step 2).
 
 ## Implementations investigated
 

@@ -5,9 +5,9 @@ next to the TLS listener and the plain HTTP listener of
 [`Proxy#bindListeners`](../../src/main/java/org/sensepitch/edge/Proxy.java), configured in
 [`ListenConfig`](../../src/main/java/org/sensepitch/edge/ListenConfig.java), and how its
 requests would reach the request pipeline of
-[`Proxy#addHttpHandlers`](../../src/main/java/org/sensepitch/edge/Proxy.java). It is research
-only: nothing is built yet, the choices below are open (`- [ ]`) for the user, and the order of
-the work is in `TODO.md`. The sources were read on 2026-11-29; quotes are verbatim.
+[`Proxy#addHttpHandlers`](../../src/main/java/org/sensepitch/edge/Proxy.java). Nothing is
+built yet; the maintainer decided the choices on 2026-11-30, and the order of the work is in
+`TODO.md`. The sources were read on 2026-11-29; quotes are verbatim.
 
 ## Purpose and scope
 
@@ -57,9 +57,9 @@ UDP listen.httpsPort (the same port number as TCP)
 
 ## Design decisions
 
-All decisions are open. Each lists the options and what the sources say; the user picks.
+Decided by the maintainer on 2026-11-30. Each section gives what the sources say, then the decision.
 
-### Dependencies (for the user)
+### Only the two Linux native libraries are shipped
 
 `netty-codec-http3` 4.2.21.Final is on Maven Central (published 2026-11-16, the same day as the
 rest of Netty 4.2.21.Final). Its POM has no `<profiles>`. It declares compile dependencies on
@@ -69,19 +69,24 @@ are 1.6 to 2.9 MB each, about 12.3 MB together (listing of
 `repo1.maven.org/maven2/io/netty/netty-codec-native-quic/4.2.21.Final/`). So declaring only
 `netty-codec-http3` brings the native code of all platforms into the shaded JAR.
 
-- [ ] declare `netty-codec-http3` only, and accept the native jars of all five platforms
-- [ ] declare `netty-codec-http3` and exclude `netty-codec-native-quic`, then add it back with
-  the classifiers `linux-x86_64` and `linux-aarch_64` only (plus `osx-aarch_64` for development
-  on a Mac, if wanted)
+Decided: declare `netty-codec-http3`, exclude `netty-codec-native-quic`, and add it back with the
+classifiers `linux-x86_64` and `linux-aarch_64` only, the platforms of the image and the nodes.
+Declared in `pom.xml` on 2026-11-30, with shade filters that keep one copy of the license texts,
+Maven metadata and native-image configs the two classifier jars share (identical byte by byte).
+The fat JAR grew from 19.2 MB to 25.3 MB (`./mvnw package -DskipTests -Dfast`, 2026-11-30), the
+two native jars are 2.7 and 2.9 MB. QUIC cannot start on a Mac or Windows development machine;
+the TCP listeners are unaffected. Not chosen: all five platforms, or `osx-aarch_64` in
+addition.
 
 The native artifact "bundles both [quiche and BoringSSL], compiled from pinned commits, so no
 system QUIC or TLS library is required at runtime" (codec-native-quic README at the
 `netty-4.2.21.Final` tag). Its Linux builds "are built so that they load under musl". The OCI
 image is glibc Ubuntu (`eclipse-temurin:25-jre`, see the `Dockerfile`), which netty-tcnative
-already needs. So the image needs no change. This is inferred from the README and not tested:
-nothing is in the offline cache to load.
+already needs. So the image needs no change. On the development machine (Linux x86_64, glibc)
+`Quic.ensureAvailability()` succeeds with the fat JAR on the class path (2026-11-30); the image
+and aarch64 are not tested.
 
-### On by default, or opt-in
+### Opt-in, `listen.quic.enable`
 
 The TODO entry proposes on by default with `quic.disable`. What the sources say about defaults:
 
@@ -99,12 +104,11 @@ Consequences for the edge (inferred):
   stays working: the HAProxy tutorial says browsers "silently fall back" to TCP.
 - A UDP port that is already in use would fail the start. Today only TCP is bound.
 - The traffic moves to code that has not run in production, without the operator asking for it.
-- [ ] on by default, `listen.quic.disable: true` turns it off (the TODO entry's proposal, like
-  Caddy)
-- [ ] opt-in, `listen.quic.enable: true` (like NGINX, HAProxy, Envoy); later on by default once
-  it ran in production
+Decided: opt-in, `listen.quic.enable: true`, like NGINX, HAProxy and Envoy; on by default
+later, once it ran in production. No setup changes until an operator enables it. Not chosen: on
+by default with `listen.quic.disable`, like Caddy.
 
-### The QUIC port and the Alt-Svc header
+### The edge sends `Alt-Svc`, on all its HTTPS responses over TCP
 
 RFC 9114, section 3.1.1: "An HTTP origin can advertise the availability of an equivalent HTTP/3
 endpoint via the Alt-Svc HTTP response header field", with the example `Alt-Svc: h3=":50781"`.
@@ -121,27 +125,26 @@ What the others do: NGINX and HAProxy leave the header to the operator
 tutorial, which says it "can be increased once verified working as expected"). The Envoy and
 Caddy pages read here do not say who sets it.
 
-- [ ] the edge adds `Alt-Svc` to every HTTPS response over TCP when QUIC is on, with the port
-  from a key (default: `listen.httpsPort`)
-- [ ] the operator sets it, e.g. with a response header rule; the edge adds nothing
-- [ ] the max age: 86400 (NGINX example), 900 (HAProxy tutorial), or the RFC default of 24 h
-  without `ma`
-- [ ] whether the edge's own answers (redirects, 404, admission pages) carry it as well, as
-  HAProxy's `http-after-response` does
+Decided: when QUIC is enabled, the edge adds `Alt-Svc: h3=":<advertisedPort>"; ma=86400` to
+every HTTPS response over TCP, its own answers (redirects, 404, admission pages) included, as
+HAProxy's `http-after-response` does: a client whose first response is an admission page learns
+it too. The max age is fixed at 86400 (NGINX example), no key. Not chosen: leaving the header to
+the operator.
 
-### Keys of `listen.quic`
+### A minimal set of `listen.quic` keys
 
-Proposed key names, all restart-only like the other listener keys:
+Decided, all restart-only like the other listener keys:
 
-- [ ] `disable` or `enable` (see above)
-- [ ] `port`: the UDP port to bind, default `listen.httpsPort`; NGINX recommends "the same port
-  for http/3 and https"
-- [ ] `advertisedPort`: the port in `Alt-Svc`, default `port`
-- [ ] `altSvcMaxAgeSeconds`
-- [ ] `maxConcurrentStreams`: NGINX `http3_max_concurrent_streams` defaults to 128
-- [ ] `idleTimeoutSeconds`: QUIC's `max_idle_timeout`; or reuse
-  `listen.connection.idleTimeoutSeconds` (simpler, one meaning)
-- [ ] `retry`: always, never, or above a number of half-open connections (see the next section)
+- `enable`, default `false` (see above)
+- `port`: the UDP port to bind, default `listen.httpsPort`; NGINX recommends "the same port for
+  http/3 and https"
+- `advertisedPort`: the port in `Alt-Svc`, default `port`; the chart sets 443 next to its
+  `hostPort` (Kubernetes item 9)
+- `maxConcurrentStreams`, default 128 like NGINX `http3_max_concurrent_streams`
+
+QUIC's `max_idle_timeout` reuses `listen.connection.idleTimeoutSeconds`, one meaning for both
+transports. Not chosen: `altSvcMaxAgeSeconds` and `idleTimeoutSeconds` as keys of their own, and
+a `retry` key before Retry exists (see the next section).
 
 Later, not now: 0-RTT (NGINX and HAProxy have it off by default, and replayed early data needs
 its own decision), GSO and BPF tuning, `SO_RCVBUF`.
@@ -165,11 +168,17 @@ Others: NGINX `quic_retry` defaults to `off`. Its `quic_host_key` sets the key f
 "Dynamically enables the Retry feature for all the configured QUIC listeners" once that many
 connections are half open; "The default value is 100."
 
-- [ ] no Retry at first (like NGINX), and count handshakes to see the need
-- [ ] our own `QuicTokenHandler`: an HMAC with a key held in memory, over the address, the
-  connection ID and a time; Retry always, or above a number of half-open connections like HAProxy.
-  A key per process is enough for a DaemonSet with one pod per node, because a node's address
-  always reaches the same pod (inferred).
+Decided: no Retry at first, like NGINX, rather than a round trip more on every connection.
+Instead:
+
+- instrument the pending (half-open) handshakes, a gauge, and count the handshakes;
+- enforce resource limits on them, so a handshake flood is bounded without Retry;
+- keep the design ready for an adaptive Retry under resource pressure, like HAProxy's
+  `tune.quic.retry-threshold`: our own `QuicTokenHandler`, an HMAC with a key held in memory over
+  the address, the connection ID and a time. A key per process is enough for a DaemonSet with one
+  pod per node, because a node's address always reaches the same pod (inferred).
+
+Not chosen: Retry on every connection from the start.
 
 ### Connection migration and the client address
 
@@ -192,11 +201,17 @@ stream, all of them would quietly see no address: no IP traits, no `bypass.remot
 client address in the log or to the upstream. That fails open for the bypass. So the mapping step
 needs one helper for the client address and a test that every one of the five uses it.
 
-- [ ] the address of the first packet is the client address for the whole connection
-  (one lookup per connection, as `IpTraitsHandler` does today; a migrated client keeps its traits)
-- [ ] the address is read per request from `remoteSocketAddress()` (follows migration, one lookup
-  per request)
-- [ ] also send `disable_active_migration` (if Netty's builder offers it; not checked)
+Decided: support connection migration, do not send `disable_active_migration`.
+
+- The IP traits are cached on the `QuicChannel` and looked up again only when the client's IP
+  address changes, not when only its port changes (a NAT rebinding).
+- Each exchange captures the traits current at its start, so one exchange never sees two
+  addresses.
+- The address used must belong to a validated QUIC path (RFC 9000 section 9): an address the
+  client has not yet proven it owns is not used for the traits, the bypass or the log.
+
+Not chosen: the address of the first packet for the whole connection (a migrated client would
+keep stale traits), or a lookup per request.
 
 ### Fitting a QUIC stream into the request pipeline
 
@@ -227,7 +242,7 @@ What each handler of `addHttpHandlers` needs (inferred from reading them, not te
 Per-connection state that the TCP pipeline keeps in handlers (for example the IP traits, lookup
 once per connection) moves to an attribute of the parent `QuicChannel`.
 
-### Certificates and reload
+### The QUIC contexts are built in `SslSetup`, next to the TCP ones
 
 `QuicSslContextBuilder.buildForServerWithSni(Mapping<? super String, ? extends QuicSslContext>)`
 takes the same kind of mapping as `SniHandler(hostToContext)`. `SslSetup` builds a Netty
@@ -238,8 +253,9 @@ map per certificate bundle. A reload replaces both maps in one state, and the ma
 reads the current state, as `Proxy.hostToContext` does (inferred: that the mapping is asked once
 per handshake is not verified).
 
-- [ ] build the QUIC contexts in `SslSetup` next to the TCP ones (one reload path, more memory)
-- [ ] build them lazily per host at the first QUIC handshake
+Decided: build the QUIC contexts eagerly in `SslSetup`, next to the TCP ones, from the same
+certificate bundles; a reload replaces both maps in one state atomically, one reload path. More
+memory per host. Not chosen: building them lazily per host at the first QUIC handshake.
 
 ## Implementations investigated
 
@@ -282,10 +298,11 @@ All read on 2026-11-29.
 
 ## Limitations
 
-- Nothing here was run: the dependencies are not in the offline cache. Every statement about how
+- Nothing here was run beyond loading the native library. Every statement about how
   the Netty classes behave together is read from the source, not tested.
 - Only the server side towards the clients. The upstream stays HTTP/1.1.
-- JA4 for QUIC, 0-RTT, connection migration across nodes and BPF steering are out of scope.
+- JA4 for QUIC, 0-RTT, Retry, connection migration across nodes and BPF steering are out of
+  scope of the first version.
 - The HAProxy QUIC TLS library list and HAProxy's `quic-force-retry` were not read.
 
 ## Planned improvements

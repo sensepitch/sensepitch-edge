@@ -11,7 +11,8 @@ spool of the request log, and the circuit breaker for upstreams. Bugs and robust
 here.
 
 Priorities: P1 = fast and reliable tests, bugs, and what the direct node ingress on Kubernetes
-needs; P2 = robustness; P3 = the rest. Notes record decisions to make before implementation.
+needs; P2 = robustness; P3 = the rest. Decisions are recorded in the design documents an entry
+links to, not here.
 
 ## Bugs
 
@@ -41,7 +42,8 @@ so `bypass.remotes` and the IP traits keep working without PROXY protocol. The e
 controller (Kubernetes items 6 to 8, milestones M1 to M3) is in [NOT-YET.md](NOT-YET.md).
 
 The numbers are kept from the earlier plan, other documents refer to them; missing numbers are
-done or merged. Items after item 3 build on its deployment check on a local kind cluster.
+done or merged. Items after item 3 build on its deployment check on a local kind cluster. The
+decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
 
 - [ ] 3. manifests or a minimal Helm chart for a standalone edge: Deployment with probes and
   `terminationGracePeriodSeconds` above `shutdownTimeoutMillis`, Service, PodDisruptionBudget,
@@ -62,37 +64,20 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   the node addresses.
   - BLOCKED: requires the passing local kind deployment check of item 3.
   - P1.
-  - Decided: `hostPort` 80/443 to container ports 17080/17443. The pod stays non-root in its own
-    network namespace; the CNI `portmap` plugin forwards with DNAT, which keeps the client address
-    (verify with the chosen CNI, first on kind, whose default CNI supports `portmap`). Cilium
-    serves host ports only with its host port support enabled; list such CNI prerequisites in the
-    chart README (item 15). Not chosen: `hostNetwork: true`, ports below 1024 as non-root would
-    need file capabilities on `java` or the node's `ip_unprivileged_port_start` (inferred, not
-    verified); `1-architecture.md` assumes the capability is enough.
-  - Decided: a restart refuses connections on the node in between, the scheduler allows one pod
-    per host port and node (`maxSurge: 0`); browsers try the next address of the name. Check the
-    clients that matter, e.g. payment provider webhooks, which may not retry. The overlap with
-    `SO_REUSEPORT` is parked in [NOT-YET.md](NOT-YET.md) under "Configuration, operations".
+  - `hostPort` 80/443 to container ports 17080/17443, `maxSurge: 0`; verify on kind that
+    `portmap` keeps the client address, and check whether the clients that matter (e.g. payment
+    provider webhooks) retry on a refused connection.
   - The node firewall must let 80 and 443 through.
   - The plain HTTP redirect uses `listen.redirectHttpsPort` (the chart sets 443), not the
     container port 17443; the chart has no `httpPort` yet, item 9 adds it with `hostPort` 80.
 - [ ] 12. certificates on Kubernetes, today an ACME client on the host writes the Let's Encrypt
   directory `listen.letsEncrypt` reads.
   - P1.
-  - Decided (2026-11-29): cert-manager with DNS-01. The edge needs no code for it, wildcards
-    become possible, and none of the HTTP-01 problems of the research below arise. A DNS
-    provider with an API is needed anyway for external-dns in the Gateway API plan; the write
-    access of the credentials can be narrowed by a CNAME of `_acme-challenge.<host>` to a
-    separate zone or acme-dns. Not chosen: an ACME client in the edge (account and keys shared
-    by all nodes).
-  - Parked: HTTP-01, see "ACME HTTP-01 on the HTTP listener" in [NOT-YET.md](NOT-YET.md). The
-    research (2026-11-28, cert-manager 1.21.3 and comparable products) is in
-    [acme-http01-route-draft.md](doc/design/acme-http01-route-draft.md): a fixed route to "the
-    solver" does not work, cert-manager starts one solver pod per challenge.
+  - cert-manager with DNS-01, `_acme-challenge` delegated by CNAME to a separate challenge zone.
   - Left: get the certificates of many hosts from cert-manager's `kubernetes.io/tls` Secrets
     into the edge pods, without edge code.
-    1. Confirm that cert-manager supports the production DNS provider (built in or webhook) and
-       decide on the CNAME delegation of `_acme-challenge`.
+    1. Confirm that cert-manager supports the production DNS provider (built in or webhook), set
+       up the challenge zone and the `_acme-challenge` CNAMEs, and try `cnameStrategy: Follow`.
     2. Chart: a value such as `tls.hostSecrets: [{host, secretName}]` builds a projected volume,
        one `secret` source per host with `items` mapping `tls.key` to `<host>/privkey.pem` and
        `tls.crt` to `<host>/fullchain.pem`, the layout `ListenConfig.letsEncryptSsl` reads (a
@@ -111,16 +96,10 @@ done or merged. Items after item 3 build on its deployment check on a local kind
        Encrypt staging with the production provider, not on kind.
 - [ ] 13. IP database on the pods: production reads the IPinfo database (`ipLookup.ipInfoPath`).
   - P1.
-  - Decided: option A of
-    [ip-database-volume-draft.md](doc/design/ip-database-volume-draft.md), an init container
-    plus a native sidecar (`restartPolicy: Always`) in the chart that download into a shared
-    `emptyDir`, each to a temporary file in that directory renamed into place. The edge mounts the
-    volume `readOnly: true` and points `ipLookup.ipInfoPath` at it; the token is a small Secret
-    mounted only into the two downloader containers. Why: the token and the egress to ipinfo.io
-    stay out of the public-facing process, the edge needs no download code, and the existing
-    watcher reloads on the rename. Against: every pod downloads 24 MB per update and its sidecar
-    needs egress; a pod cannot start while IPinfo is unreachable. Standalone setups use a host
-    timer that writes the same way.
+  - An init container plus a native sidecar (`restartPolicy: Always`) download into a shared
+    `emptyDir`, see option A of
+    [ip-database-volume-draft.md](doc/design/ip-database-volume-draft.md). Standalone setups use
+    a host timer that writes the same way.
   - Facts: IPinfo Lite `ipinfo_lite.mmdb` is 23.71 MB, updated daily, CC BY-SA 4.0, downloaded
     with an account token; a Secret or ConfigMap holds at most 1 MiB. The reader memory-maps the
     file, so the download goes to a temporary file in the same directory and is renamed into
@@ -134,12 +113,14 @@ done or merged. Items after item 3 build on its deployment check on a local kind
       `emptyDir` (inferred from inotify on a shared node directory, not tested; a rename in a
       local directory is picked up, `ConfigReloadTest.renamedIpDatabaseIsReloadedByTheWatcher`)
     - the operator documentation (item 15), with the host timer for standalone setups
-- [ ] 14. draining with DNS spreading: a node's address stays in client caches for the DNS TTL
-  after it is removed from DNS. Decide who maintains the records without the controller (by hand
-  or external-dns with a node source), the TTL, and the order for
-  a node drain or upgrade: remove from DNS, wait the TTL, then drain.
-  `terminationGracePeriodSeconds` cannot cover a TTL of minutes.
+- [ ] 14. draining with DNS spreading: external-dns with a node source publishes the labelled
+  ingress nodes, TTL 60 s; a drain unlabels the node, waits the TTL and the sync interval, then
+  drains.
   - P2: until then, drain at quiet times.
+  - external-dns in the chart README (item 15) or as an example: node source, label filter, TTL,
+    its own credentials; check how the version used treats a cordoned node.
+  - Verify on kind that unlabelling a node removes its record (external-dns with an in-memory or
+    test provider).
 - [ ] 15. operator documentation for the direct node ingress: chart values, DNS, certificates,
   firewall, the restart and drain procedure, in the chart README
   - P1, with items 9 to 14.
@@ -149,21 +130,17 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   upstreams become Service names, the upstream still served by old infrastructure
   (`127.0.0.1:3080`) a host address on the private network; list what does not fit.
   - P1: shows early what the chart or the edge lacks.
-  - Redirect of a bare host to `www.` (a `listen.hosts` entry next to a `www.` site): the edge
-    sends every path but `/` to `https://www.…/NOT_FOUND` with a `301` and drops the query, the
-    gap analysis assumed the path is kept. Options and sources in
-    [www-redirect-draft.md](doc/design/www-redirect-draft.md).
-    Today's answers are recorded by `CompleteTest.wwwRedirect*`.
-    - The change, the README note and the gap analysis row, as chosen in the draft; adjust the
-      `CompleteTest.wwwRedirect*` tests.
-      - BLOCKED: waits for the unchecked choices of the draft (path kept or not, status for
-        non-`GET`, breaking change note).
+  - Redirect of a bare host to `www.` (a `listen.hosts` entry next to a `www.` site): keep the
+    path and the query, `301` for `GET`/`HEAD` and `308` for other methods, a README mention as a
+    bug fix, see [www-redirect-draft.md](doc/design/www-redirect-draft.md). Today's answers are
+    recorded by `CompleteTest.wwwRedirect*`; adjust them with the change, the README and the gap
+    analysis row.
 - [ ] 18. a missing certificate of one host fails the startup and rejects the whole reload:
-  `SslSetup.build` loads a bundle for every known host with `listen.letsEncrypt`. So a new host
-  can only be added after cert-manager has written its Secret, and the reload carries no other
-  change until then. Decide whether a known host without a certificate is accepted (HTTPS for
-  it falls back, picked up when the files appear); then the chart's Secret sources of item 12
-  can be `optional`.
+  `SslSetup.build` loads a bundle for every known host with `listen.letsEncrypt`. Accept a known
+  host whose files are missing: the default or fallback context answers it, a `WARN` per host and
+  a gauge of the hosts without a certificate, a file that exists but is broken is still refused;
+  then the chart's Secret sources of item 12 become `optional`. See "A known host without a
+  certificate is accepted" in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
   - P2: with DNS-01 the workaround is the order of the changes; required for HTTP-01, item 17
     in [NOT-YET.md](NOT-YET.md).
 
@@ -192,98 +169,81 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   - P2 Security issue, stays here as a security issue until implemented. With Option A, replaying an answer on
     any node or site returns the same token, so replay no longer mints new admissions.
   - Next steps:
-    - [ ] Freeze marker and token formats. The new scheme can be rolled out by
-    adding a second token prefix to the configuration and bind it to the advanced scheme.
-    Tokens don't need to carry difficulty or setup info in general. This can be derived
+    - [ ] Freeze marker and token formats in the change that implements step 1 of the draft,
+    with test vectors, recorded in
+    [admission-replay-draft.md](doc/design/admission-replay-draft.md). The new scheme can be
+    rolled out by adding a second token prefix to the configuration and bind it to the advanced
+    scheme. Tokens don't need to carry difficulty or setup info in general. This can be derived
     from the prefix. The admission configuration would be shared with all services that
     accept it, anyways.
-      - BLOCKED: waits on the two unchecked wire-format choices in
-        [admission-replay-draft.md](doc/design/admission-replay-draft.md) (token bytes, signed
-        envelope).
     - [ ] Implement or define steps, if needed
 
 ## Ingress, HTTP
 
 - [ ] Slow clients and large requests, P2: implement in this order. Each step, its acceptance test
   and its compatibility note are an entry of the
-  [implementation plan](doc/design/slow-client-protection-draft.md#implementation-plan); open
-  values are marked `[ ]` there and settled when the step starts.
-  - Entry 3: bound a slow upload, `receiveBodyTimeoutSeconds` on by default.
-    - BLOCKED (entry 3): the default value is not decided (the draft says only "e.g. 300 s").
-  - Entry 7: refuse a body in `GET`, `HEAD` and `DELETE`.
-    - BLOCKED (entry 7): the answer is not decided, 400 with outcome `completed` or 413 with
-      `request_too_large`, see the draft's entry 7.
-  - Entry 8: slow read, researched and reproduced (`TimeoutsTest.slowReadIsNotBounded`) on
-    2026-11-29, see the draft's entry 8.
-    - BLOCKED (send bound only): idle only, a total or a minimum send rate, its default and what
-      counts as progress are open in the draft's entry 8.
+  [implementation plan](doc/design/slow-client-protection-draft.md#implementation-plan).
+  - Entry 1: count the plain HTTP listener's receive timeout with `ingress="plain_http"` instead
+    of `nil_host`.
+  - Entry 3: bound a slow upload, `receiveBodyTimeoutSeconds` on by default, 300 s.
+  - Entry 7: refuse a body in `GET`, `HEAD` and `DELETE` with 400, outcome `completed`.
+  - Entry 8: slow read, reproduced in `TimeoutsTest.slowReadIsNotBounded`: the idle send timeout
+    counts the bytes taken from the outbound buffer as progress; no new bound.
 
 - [ ] Close a connection in stages after an early answer, P2: every answer that ends the
   connection (408, the 400/414/431 of a bad head, `completeWithError`, the plain HTTP redirect,
   the 413 of `maxRequestBodyBytes`) closes the socket while the client may still be sending, so
   the client gets a reset (RFC 9112 section 9.6). Seen on 2026-11-29 on loopback: an 8 MB `POST`
   answered with 308 or 431 fails the client's write every time. Research, measurements and the
-  open choices are in [lingering-close-draft.md](doc/design/lingering-close-draft.md). The
-  `earlyAnswer...` tests in `PlainHttpListenerIT` record the reset; the next step turns them around.
+  decisions are in [lingering-close-draft.md](doc/design/lingering-close-draft.md): on by
+  default, 2 s idle, 10 s total, 2 MiB. The `earlyAnswer...` tests in `PlainHttpListenerIT`
+  record the reset; the next step turns them around.
   - One helper that closes in stages (`shutdownOutput`, reads and drops what follows with reads
-    on, closes on the client's FIN or a bound), used by the answers listed in the draft's table,
-    with a unit test on a `DuplexChannel` test channel and the simulated clock.
-    - BLOCKED: the default (on or off), the bounds and which answers linger are open in the
-      draft.
+    on, closes on the client's FIN or a bound), used by the answers to an incomplete request and
+    the `closeAfterRequest` drain, with a unit test on a `DuplexChannel` test channel and the
+    simulated clock; the bounds counted with phase `linger`.
   - The `listen.connection` keys, README (timeouts, shutdown, migration note) and the shutdown
-    drain behaviour.
-    - BLOCKED: waits for the same choices.
+    drain behaviour: a shutdown closes a lingering connection at once.
 
-- [ ] QUIC support, HTTP/3 to the clients. Research, sources and the open choices (`[ ]`) are in
+- [ ] QUIC support, HTTP/3 to the clients. Research, sources and decisions are in
   [quic-http3-draft.md](doc/design/quic-http3-draft.md) (2026-11-29, Netty 4.2.21.Final).
   - The [benchmark](performance-test/benchmark/README.md) can measure it: `shb` speaks HTTP/3.
   - Fits the rule that only encrypted traffic enters the request pipeline: QUIC always runs
     TLS 1.3, see [encrypted-transport.md](doc/design/encrypted-transport.md).
-  - Proposed: enabled by default, the listener gets `quic.disable`; opt-in is the other option,
-    see the draft. More `listen.quic` keys are proposed there.
+  - Opt-in with `listen.quic.enable`; on by default later, once it ran in production.
   - Steps, in this order; each fits one turn:
-    1. The user declares the dependency and fills the offline cache: `io.netty:netty-codec-http3`
-       (it brings `netty-codec-classes-quic` and the native `netty-codec-native-quic`), and
-       decides which native classifiers to ship (draft, "Dependencies").
-    2. A UDP listener with the QUIC handshake (`Http3.newQuicServerCodecBuilder`, a
-       `QuicSslContext` with SNI from the `SslSetup` bundles), answering a fixed response; an IT
-       test with a minimal Netty QUIC/HTTP/3 client (`shb` otherwise).
-       - BLOCKED: needs `netty-codec-http3`, the QUIC transport and HTTP/3 codec (step 1).
-    3. Run the request pipeline on a QUIC stream: a client address helper used by the five
-       `remoteAddress() instanceof InetSocketAddress` places, the TLS check from
-       `QuicChannel.sslEngine()`, per-connection state on the `QuicChannel`, the timeouts per
-       stream, GOAWAY on shutdown; tests through `Http3FrameToHttpObjectCodec`.
-       - BLOCKED: needs `netty-codec-http3` for the stream and codec classes (step 1).
-    4. `Alt-Svc` on HTTPS responses over TCP, with the advertised port, if the user chooses that
-       the edge sends it.
-       - BLOCKED: needs steps 2 and 3, and the unchecked Alt-Svc choice in the draft.
-    5. `listen.quic` config keys, README (keys, metrics, the UDP port and firewall, migration
-       note if on by default).
-       - BLOCKED: needs the unchecked default and key choices in the draft.
-    6. Address validation: a `QuicTokenHandler` of our own (Netty's only one is insecure), Retry
-       always or above a threshold.
-       - BLOCKED: needs step 2 and the unchecked Retry choice in the draft.
-    7. Chart: a UDP `containerPort` and `hostPort` 443 next to the TCP one (with Kubernetes item
+    1. A UDP listener with the QUIC handshake (`Http3.newQuicServerCodecBuilder`, a
+       `QuicSslContext` with SNI, built eagerly in `SslSetup` from its bundles and replaced with
+       them in one reload), answering a fixed response, a gauge of the pending handshakes and
+       limits on them; an IT test with a minimal Netty QUIC/HTTP/3 client (`shb` otherwise).
+    2. Run the request pipeline on a QUIC stream: a client address helper used by the five
+       `remoteAddress() instanceof InetSocketAddress` places (migration supported: traits cached
+       on the `QuicChannel`, refreshed when the IP of a validated path changes, captured per
+       exchange), the TLS check from `QuicChannel.sslEngine()`, per-connection state on the
+       `QuicChannel`, the timeouts per stream, GOAWAY on shutdown; tests through `Http3FrameToHttpObjectCodec`.
+    3. `Alt-Svc: h3=":<advertisedPort>"; ma=86400` on every HTTPS response over TCP, the edge's
+       own answers included, when QUIC is enabled.
+       - BLOCKED: needs steps 1 and 2.
+    4. `listen.quic` config keys (`enable`, `port`, `advertisedPort`, `maxConcurrentStreams`;
+       the idle timeout from `listen.connection`), README (keys, metrics, the UDP port and
+       firewall).
+       - BLOCKED: needs step 1.
+    5. Later, under resource pressure only: an adaptive Retry with a `QuicTokenHandler` of our
+       own (Netty's only one is insecure), once the handshake gauge of step 1 shows the need.
+       - BLOCKED: needs step 1 and production numbers.
+    6. Chart: a UDP `containerPort` and `hostPort` 443 next to the TCP one (with Kubernetes item
        9), and the UDP firewall rule in the operator docs (item 15).
-       - BLOCKED: nothing listens on UDP before step 2.
-    8. Benchmark: run it twice, with HTTP/1.1 and with QUIC.
-       - BLOCKED: needs steps 2 and 3.
+       - BLOCKED: nothing listens on UDP before step 1.
+    7. Benchmark: run it twice, with HTTP/1.1 and with QUIC.
+       - BLOCKED: needs steps 1 and 2.
 
-- [ ] Headers sent to the upstream: decide their form, configuration and defaults before more
-  `Sp-` headers are added. The research (2026-11-29: Cloudflare, CloudFront, Akamai, Fastly,
-  Google Cloud LB, Envoy, NGINX, RFC 9651, upstream header limits) and the open choices are in
+- [ ] Headers sent to the upstream: one header per property as today, switchable per group
+  (`upstreamHeaders.location`, `.crawler`, `.admission`), all on by default; see
   [upstream-headers-draft.md](doc/design/upstream-headers-draft.md).
-  - P3: decide before the `Sp-Crawler-*` headers are released, they are a breaking change
-    already.
-  - Next, each waits for the choices marked `[ ]` in the draft:
-    - choose the form (one header per property, an RFC 9651 dictionary, or both), the
-      configuration (group flags, per-header flags, a prefix, none) and the defaults
-    - if a dictionary is chosen: require a leading letter for vendor, list and type names in the
-      release check, so they are RFC 9651 Tokens, or send them as Strings; a test that the
-      header parses with RFC 9651 rules for every value of the test fixture
-    - if flags are chosen: the config keys in a record with a `DEFAULT`, a reload test that a
-      switched-off group is no longer sent while the request log keeps its fields
-    - README: the header table, and an upgrade note for any name, format or default change
+  - P3.
+  - The config keys in a record with a `DEFAULT`, a reload test that a switched-off group is no
+    longer sent while the request log keeps its fields.
+  - README: the header table with the groups.
 
 ## Evergreen / Cleanups
 

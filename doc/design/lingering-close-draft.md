@@ -1,9 +1,9 @@
 # Closing a connection in stages after an early answer (draft)
 
-**Draft, research only, nothing decided.** This is the research for the `TODO.md` entry "Close a
-connection in stages after an early answer" under "Ingress, HTTP". It covers how the edge closes
-a client connection after a response that ends the connection while the client may still be
-sending: the closing answers of
+**Draft, decided by the maintainer on 2026-11-30, not implemented.** This is the research for the
+`TODO.md` entry "Close a connection in stages after an early answer" under "Ingress, HTTP". It
+covers how the edge closes a client connection after a response that ends the connection while the
+client may still be sending: the closing answers of
 [`IngressTimeoutHandler`](../../src/main/java/org/sensepitch/edge/IngressTimeoutHandler.java),
 [`DownstreamHandler`](../../src/main/java/org/sensepitch/edge/DownstreamHandler.java),
 [`ExceptionHandler`](../../src/main/java/org/sensepitch/edge/ExceptionHandler.java),
@@ -13,9 +13,8 @@ the pipelines built by [`Proxy`](../../src/main/java/org/sensepitch/edge/Proxy.j
 (`addHttpHandlers`, `addPlainHttpHandlers`), the shutdown drain of
 [`TrackIngressConnectionsHandler`](../../src/main/java/org/sensepitch/edge/TrackIngressConnectionsHandler.java)
 and the timeouts in
-[`ConnectionConfig`](../../src/main/java/org/sensepitch/edge/ConnectionConfig.java). The
-choices are marked `- [ ]` for the user. Line numbers refer to `main` at ea1b05a unless a branch
-is named.
+[`ConnectionConfig`](../../src/main/java/org/sensepitch/edge/ConnectionConfig.java). Line numbers
+refer to `main` at ea1b05a unless a branch is named.
 
 ## Purpose and scope
 
@@ -161,52 +160,54 @@ beyond loopback. Both stay as measured or inferred above.
 
 ## Design decisions
 
-None yet. The options are under "Options for the user" below.
+### Lingering is on by default
 
-### Options for the user
+Like NGINX (`lingering_close on`), Apache httpd, Tomcat (swallows up to 2 MiB) and Envoy
+(1000 ms delayed close). The client gets the status instead of a reset. A change of behaviour
+that gets a README note, though no client should notice anything but the status. Not chosen: an
+opt-in key that keeps the reset as the default.
 
-Lingering on or off by default:
+### Read and drop, bounded by 2 s idle, 10 s total and 2 MiB
 
-- [ ] On by default for the answers below. Matches NGINX (`lingering_close on`), Apache httpd,
-  Tomcat (swallows up to 2 MiB) and Envoy (1000 ms delayed close). A change of behaviour that
-  needs a README note, but no client should notice except by getting the status.
-- [ ] Off by default, an opt-in key. No behaviour change, the reset stays the default.
+The connection shuts down its output after the answer, then reads with reads on and drops what
+the client still sends, and closes on the client's FIN or the first bound reached. Keys under
+`listen.connection`, restart-only like the other keys there:
 
-The bounds, proposed keys under `listen.connection` (restart-only, like the other keys there):
+- `lingerIdleSeconds`, default 2 (Apache httpd `SECONDS_TO_LINGER`): nothing received for this
+  long.
+- `lingerTotalSeconds`, default 10: shorter than NGINX's and Apache's 30 s, because the edge
+  lingers only after an error answer, not after every response.
+- `lingerMaxBytes`, default 2 MiB (Tomcat `maxSwallowSize`): more than this was dropped. Dropped
+  bytes cost reading, not memory, but a client on a fast link would otherwise keep the edge busy
+  for the whole total.
 
-- [ ] An idle bound, `lingerIdleSeconds`: close when the client sends nothing for this long.
-  Default [ ] 5 (NGINX `lingering_timeout`) or [ ] 2 (Apache httpd `SECONDS_TO_LINGER`).
-- [ ] A total bound, `lingerTotalSeconds`: close after this long in any case. Default [ ] 30
-  (NGINX `lingering_time`, Apache httpd `MAX_SECS_TO_LINGER`) or [ ] less, e.g. 10, because the
-  edge lingers only after an error.
-- [ ] A byte bound, `lingerMaxBytes`: close when more than this was discarded. Default [ ] 2 MiB
-  (Tomcat `maxSwallowSize`) or [ ] none (NGINX and Apache bound by time only).
-- [ ] Only the time bounds, no byte bound: discarded bytes cost reading, not memory.
-- [ ] Wait only, without reading, the way Go does (`CloseWrite`, then 500 ms, see below). Simpler,
-  but a client that keeps sending fills the receive buffer and the final close still resets.
+Not chosen: NGINX's 5 s and 30 s without a byte bound; waiting without reading as Go does
+(`CloseWrite`, then 500 ms), simpler, but a client that keeps sending fills the receive buffer and
+the final close still resets.
 
-Which answers linger:
+### Only answers to an incomplete request linger, and the `closeAfterRequest` drain
 
-- [ ] Every closing answer of the tables above, through one helper.
-- [ ] Only answers sent while the request is not complete (a body or a head still expected); a
-  close after a complete request closes at once as today.
-- [ ] Also the `closeAfterRequest` drain of an early response, so it gets the same total and byte
-  bound, which it lacks today.
+An answer sent while a head or a body is still expected lingers; a close after a complete request
+closes at once as today, since nothing of the client is pending. The `closeAfterRequest` drain of
+an early response uses the same helper, so it gets the total and byte bound it lacks today. Not
+chosen: every closing answer through the helper, including those after a complete request.
 
-Interaction with the shutdown drain and the metrics:
+### A shutdown closes a lingering connection at once
 
-- [ ] On `ShutdownEvent.SHUTDOWN`, a lingering connection closes at once: the drain does not wait
-  for it, the response was already written.
-- [ ] A lingering connection lingers until its own bounds or the drain deadline, whichever comes
-  first.
-- [ ] Count how lingering ends (client FIN, idle bound, total bound, byte bound) in a new counter,
-  or [ ] count only the bounds in `sensepitch_ingress_timeout` with a new phase, e.g. `linger`,
-  or [ ] count nothing.
+On `ShutdownEvent.SHUTDOWN` a lingering connection is closed: its response is already written,
+so the drain does not wait for it. Not chosen: lingering until its own bounds or the drain
+deadline.
 
-The request log and the in-flight gauges are not affected by the choice:
-`RequestLoggingHandler` logs when the final response's last content is written (its class doc),
-before lingering starts. The open connection gauge of `TrackIngressConnectionsHandler` counts the
-connection until it is closed, as it should.
+### Only the bounds are counted, phase `linger`
+
+A linger that ends by the idle, total or byte bound is counted in `sensepitch_ingress_timeout`
+with the phase `linger`. The client's FIN is the normal end and is not counted. Not chosen: a new
+counter for every end (FIN included), or no count at all.
+
+The request log and the in-flight gauges are not affected: `RequestLoggingHandler` logs when the
+final response's last content is written (its class doc), before lingering starts. The open
+connection gauge of `TrackIngressConnectionsHandler` counts the connection until it is closed, as
+it should.
 
 ## Implementations investigated
 
@@ -344,7 +345,8 @@ sources jar there):
   socket call, but the client gets no FIN until the end, decodes every discarded byte and has no
   total bound today. A half-close lets a client that reads the response stop sending.
 - Leave it: on loopback the small answers of the edge arrived in all but rare runs, so the cost is
-  mostly the client's failed write. Rejected as a default only by the user's choice above.
+  mostly the client's failed write. Rejected by the maintainer's choice of lingering on by
+  default.
 
 ## Limitations
 

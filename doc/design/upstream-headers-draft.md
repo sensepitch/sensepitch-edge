@@ -1,10 +1,9 @@
 # Headers sent to the upstream (draft)
 
-**Draft, researched 2026-11-29, nothing decided: the choices marked `[ ]` are open.** This is the
-research for the `TODO.md` entry "Headers sent to the upstream: research what edge proxies add"
-under "Ingress, HTTP". It covers the headers the edge adds to a request before it forwards it,
-today set by
-[`IpTraitsHandler`](../../src/main/java/org/sensepitch/edge/IpTraitsHandler.java),
+**Draft, researched 2026-11-29, decided by the maintainer on 2026-11-30, not implemented.** This is
+the research for the `TODO.md` entry "Headers sent to the upstream: research what edge proxies add"
+under "Ingress, HTTP". It covers the headers the edge adds to a request before it forwards it, today
+set by [`IpTraitsHandler`](../../src/main/java/org/sensepitch/edge/IpTraitsHandler.java),
 [`Deflector`](../../src/main/java/org/sensepitch/edge/Deflector.java),
 [`DetectCrawler`](../../src/main/java/org/sensepitch/edge/DetectCrawler.java), the fingerprint
 handlers and `DownstreamHandler.addProxyHeaders`
@@ -236,49 +235,52 @@ The tight limits are Apache's and Tomcat's 100 fields and the 8 KiB of NGINX (pe
   service overwrites it, Envoy removes `x-envoy-internal`. The edge's rule, every `Sp-` header of
   the client removed, is stricter than any of them.
 
+## Design decisions
+
+Each keeps the bounds above: the edge strips every client header of its prefix, values are
+validated where they enter, and a name or format change gets a README upgrade note.
+
+### One header per property, as today
+
+What every CDN read does: each value is readable and queryable alone, a bad value loses only
+itself, and the upstream needs no parser. The cost stays: 4 to 14 lines per request, names and
+separators are 55 to 65 % of the bytes (Overview). No breaking change after the `Sp-Crawler-*`
+change, and no release check that vendor, list and type names are RFC 9651 Tokens.
+
+### Per-group enable flags
+
+Like Cloudflare's Managed Transforms and like `fingerprint.*` today: `upstreamHeaders.location`
+(country, ASN), `upstreamHeaders.crawler` (`Sp-Crawler-*`) and `upstreamHeaders.admission`
+(admission and bypass). The client address, `X-Forwarded-*` and the traffic type are not
+switchable. Only the header is switched: the lookup still runs and the request log keeps its
+fields. The keys go into a record with a `DEFAULT`; a reload test shows that a switched-off group
+is no longer sent while the request log keeps its fields.
+
+### On by default as today
+
+Address, traffic type, admission, bypass, country, ASN and crawler are sent; fingerprints stay
+opt-in. So every group flag defaults to on and no upstream that reads `Sp-Country` or `Sp-Asn`
+breaks.
+
 ## Alternatives considered
 
-Options for the user, nothing chosen. Each keeps the bounds above: the edge strips every client
-header of its prefix, values are validated where they enter, and a name or format change gets a
-README upgrade note.
-
-Form of the headers:
-
-- [ ] Keep one header per property, as today. For: what every CDN read does, each value readable
-  and queryable alone, a bad value loses only itself, no parser. Against: 4 to 14 lines per
-  request; names and separators are 55 to 65 % of the bytes (Overview).
-- [ ] One RFC 9651 dictionary for the client properties (country, ASN, crawler), e.g.
-  `Sp-Client`. For: one field towards Apache's and Tomcat's 100; a standard parser exists in many
+- One RFC 9651 dictionary for the client properties, e.g. `Sp-Client`, or both forms chosen by a
+  setting. For: one field towards Apache's and Tomcat's 100; a standard parser exists in many
   languages. Against: saves only about 7 % of the bytes; one bad value drops the whole field;
   every upstream needs a structured field parser; it is the packed form the antipattern
   describes, made safe only by the standard syntax; a breaking change right after the
-  `Sp-Crawler-*` change.
-- [ ] Both, one header per property and the dictionary, chosen by a setting. Against: two
-  formats to document and test.
+  `Sp-Crawler-*` change. Both forms would double what is documented and tested.
+- Per-header enable flags, like CloudFront: the finest control, but 16 keys for small savings.
+- A configurable prefix instead of the fixed `Sp-`: `StripEdgeHeadersHandler` would strip the
+  configured prefix, and a prefix such as `X-` would strip client headers the upstream needs;
+  nobody asked for it.
+- No configuration, as before: an upstream that does not use the crawler headers could not save
+  the 4 lines.
+- Like the CDNs, only the address, traffic type and admission by default, country, ASN and
+  crawler opt-in: a breaking change for upstreams that read `Sp-Country` or `Sp-Asn`.
 
-Configuration:
-
-- [ ] Per-group enable flags, like Cloudflare's Managed Transforms and like `fingerprint.*`
-  today, e.g. `upstreamHeaders.location` (country, ASN), `upstreamHeaders.crawler`,
-  `upstreamHeaders.admission`. For: an operator whose upstream does not use the crawler
-  headers saves 4 lines. Against: more keys; the request log still needs the values, so only the
-  header is switched, not the lookup.
-- [ ] Per-header enable flags, like CloudFront. For: the finest control. Against: 16 keys for
-  small savings.
-- [ ] A configurable prefix instead of the fixed `Sp-`. For: an upstream that already expects
-  another prefix. Against: `StripEdgeHeadersHandler` must strip the configured prefix, and a
-  prefix such as `X-` would strip client headers the upstream needs; nobody asked for it.
-- [ ] No configuration, as today.
-
-On by default:
-
-- [ ] As today: address, traffic type, admission, bypass, country, ASN and crawler always;
-  fingerprints opt-in.
-- [ ] Like the CDNs: only the address, traffic type and admission by default; country, ASN and
-  crawler opt-in. Against: a breaking change for upstreams that read `Sp-Country` or `Sp-Asn`.
-
-Not investigated as an option: replacing `X-Forwarded-For`/`X-Forwarded-Proto` by RFC 7239
-`Forwarded`; none of the products read sends `Forwarded` by default.
+Not investigated: replacing `X-Forwarded-For`/`X-Forwarded-Proto` by RFC 7239 `Forwarded`; none
+of the products read sends `Forwarded` by default.
 
 ## Limitations
 
@@ -290,4 +292,4 @@ Not investigated as an option: replacing `X-Forwarded-For`/`X-Forwarded-Proto` b
 
 ## Planned improvements
 
-The next steps wait for the choices above, see `TODO.md`, "Headers sent to the upstream".
+The group flags and their README section are in `TODO.md`, "Headers sent to the upstream".
