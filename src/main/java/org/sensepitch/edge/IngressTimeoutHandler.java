@@ -5,6 +5,7 @@ import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelException;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundBuffer;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.FullHttpResponse;
@@ -28,8 +29,19 @@ import java.util.function.Consumer;
 /// client connection: receiving the HTTP request, waiting for the response, sending it. There is
 /// only one timeout active at a point in time. The response timeout is actually a timeout for our
 /// upstream. Once the upstream starts responding the handler switches to the send timeout. The
-/// send timeout triggers when no write completes any more, which covers upstream and receiver
-/// stalls.
+/// send timeout triggers when the client takes no byte of the response any more, which covers
+/// upstream and receiver stalls.
+///
+/// The send timeout is an idle timeout only, there is no total and no minimum rate for sending:
+/// a slow reader keeps the connection as long as it takes bytes. Progress is a completed write
+/// and also a part of a message that the transport took from Netty's outbound buffer (the current
+/// message changed, or its [ChannelOutboundBuffer#currentProgress()]), so a slow but steady reader
+/// of one large part is not cut off. The outbound buffer is looked at only when the timeout is
+/// due, like Netty's `IdleStateHandler` with `observeOutput`; progress since the last look moves
+/// the timeout by `sendTimeoutSeconds` from then, so a stall after a taken byte is noticed up to
+/// twice the timeout after that byte, without a timer per write. Messages added to the outbound
+/// buffer are no progress, e.g. the empty buffer [DownstreamHandler] writes to flush while the
+/// channel is not writable.
 ///
 /// Every timeout is counted in [ProxyMetrics#ingressTimeoutCounter] with the phase it ended:
 /// - [#RECEIVE_HANDSHAKE] the TLS handshake was not complete when the receive timeout passed; the
@@ -41,7 +53,7 @@ import java.util.function.Consumer;
 /// - [#RECEIVE_BODY_TOTAL] the body was not complete after `receiveBodyTimeoutSeconds`
 /// - [#RECEIVE_BODY_RATE] the body arrived slower than `minReceiveBodyBytesPerSecond`
 /// - [#RECEIVE_AFTER_SEND] the rest of the body after an early response stalled
-/// - [#SEND_BODY_IDLE] no write completed for the send timeout
+/// - [#SEND_BODY_IDLE] the client took no byte of the response for the send timeout
 ///
 /// It also manages keep-alive, in place of Netty's `HttpServerKeepAliveHandler`, because the
 /// keep-alive decision and the idle receive timeout depend on each other. The connection is kept
@@ -403,6 +415,7 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
               ctx.fireExceptionCaught(new WriteTimeoutException());
             }
           };
+      task.observeOutput();
     }
     if (msg instanceof LastHttpContent && (!keepAlive || closing)) {
       lastResponse = true;
@@ -457,8 +470,9 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
     };
   }
 
-  /// The request announces a body, so the client may still be sending when the response starts
-  private static boolean hasBody(HttpRequest request) {
+  /// The request announces a body, so the client may still be sending when the response starts;
+  /// also the rule of [RequestBodyNotAllowedHandler]
+  static boolean hasBody(HttpRequest request) {
     return HttpUtil.isTransferEncodingChunked(request)
         || HttpUtil.getContentLength(request, 0L) > 0;
   }
@@ -518,6 +532,18 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
     /// The edge holds the client's reads, see [#pause]
     private boolean paused;
 
+    /// Bytes the transport takes from the outbound buffer count as activity, see [#observeOutput]
+    private boolean observesOutput;
+
+    /// The outbound buffer had a current message at the last look, see [#outputProgressed]
+    private boolean outputPending;
+
+    /// Identity hash of the current message of the outbound buffer at the last look
+    private int outputMessage;
+
+    /// Progress of the current message of the outbound buffer at the last look
+    private long outputProgress;
+
     /// Start of the current pause, valid while `paused` is set
     private long pausedSinceNs;
 
@@ -534,6 +560,36 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
 
     private void touch() {
       lastTimeActiveNs = now();
+      if (observesOutput) {
+        outputProgressed();
+      }
+    }
+
+    /// Lets bytes that the transport takes from the outbound buffer count as activity when the
+    /// idle deadline is due, see the class doc of [IngressTimeoutHandler]
+    private void observeOutput() {
+      observesOutput = true;
+      outputProgressed();
+    }
+
+    /// Whether the transport took bytes from the outbound buffer since the last look: the current
+    /// message, which was there before, was removed or its progress moved. Only the head of the
+    /// buffer is looked at, so a message added at its end is no progress. Remembers what it saw.
+    private boolean outputProgressed() {
+      ChannelOutboundBuffer buffer = ctx.channel().unsafe().outboundBuffer();
+      if (buffer == null) {
+        // closed
+        return false;
+      }
+      Object current = buffer.current();
+      int message = System.identityHashCode(current);
+      long progress = buffer.currentProgress();
+      boolean progressed =
+          outputPending && (message != outputMessage || progress != outputProgress);
+      outputPending = current != null;
+      outputMessage = message;
+      outputProgress = progress;
+      return progressed;
     }
 
     /// Caps the timer by a fixed deadline `seconds` from now, which [#touch] does not move. When it
@@ -632,6 +688,12 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
       }
       future = null;
       if (lastTimeActiveNs + timeoutNs - now <= 0) {
+        if (observesOutput && outputProgressed()) {
+          // the client took bytes of a message since the last look, see the class doc
+          touch();
+          schedule();
+          return;
+        }
         fire();
       } else if (capFire != null && capNs - now <= 0) {
         capFire.run();

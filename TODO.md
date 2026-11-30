@@ -175,20 +175,11 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
 
 ## Ingress, HTTP
 
-- [ ] Slow clients and large requests, P2: implement in this order. Each step, its acceptance test
-  and its compatibility note are an entry of the
-  [implementation plan](doc/design/slow-client-protection-draft.md#implementation-plan).
-  - Entry 1: count the plain HTTP listener's receive timeout with `ingress="plain_http"` instead
-    of `nil_host`.
-  - Entry 3: bound a slow upload, `receiveBodyTimeoutSeconds` on by default, 300 s.
-  - Entry 7: refuse a body in `GET`, `HEAD` and `DELETE` with 400, outcome `completed`.
-  - Entry 8: slow read, reproduced in `TimeoutsTest.slowReadIsNotBounded`: the idle send timeout
-    counts the bytes taken from the outbound buffer as progress; no new bound.
-
 - [ ] Close a connection in stages after an early answer, P2: every answer that ends the
   connection (408, the 400/414/431 of a bad head, `completeWithError`, the plain HTTP redirect,
-  the 413 of `maxRequestBodyBytes`) closes the socket while the client may still be sending, so
-  the client gets a reset (RFC 9112 section 9.6). Seen on 2026-11-29 on loopback: an 8 MB `POST`
+  the 413 of `maxRequestBodyBytes`, the 400 of a body in `GET`, `HEAD` or `DELETE`) closes the
+  socket while the client may still be sending, so the client gets a reset (RFC 9112 section
+  9.6). Seen on 2026-11-29 on loopback: an 8 MB `POST`
   answered with 308 or 431 fails the client's write every time. Research, measurements and the
   decisions are in [lingering-close-draft.md](doc/design/lingering-close-draft.md): on by
   default, 2 s idle, 10 s total, 2 MiB. The `earlyAnswer...` tests in `PlainHttpListenerIT`

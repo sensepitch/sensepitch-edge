@@ -11,9 +11,10 @@ import lombok.Builder;
 ///   every part moves it, so a slow upload is bounded by `minReceiveBodyBytesPerSecond` and
 ///   `receiveBodyTimeoutSeconds`. The
 ///   `Keep-Alive: timeout=` header of a response advertises it.
-/// @param sendTimeoutSeconds the idle timeout for sending the response: when no write of the
-///   response completes within this time, the request is aborted. It also ends a response whose
-///   upstream stops sending data.
+/// @param sendTimeoutSeconds the idle timeout for sending the response: when the client takes no
+///   byte of the response within this time, the request is aborted; the stall is noticed up to
+///   twice this time after the last byte, see [IngressTimeoutHandler]. There is no total for
+///   sending. It also ends a response whose upstream stops sending data.
 /// @param httpResponseTimeoutSeconds the time from the end of the HTTP request, the message the
 ///   client sends, until the HTTP response, the message the client gets, starts. When it has not
 ///   started by then, the request is aborted with a status 504 response. It covers neither
@@ -26,7 +27,8 @@ import lombok.Builder;
 ///   `receiveTimeoutSeconds`, receiving does not move it, so a client that trickles the body cannot
 ///   hold the connection and an upstream connection open without end. It covers only the body: the
 ///   head is bounded by `receiveTimeoutSeconds`, the response by `httpResponseTimeoutSeconds` and
-///   `sendTimeoutSeconds`. `0` switches it off.
+///   `sendTimeoutSeconds`. Default 300, so a body of about 300 MB at 1 MB/s fits, `0` switches it
+///   off; before 2026-11-30 it was off by default.
 /// @param minReceiveBodyBytesPerSecond the minimum average rate in bytes per second at which the
 ///   body of the HTTP request, the message the client sends, must arrive after
 ///   `receiveBodyGraceSeconds`; only for an HTTP request with a body. The body must be complete by
@@ -76,6 +78,7 @@ public record ConnectionConfig(
           .receiveTimeoutSeconds(30)
           .sendTimeoutSeconds(30)
           .httpResponseTimeoutSeconds(15)
+          .receiveBodyTimeoutSeconds(300)
           .minReceiveBodyBytesPerSecond(500)
           .receiveBodyGraceSeconds(20)
           .build();

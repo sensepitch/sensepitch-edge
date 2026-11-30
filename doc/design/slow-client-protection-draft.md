@@ -1,6 +1,6 @@
 # Slow client protection (draft)
 
-**Draft, decided, partly implemented.** This is the research for the `TODO.md` entry "Slow clients
+**Draft, decided, implemented.** This is the research for the `TODO.md` entry "Slow clients
 and large requests" under "Ingress, HTTP": a better protection than one per request timeout, which
 gives legitimate uploads more time and simple `GET` requests, which should arrive in one go, a
 stricter limit, and a client that reads the response slowly a bound as well (entry 8, added
@@ -33,14 +33,14 @@ A summary of "Implementation plan"; the reasons are in "Design decisions" and in
 
 | # | What it adds | Status | Still open |
 | --- | --- | --- | --- |
-| 1 | a receive timeout on the plain HTTP listener | done 2026-11-29, label `nil_host` | the label value `plain_http`, decided 2026-11-30 |
+| 1 | a receive timeout on the plain HTTP listener, counted with `ingress="plain_http"` | done 2026-11-29, label 2026-11-30 | nothing |
 | 2 | `maxInitialLineLength` and `maxHeaderSize` configurable | done 2026-11-28 | nothing |
-| 3 | `receiveBodyTimeoutSeconds` on by default | to do, 300 s | nothing |
+| 3 | `receiveBodyTimeoutSeconds` on by default, 300 s | done 2026-11-30 | nothing |
 | 4 | the counter `sensepitch_ingress_timeout` with `receive_*` and `send_*` phases, `receive_body_idle` apart from the head | done 2026-11-29 | nothing |
 | 5 | a minimum receive body rate, 500 bytes/s after 20 s, phase `receive_body_rate` | done 2026-11-29 | nothing |
 | 6 | an optional `maxRequestBodyBytes` | done 2026-11-29 | nothing |
-| 7 | refuse a body in `GET`, `HEAD` and `DELETE` | to do, 400 | nothing |
-| 8 | a bound for a slow read: the idle send timeout counts the bytes taken from the outbound buffer as progress | researched and reproduced 2026-11-29, to do | nothing |
+| 7 | refuse a body in `GET`, `HEAD` and `DELETE` with 400 | done 2026-11-30 | nothing |
+| 8 | a bound for a slow read: the idle send timeout counts the bytes taken from the outbound buffer as progress | done 2026-11-30 | nothing |
 
 Not covered: the number of connections one client address holds. Each entry bounds how long a
 connection is held, not how many there are, see "Planned improvements".
@@ -87,7 +87,7 @@ phases, in the order of a connection:
 | body | `receiveTimeoutSeconds`, idle | every `HttpContent` | 408, `receive_body_idle` |
 | body, total | `receiveBodyTimeoutSeconds` from the complete head, `0` = off (default), caps the body timer | nothing | 408, `receive_body_total` |
 | wait for the response | `httpResponseTimeoutSeconds` from the end of the HTTP request | nothing | 504, outcome `upstream_timeout` |
-| writing the response | `sendTimeoutSeconds`, idle | every completed write | close, outcome `response_write_timeout` |
+| writing the response | `sendTimeoutSeconds`, idle | every completed write; since entry 8 also bytes taken from the outbound buffer | close, outcome `response_write_timeout` |
 | rest of the body after an early response | `receiveTimeoutSeconds`, idle | every `HttpContent` | close, `receive_after_send` |
 | keep-alive wait and head of the next request | `receiveTimeoutSeconds` from the end of the response | nothing, see below | 408, `keep_alive` |
 
@@ -206,7 +206,7 @@ connection". "Today" is read from the code. The planned bound refers to the entr
 | Oversized head | the decoder buffer | up to the limits | 414 and 431 at 4096 and 8192 bytes | entry 2 (done) |
 | Oversized body | upstream and its storage | not measured | streamed with backpressure, no limit | entry 6 |
 | Many slow connections from one address | N times one of the rows above | N times that | nothing | follow-up, `NOT-YET.md` |
-| Slow read: the response read slowly through a small receive window | in addition an upstream connection and the response in flight | not measured | `sendTimeoutSeconds` (30 s), moved by every completed write | entry 8 |
+| Slow read: the response read slowly through a small receive window | in addition an upstream connection and the response in flight | not measured | `sendTimeoutSeconds` (30 s), moved by every completed write | entry 8 (done: idle only, by bytes) |
 
 - Slowloris (the name of the original tool, 2009) sends a valid head slowly. A header line now
   and then keeps the server waiting for the end of the head. The edge's codec emits nothing
@@ -214,10 +214,10 @@ connection". "Today" is read from the code. The planned bound refers to the entr
   bound is the total wait for the head, which is the subject of decision A.
 - None of the vectors before the complete head holds an upstream connection. Slow POST and slow
   read do, which is why the bounds of the body (entries 3 and 5) matter for the upstream.
-- Slow read is reproduced on a mock ticker (`TimeoutsTest.slowReadIsNotBounded`), not against a
-  real socket. `sendTimeoutSeconds` is an idle timeout, so a client that accepts a few bytes
-  before each 30 s elapse holds the connection, the upstream connection and the response without
-  end. Entry 8 bounds it.
+- Slow read is reproduced on a mock ticker (`TimeoutsTest.slowReadIsBoundedByTheIdleTimeoutOnly`),
+  not against a real socket. `sendTimeoutSeconds` is an idle timeout, so a client that accepts a
+  few bytes before each 30 s elapse holds the connection, the upstream connection and the response
+  without end. Entry 8 kept it so (maintainer, 2026-11-30): the client must read for real.
 - The number of connections is not bounded per client. One address can hold many connections
   in any of the states above. Limiting it per client address is follow-up work, see "Planned
   improvements".
@@ -614,10 +614,10 @@ test. The tests are proposals, nothing here was run.
   `responseTimeoutSeconds` to `httpResponseTimeoutSeconds`, in YAML and in the environment
   variables derived from them. The head stays bounded by `receiveTimeoutSeconds`, not
   differentiated, as decision A settled. The README has the migration note.
-- `receiveBodyTimeoutSeconds` changes its default from `0` (off) to 300 s: a body that takes
-  longer gets 408 (entry 3).
-- A receive timeout on the plain HTTP listener is counted with `ingress="plain_http"` instead of
-  `nil_host` (entry 1).
+- Done on 2026-11-30: `receiveBodyTimeoutSeconds` changes its default from `0` (off) to 300 s: a
+  body that takes longer gets 408 (entry 3). The README has the migration note.
+- Done on 2026-11-30: a receive timeout on the plain HTTP listener is counted with
+  `ingress="plain_http"` instead of `nil_host` (entry 1). The README has the note.
 - Done on 2026-11-29: a minimum body rate is on by default, a body that averages under 500
   bytes/s after 20 s gets 408 (entry 5). The README has the migration note.
 - Done on 2026-11-29: the counter `sensepitch_ingress_receive_timeout` becomes
@@ -625,7 +625,8 @@ test. The tests are proposals, nothing here was run.
   `phase` values are renamed (decision F), a body idle timeout is counted as `receive_body_idle`
   instead of `first_request` or `keep_alive`, and a write timeout is counted as `send_body_idle`.
   Dashboards and alerts on the counter must change (entry 4).
-- A body in a `GET`, `HEAD` or `DELETE` request is refused (entry 7).
+- Done on 2026-11-30: a body in a `GET`, `HEAD` or `DELETE` request is refused with 400 (entry
+  7). The README has the migration note.
 - Done on 2026-11-29: the plain HTTP listener closes a connection that does not send a complete
   head in time with a 408; before, it stayed open (entry 1). The README has the note.
 - Not incompatible: the decoder limit keys keep Netty's defaults (entry 2), `maxRequestBodyBytes`
@@ -642,14 +643,14 @@ calls `ConnectionConfig.builder()`, e.g. `TimeoutsTest`, gets `0` for every key 
 
 | # | Entry | Changes defaults or labels | Waits for |
 | --- | --- | --- | --- |
-| 1 | receive timeout on the plain HTTP listener, done 2026-11-29; label `plain_http` to do | closes stalled connections, a label value | nothing |
+| 1 | receive timeout on the plain HTTP listener, done 2026-11-29; label `plain_http`, done 2026-11-30 | closes stalled connections, a label value | nothing |
 | 2 | configurable header and request line limits | no | nothing |
-| 3 | `receiveBodyTimeoutSeconds` on by default, 300 s | default | nothing |
+| 3 | `receiveBodyTimeoutSeconds` on by default, 300 s, done 2026-11-30 | default | nothing |
 | 4 | timeout counter and phase names, done 2026-11-29 | metric name, labels | nothing |
 | 5 | minimum receive body rate, phase `receive_body_rate`, done 2026-11-29 | default, label value | nothing |
 | 6 | optional `maxRequestBodyBytes`, done 2026-11-29 | no | nothing |
-| 7 | refuse a body in `GET`, `HEAD`, `DELETE` with 400 | behaviour | nothing |
-| 8 | bound for a slow read, progress by bytes | no | nothing; the reproducing test is done |
+| 7 | refuse a body in `GET`, `HEAD`, `DELETE` with 400, done 2026-11-30 | behaviour | nothing |
+| 8 | bound for a slow read, progress by bytes, done 2026-11-30 | no | nothing |
 
 Entry 4 renamed the counter and all its phases at once, so dashboards changed once. Within entry
 5 the rate and its phase value land together. No entry needs another: entry 1 counts with
@@ -661,9 +662,10 @@ landed first.
 
 Implemented on 2026-11-29: `PlainHttpReceiveTimeoutHandler`, installed by
 `Proxy#addPlainHttpHandlers` after the codec, schedules one task at accept and cancels it on the
-head or the close; the `ingress` label is `nil_host`. Tested in `PlainHttpReceiveTimeoutTest` (no
-byte, a trickled head, a head in time, a close before the timeout). Decided by the maintainer
-on 2026-11-30:
+head or the close. Tested in `PlainHttpReceiveTimeoutTest` (no byte, a trickled head, a head in
+time, a close before the timeout). The `ingress` label was `nil_host` until 2026-11-30, then
+`SanitizeHostHandler.PLAIN_HTTP`, also one of its `SPECIAL_HOSTS`; the test asserts that nothing
+is counted under `nil_host`. Decided by the maintainer on 2026-11-30:
 
 - [x] a label value of its own for the plain listener instead of `nil_host`, which also counts
   TLS connections that time out before the client sent its first bytes: `plain_http`, a pseudo
@@ -715,6 +717,13 @@ below is the state before.
 - Compatibility: none, the defaults stay.
 
 ### 3. `receiveBodyTimeoutSeconds` on by default
+
+Implemented on 2026-11-30: `ConnectionConfig.DEFAULT` sets 300 s. Tested in `TimeoutsTest`:
+`receiveBodyTimeoutDefault300AndNegativeRejected` replaces the check of the former default, and
+`trickledBodyGetsTotalTimeoutByDefault` loads a configuration from YAML without the key and sends
+a chunked body at 1000 bytes/s, above the minimum rate and never idle: 408 with
+`receive_body_total` at 300 s, one scheduled task throughout. The description below is the state
+before.
 
 - Change: the default in `ConnectionConfig.DEFAULT`, 300 s (maintainer, 2026-11-30, the value of
   the Envoy edge example); `0` stays the way to switch it off. It bounds the duration whatever the
@@ -841,6 +850,19 @@ reading the rest of the body. The description below is the state before.
 
 ### 7. Refuse a body in `GET`, `HEAD` and `DELETE`
 
+Implemented on 2026-11-30: `RequestBodyNotAllowedHandler`, shared, added by
+`Proxy#addHttpHandlers` after `DecoderFailureHandler` and before `RequestBodyLimitHandler`, uses
+`IngressTimeoutHandler.hasBody`. It answers 400 with `Connection: close`, closes the connection
+once the 400 is written, like the 413 of entry 6, and replaces itself by a handler that drops
+everything read after, so a pipelined request does not pass while the 400 is written. Tested in
+`RequestBodyNotAllowedTest`: each method with `Content-Length: 3` and chunked through the
+production pipeline (status, log line with method, outcome `completed` and source `edge`, the
+outcome counter), `Content-Length: 0`, `POST`, `PUT` and `PATCH` with a body, a pipelined request
+during a held 400, and no upstream connect with a `DownstreamHandler`. RFC 9110 sections 9.3.1,
+9.3.2 and 9.3.5 (read 2026-11-30): such content "has no generally defined semantics, cannot alter
+the meaning or target of the request", with its "potential as a request smuggling attack". The
+description below is the state before.
+
 - Change: such a request whose head announces a body (chunked or `Content-Length` above 0, the
   `hasBody` rule of `IngressTimeoutHandler`) is answered before the upstream is connected, with
   `Connection: close`; `Content-Length: 0` is no body and passes. Listener level, before the site
@@ -856,6 +878,26 @@ reading the rest of the body. The description below is the state before.
   - [ ] 413, outcome `request_too_large`
 
 ### 8. A bound for a slow read
+
+Implemented on 2026-11-30, idle only as decided below: the send timer of `IngressTimeoutHandler`
+looks at the head of the channel's `ChannelOutboundBuffer` when it is due. When the message that
+was current at the last look was removed or its `currentProgress()` moved, the client took bytes:
+the timer moves by `sendTimeoutSeconds` from then instead of firing. A completed write moves it
+and takes a new look, as before. Only the head of the buffer is looked at, not
+`totalPendingWriteBytes()` as Netty's `IdleStateHandler` with `observeOutput` does, so a message
+added at the end, e.g. the empty buffer of `DownstreamHandler`, is no progress, and neither is a
+message added to an empty buffer. Still one timer per connection and no task per write; the price
+is precision: a stall after a taken byte is noticed between one and two times the timeout after
+it. Tested in `TimeoutsTest` with a `SlowSocket` that adds every write to the real outbound buffer
+and takes it in steps, as the transport would (`ChannelOutboundBuffer.progress` and `remove`):
+`bytesTakenFromALargePartAreProgress` (100000 bytes taken in steps of 10000 every 19 s, open for
+190 s, then completed), `noByteTakenForTheSendTimeoutCloses` (closed at 20 s without a byte taken,
+at 40 s after a byte taken at 5 s, counted once), `responseNotTakenAtAllCloses`,
+`flushWhileNotWritableIsNoProgress` and `slowReadIsBoundedByTheIdleTimeoutOnly` (renamed from
+`slowReadIsNotBounded`). Not tested against a real socket. Read in the Netty 4.2.21.Final source on
+2026-11-30, not run: `NioSocketChannel.doWrite` calls `in.removeBytes(localWrittenBytes)`, and
+`removeBytes` calls `progress(writtenBytes)` for a partly written buffer; the epoll transport was
+not read. The description below is the state before.
 
 Added on 2026-11-29 and researched the same day, see "Send-side timeouts" above. Read from the
 code, not tested: `IngressTimeoutHandler` starts `sendTimeoutSeconds` (30 s) with the response
@@ -900,8 +942,9 @@ Comparison, from "Send-side timeouts":
 - Reproduced on 2026-11-29 in `TimeoutsTest` with the `MockTicker`, no behaviour changed. A
   `SlowSocket` handler next to the transport holds every write until the test completes it, in
   the order written; the embedded channel would complete each write at once.
-  - `slowReadIsNotBounded`: the upstream delivers a head, 10 parts and the last content at once;
-    the test completes one write every 19 s, just before the test's `sendTimeoutSeconds` of 20 s.
+  - `slowReadIsNotBounded` (now `slowReadIsBoundedByTheIdleTimeoutOnly`): the upstream delivers
+    a head, 10 parts and the last content at once; the test completes one write every 19 s, just
+    before the test's `sendTimeoutSeconds` of 20 s.
     The connection is open 190 s after the head, nothing is counted in
     `sensepitch_ingress_timeout` and no outcome is reported. A stall of the full 20 s then closes
     it with `send_body_idle` and `response_write_timeout`, counted once.
@@ -962,17 +1005,17 @@ Comparison, from "Send-side timeouts":
   plain text at tag `v3.2.0` was read instead. RFC 9110 sections 15.5.9 (408) and 15.5.14 (413)
   were read on 2026-11-28 for the implementation plan.
 - The plan's entry 1 (no timer on the plain HTTP listener) is read from the code, not measured.
-- Entry 8 (slow read) is reproduced on a mock ticker with a stand-in for the socket, not against
-  a real socket or a real slow client. Its research read
-  documentation only, no product was run against a slow reader; HAProxy's `configuration.txt`
-  was read in parts, so a send bound elsewhere in it is not excluded. The default of Envoy's
-  `max_stream_duration` and the size of the kernel send buffer were not read.
+- Entry 8 (slow read) is reproduced and implemented on a mock ticker with a stand-in for the
+  socket that feeds Netty's outbound buffer, not against a real socket or a real slow client. Its
+  research read documentation only, no product was run against a slow reader; HAProxy's
+  `configuration.txt` was read in parts, so a send bound elsewhere in it is not excluded. The
+  default of Envoy's `max_stream_duration` and the size of the kernel send buffer were not read.
 - HTTP/1.1 only; HTTP/2 and QUIC (`NOT-YET.md`) have their own flow control.
 
 ## Planned improvements
 
-The entries of "Implementation plan" that are not done are listed in the `TODO.md` entry "Slow
-clients and large requests" under "Ingress, HTTP".
+All entries of "Implementation plan" are done (2026-11-30); the `TODO.md` entry "Slow clients and
+large requests" was removed with the last of them.
 
 A cap on the concurrent connections per client address, against many slow connections from one
 address, is follow-up work: `NOT-YET.md`, "Many slow connections from one client address" under

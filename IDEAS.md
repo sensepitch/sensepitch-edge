@@ -57,3 +57,14 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   `..._ENABLE=yes` or `=on` is silently `false`, while `enable: yes` in YAML is `true`, and a typo
   passes unnoticed. A behaviour change for a setup that relies on it. Operators, low importance.
   From the `name-record-for-unparsable-config-values` turn, 2026-11-30.
+- Let a site opt out of the refusal of a body in `GET`, `HEAD` and `DELETE`, e.g. for an upstream
+  API that takes a search query in a `GET` body (Elasticsearch's `_search` is a known example,
+  not checked against the production upstreams); today the 400 applies to every site, before
+  the site is selected. Operators of such upstreams, low importance until one appears. From the
+  `refuse-body-in-get-head-delete` turn, 2026-11-30.
+- Add an integration test that reads a large response slowly over a real loopback socket (a
+  small receive buffer, a client that reads a few KiB before each `sendTimeoutSeconds` elapses)
+  and checks that the send timeout counts partly written buffers: `TimeoutsTest` feeds
+  `ChannelOutboundBuffer` by hand, and that the epoll transport reports partial writes through
+  `ChannelOutboundBuffer.progress` was not read (NIO was). Developers, medium importance. From the
+  `count-sent-bytes-as-send-progress` turn, 2026-11-30.

@@ -16,7 +16,9 @@ import java.util.concurrent.TimeUnit;
 /// The receive timeout of the plain HTTP listener: the head of the request must be complete within
 /// [ConnectionConfig#receiveTimeoutSeconds()] from accept, also when the client sends no byte. A
 /// late client gets a 408 with `Connection: close` and the connection is closed, counted in
-/// [ProxyMetrics#ingressTimeoutCounter] with the phase [IngressTimeoutHandler#RECEIVE_HEAD].
+/// [ProxyMetrics#ingressTimeoutCounter] with the phase [IngressTimeoutHandler#RECEIVE_HEAD] and
+/// the ingress [SanitizeHostHandler#PLAIN_HTTP]; before 2026-11-30 the ingress was
+/// [SanitizeHostHandler#NIL_HOST], which also counts TLS connections without a request.
 ///
 /// The listener answers one request per connection, see [HttpToHttpsRedirectHandler], so one
 /// timer from accept is enough: bytes received do not move it, the head or the close cancels it.
@@ -91,7 +93,7 @@ public final class PlainHttpReceiveTimeoutHandler extends ChannelInboundHandlerA
     if (!ctx.channel().isOpen()) {
       return;
     }
-    metrics.countTimeout(ctx, IngressTimeoutHandler.RECEIVE_HEAD);
+    metrics.countTimeout(SanitizeHostHandler.PLAIN_HTTP, IngressTimeoutHandler.RECEIVE_HEAD);
     FullHttpResponse response =
         new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.REQUEST_TIMEOUT);
     response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);

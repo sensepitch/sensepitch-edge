@@ -163,7 +163,9 @@ class SanitizeHostHandlerTest {
   /// handler sets it itself for unknown and missing hosts
   @Test
   void configuredSpecialHostIsDropped() {
-    assertThat(SanitizeHostHandler.filterKnownHosts(List.of("example.com", UNKNOWN_HOST)))
+    assertThat(
+            SanitizeHostHandler.filterKnownHosts(
+                List.of("example.com", UNKNOWN_HOST, SanitizeHostHandler.PLAIN_HTTP)))
         .containsExactly("example.com");
     SanitizeHostHandler withSpecial = new SanitizeHostHandler(List.of("example.com", MISSING_HOST));
     EmbeddedChannel channel = new EmbeddedChannel(withSpecial);

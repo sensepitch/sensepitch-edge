@@ -46,12 +46,18 @@ public class SanitizeHostHandler extends ChannelInboundHandlerAdapter {
   /// [RequestLoggingHandler] but defined here for completeness.
   public static final String NIL_HOST = "nil_host";
 
+  /// Ingress of the plain HTTP listener (`listen.httpPort`) in the metrics, which counts its
+  /// connections before and without a TLS server name or a request, see
+  /// [PlainHttpReceiveTimeoutHandler].
+  public static final String PLAIN_HTTP = "plain_http";
+
   /// Replacement for any method that we don't know or support.
   public static final HttpMethod UNKNOWN_METHOD = new HttpMethod("INVALID");
 
   // public static final HttpMethod UNSUPPORTED_METHOD = new HttpMethod("C/T");
 
-  public static final Set<String> SPECIAL_HOSTS = Set.of(UNKNOWN_HOST, MISSING_HOST, NIL_HOST);
+  public static final Set<String> SPECIAL_HOSTS =
+      Set.of(UNKNOWN_HOST, MISSING_HOST, NIL_HOST, PLAIN_HTTP);
 
   public static final Set<String> SUPPORTED_HTTP_METHODS =
       Set.of("GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE", "PATCH");

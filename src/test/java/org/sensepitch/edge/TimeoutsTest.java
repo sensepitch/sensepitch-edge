@@ -17,6 +17,7 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundBuffer;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.WriteBufferWaterMark;
@@ -43,7 +44,6 @@ import io.netty.util.concurrent.Promise;
 import java.lang.reflect.Field;
 import java.net.ConnectException;
 import java.nio.channels.ClosedChannelException;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -389,14 +389,13 @@ class TimeoutsTest {
     assertErrorCount("responding", "other", 0);
   }
 
-  /// A slow read is not bounded, a known limitation, see entry 8 of
-  /// `doc/design/slow-client-protection-draft.md`: the send timeout is an idle timeout that every
-  /// completed write moves. The upstream delivers the whole response at once; a client that takes
-  /// one part just before the send timeout of 20 s elapses holds the connection for 10 parts,
-  /// 190 s, nearly ten times the send timeout, and nothing is counted. Only a stall of the full
-  /// send timeout closes it.
+  /// A slow read is bounded by the idle send timeout only, no total, decided in entry 8 of
+  /// `doc/design/slow-client-protection-draft.md`: every completed write moves it. The upstream
+  /// delivers the whole response at once; a client that takes one part just before the send
+  /// timeout of 20 s elapses holds the connection for 10 parts, 190 s, nearly ten times the send
+  /// timeout, and nothing is counted. Only a stall of the full send timeout closes it.
   @Test
-  public void slowReadIsNotBounded() {
+  public void slowReadIsBoundedByTheIdleTimeoutOnly() {
     SlowSocket socket = slowSocket();
     sendRequest("/no-response");
     rattle();
@@ -419,10 +418,10 @@ class TimeoutsTest {
     ticker.advance(19, SECONDS);
     rattle();
     assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(socket.pending()).isEqualTo(1);
     ticker.advance(1, SECONDS);
     rattle();
     assertThat(ingressChannel.isActive()).isFalse();
-    assertThat(socket.pending()).isEqualTo(1);
     assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(1);
     assertOutcomeCount(RequestOutcome.RESPONSE_WRITE_TIMEOUT, 1);
     assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.RESPONSE_WRITE_TIMEOUT);
@@ -430,10 +429,11 @@ class TimeoutsTest {
 
   /// While the client does not take the response, the channel becomes unwritable:
   /// [DownstreamHandler#channelWritabilityChanged] stops reading from the upstream and writes an
-  /// empty buffer to flush, which passes [IngressTimeoutHandler]. Writing it does not move the send
-  /// timeout, only a completed write would, see entry 8 of
-  /// `doc/design/slow-client-protection-draft.md`. Whether Netty completes the empty buffer only
-  /// after the data queued before it is not tested here: [SlowSocket] completes in order.
+  /// empty buffer to flush, which passes [IngressTimeoutHandler] and is added to the outbound
+  /// buffer. Neither writing it nor adding it moves the send timeout, only bytes taken by the
+  /// client would, see entry 8 of `doc/design/slow-client-protection-draft.md`. Whether Netty
+  /// completes the empty buffer only after the data queued before it is not tested here: the
+  /// [SlowSocket] takes the outbound buffer in order.
   @Test
   public void flushWhileNotWritableIsNoProgress() {
     SlowSocket socket = slowSocket();
@@ -459,6 +459,95 @@ class TimeoutsTest {
     assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(1);
   }
 
+  /// A slow but steady reader of one large part: the client takes 10000 of its 100000 bytes just
+  /// before each 20 s of the send timeout elapse, no write completes for 190 s. The bytes taken
+  /// from the outbound buffer count as progress, so the connection stays open and the response
+  /// completes, nothing is counted. The part is above the high water mark, so the channel is not
+  /// writable and [DownstreamHandler] queues an empty buffer behind it.
+  @Test
+  public void bytesTakenFromALargePartAreProgress() {
+    SlowSocket socket = slowSocket();
+    sendRequest("/no-response");
+    rattle();
+    ingressChannel.writeAndFlush(chunkedResponse());
+    ingressChannel.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[100_000])));
+    ingressChannel.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT);
+    socket.complete();
+    rattle();
+    assertThat(ingressChannel.isWritable()).isFalse();
+    for (int i = 0; i < 10; i++) {
+      ticker.advance(19, SECONDS);
+      rattle();
+      assertThat(ingressChannel.isActive()).isTrue();
+      socket.take(10_000);
+    }
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isZero();
+    socket.completeAll();
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isZero();
+    assertOutcomeCount(RequestOutcome.RESPONSE_WRITE_TIMEOUT, 0);
+    assertOutcomeCount(RequestOutcome.COMPLETED, 1);
+  }
+
+  /// A reader that stops taking bytes of a large part is closed by the send timeout. Without any
+  /// byte taken it is closed 20 s after the last completed write. After a byte taken, the timeout
+  /// notices the progress when it is due and runs another 20 s from then, so the stall is noticed
+  /// 35 s after the byte taken at 5 s: the outbound buffer is looked at only when the timeout is
+  /// due, see [IngressTimeoutHandler]. Counted once in both cases.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void noByteTakenForTheSendTimeoutCloses(boolean oneStepTaken) {
+    SlowSocket socket = slowSocket();
+    sendRequest("/no-response");
+    rattle();
+    ingressChannel.writeAndFlush(chunkedResponse());
+    ingressChannel.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[100_000])));
+    socket.complete();
+    ticker.advance(5, SECONDS);
+    rattle();
+    if (oneStepTaken) {
+      socket.take(10_000);
+      // the timeout is due and sees the progress
+      ticker.advance(15, SECONDS);
+      rattle();
+      assertThat(ingressChannel.isActive()).isTrue();
+      ticker.advance(19, SECONDS);
+    } else {
+      ticker.advance(14, SECONDS);
+    }
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(1);
+    assertOutcomeCount(RequestOutcome.RESPONSE_WRITE_TIMEOUT, 1);
+    assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.RESPONSE_WRITE_TIMEOUT);
+  }
+
+  /// A response added to an empty outbound buffer is no progress: a client that takes no byte of
+  /// it is closed 20 s after the response started
+  @Test
+  public void responseNotTakenAtAllCloses() {
+    SlowSocket socket = slowSocket();
+    sendRequest("/no-response");
+    rattle();
+    ingressChannel.writeAndFlush(chunkedResponse());
+    ticker.advance(5, SECONDS);
+    rattle();
+    ingressChannel.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(BODY)));
+    ticker.advance(14, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat(socket.pending()).isEqualTo(2);
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, SEND_BODY_IDLE)).isEqualTo(1);
+    assertOutcomeCount(RequestOutcome.RESPONSE_WRITE_TIMEOUT, 1);
+  }
+
   private static HttpResponse chunkedResponse() {
     HttpResponse response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
     HttpUtil.setTransferEncodingChunked(response, true);
@@ -472,13 +561,14 @@ class TimeoutsTest {
     return socket;
   }
 
-  /// Stands in for the socket of a client that reads slowly: holds every write until the test
-  /// completes it, in the order written. The embedded channel completes a write at once.
+  /// Stands in for the socket of a client that reads slowly: adds every write to the channel's
+  /// outbound buffer, flushed, and takes nothing from it until the test does, in the order
+  /// written, as the transport would. The embedded channel takes everything at once on a flush,
+  /// which this handler holds back.
   private static final class SlowSocket extends ChannelOutboundHandlerAdapter {
 
-    private final ArrayDeque<Object> messages = new ArrayDeque<>();
-    private final ArrayDeque<ChannelPromise> promises = new ArrayDeque<>();
     private ChannelHandlerContext ctx;
+    private Object last;
 
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) {
@@ -487,25 +577,44 @@ class TimeoutsTest {
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
-      messages.add(msg);
-      promises.add(promise);
+      last = msg;
+      buffer()
+          .addMessage(
+              msg, ctx.channel().config().getMessageSizeEstimator().newHandle().size(msg), promise);
+      buffer().addFlush();
     }
 
-    /// A held write is flushed when the test completes it
+    /// The outbound buffer is taken only when the test says so
     @Override
     public void flush(ChannelHandlerContext ctx) {}
 
-    /// The client took the oldest pending write
+    /// The client took the rest of the oldest pending message, its write completes
     void complete() {
-      ctx.writeAndFlush(messages.remove(), promises.remove());
+      buffer().remove();
+    }
+
+    /// The client took every pending message
+    void completeAll() {
+      while (pending() > 0) {
+        complete();
+      }
+    }
+
+    /// The client took `bytes` of the oldest pending message, its write is not complete
+    void take(long bytes) {
+      buffer().progress(bytes);
     }
 
     int pending() {
-      return messages.size();
+      return buffer().size();
     }
 
     Object last() {
-      return messages.peekLast();
+      return last;
+    }
+
+    private ChannelOutboundBuffer buffer() {
+      return ctx.channel().unsafe().outboundBuffer();
     }
   }
 
@@ -1384,13 +1493,43 @@ class TimeoutsTest {
     return (HttpResponse) msg;
   }
 
-  /// The total body timeout is off by default, and a negative value is rejected
+  /// The total body timeout is 300 s by default, `0` switches it off, and a negative value is
+  /// rejected
   @Test
-  public void requestTimeoutDefaultOffAndNegativeRejected() {
-    assertThat(ConnectionConfig.DEFAULT.receiveBodyTimeoutSeconds()).isZero();
+  public void receiveBodyTimeoutDefault300AndNegativeRejected() {
+    assertThat(ConnectionConfig.DEFAULT.receiveBodyTimeoutSeconds()).isEqualTo(300);
+    assertThat(cfg.toBuilder().receiveBodyTimeoutSeconds(0).build().receiveBodyTimeoutSeconds())
+        .isZero();
     assertThatIllegalArgumentException()
         .isThrownBy(() -> cfg.toBuilder().receiveBodyTimeoutSeconds(-1).build())
         .withMessageContaining("receiveBodyTimeoutSeconds");
+  }
+
+  /// The total body timeout is on by default: a configuration loaded from YAML without the key
+  /// ends a chunked body that arrives at 1000 bytes/s, above the minimum rate and never idle, 300 s
+  /// after the head. The one timer of the connection stays the only scheduled task.
+  @Test
+  public void trickledBodyGetsTotalTimeoutByDefault() {
+    useConfig(Main.parseConfig("listen:\n  connection: {}\n").listen().connection());
+    ingressChannel.writeInbound(requestWithBody("/no-response", true));
+    for (int i = 0; i < 299; i++) {
+      ticker.advance(1, SECONDS);
+      rattle();
+      ingressChannel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[1000])));
+      assertThat(scheduledTasks()).isEqualTo(1);
+    }
+    assertThat(ingressChannel.isActive()).isTrue();
+    assertThat((Object) ingressChannel.readOutbound()).isNull();
+    ticker.advance(1, SECONDS);
+    rattle();
+    assertThat(ingressChannel.isActive()).isFalse();
+    HttpResponse response = ingressChannel.readOutbound();
+    assertThat(response.status()).isEqualTo(HttpResponseStatus.REQUEST_TIMEOUT);
+    assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_TOTAL)).isEqualTo(1);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_RATE)).isEqualTo(0);
+    assertThat(timeouts(SanitizeHostHandler.MISSING_HOST, RECEIVE_BODY_IDLE)).isEqualTo(0);
+    assertThat(requestLogCapture.outcomes()).containsExactly(RequestOutcome.REQUEST_TIMEOUT);
   }
 
   /// The minimum body rate is on by default: a configuration loaded from YAML without its keys

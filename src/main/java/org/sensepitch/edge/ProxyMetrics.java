@@ -291,7 +291,13 @@ public class ProxyMetrics implements HasMultipleMetrics {
 
   /// Counts a timeout of the client connection, see [IngressTimeoutHandler]
   public void countTimeout(ChannelHandlerContext ctx, String phase) {
-    ingressTimeoutCounter.labelValues(ingress(ctx), phase).inc();
+    countTimeout(ingress(ctx), phase);
+  }
+
+  /// Counts a timeout of the client connection for the ingress, e.g.
+  /// [SanitizeHostHandler#PLAIN_HTTP], see [PlainHttpReceiveTimeoutHandler]
+  public void countTimeout(String ingress, String phase) {
+    ingressTimeoutCounter.labelValues(ingress, phase).inc();
   }
 
   /// Requests by ingress, counted as soon as the request header is received

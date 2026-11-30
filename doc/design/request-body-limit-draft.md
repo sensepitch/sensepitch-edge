@@ -319,4 +319,6 @@ in `RequestBodyLimitTest`.
 
 ## Planned improvements
 
-The entries are in the `TODO.md` entry "Slow clients and large requests" under "Ingress, HTTP".
+The entries were in the `TODO.md` entry "Slow clients and large requests" under "Ingress, HTTP",
+all done on 2026-11-30, see the plan in
+[slow-client-protection-draft.md](slow-client-protection-draft.md#implementation-plan).

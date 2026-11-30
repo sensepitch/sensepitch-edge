@@ -145,14 +145,20 @@ client connection: the edge *receives* the HTTP request, the message the client 
   Only the time in which the edge reads counts: while the edge itself stops reading, waiting for
   the upstream connection or for an upstream that takes the body slowly, the deadline moves later.
   `receiveTimeoutSeconds` and `receiveBodyTimeoutSeconds` still run during such a pause.
-- `receiveBodyTimeoutSeconds`: the total time to receive the body, counted from the complete head;
-  a client that has not sent the whole body by then, and has no response yet, gets a `408` and
-  the connection is closed. It is `0`, off, by default.
+- `receiveBodyTimeoutSeconds` (default 300): the total time to receive the body, counted from the
+  complete head; a client that has not sent the whole body by then, and has no response yet, gets
+  a `408` and the connection is closed, whatever its speed: at 1 MB/s about 300 MB fit. `0`
+  switches it off.
 - `httpResponseTimeoutSeconds` (default 15): the time from the end of the HTTP request until the
   response starts; then the client gets a `504`.
-- `sendTimeoutSeconds` (default 30): an idle timeout for sending the response. It applies to a
-  `408` of the edge too: before 2026-11-29 a client that did not read its `408` kept the
-  connection open without a timer.
+- `sendTimeoutSeconds` (default 30): an idle timeout for sending the response, the only bound
+  for sending it: there is no total and no minimum rate, so a client that reads slowly keeps the
+  connection, and the upstream connection, as long as it takes bytes. Every byte the client takes
+  counts, also a part of a large chunk; the edge looks when the timeout is due, so a client that
+  stops reading is closed between one and two times the timeout after its last byte. It applies to
+  a `408` of the edge too: before 2026-11-29 a client that did not read its `408` kept the
+  connection open without a timer. Before 2026-11-30 only a completed write counted, so a slow but
+  steady reader of one large chunk could be closed while it was still reading.
 
 None of them bounds the whole request. Every timeout is counted in
 [`sensepitch_ingress_timeout_total`](#sensepitch_ingress_timeout_totalingressphase).
@@ -165,6 +171,10 @@ Renamed on 2026-11-29, change existing configurations and environment variables:
 Since 2026-11-29 the plain HTTP listener closes a connection that does not send a complete head
 within `receiveTimeoutSeconds`, with a `408`; before, such a connection stayed open until the edge
 stopped.
+
+Changed on 2026-11-30: `receiveBodyTimeoutSeconds` is 300 s by default, before it was off. An
+upload that takes longer gets a `408`, counted as `receive_body_total`; raise the key, or set it
+to `0`, for larger uploads over slow links.
 
 New on 2026-11-29, on by default: a body that arrives slower than 500 bytes/s on average after the
 first 20 s gets a `408`, counted as `receive_body_rate`. Uploads over slow links may need a lower
@@ -193,6 +203,13 @@ sees the request. A chunked body that grows above it ends the request: `413` wit
 `Connection: close` while no response has started, otherwise the connection is closed; the
 upstream never gets the end of the body. Both have the outcome `request_too_large`. Nothing read
 on the connection after the refusal is passed on, not even a pipelined request.
+
+A `GET`, `HEAD` or `DELETE` request whose head announces a body, `Transfer-Encoding: chunked` or
+a `Content-Length` above `0`, gets `400` with `Connection: close` before a site or upstream sees
+the request; `Content-Length: 0` passes. RFC 9110 gives such a body no defined meaning and names
+its potential for request smuggling. It is logged with the outcome `completed` and the source
+`edge`, the connection is closed after the `400`, and nothing read after it is passed on. New on
+2026-11-30, before such a body was forwarded: a client that sends one now fails.
 
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/408
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Keep-Alive
@@ -315,17 +332,21 @@ Timeouts of the client connection, by `ingress` and `phase`, see
 | Phase | The client did not … in time |
 | --- | --- |
 | `receive_handshake` | complete the TLS handshake; the connection is closed without a response |
-| `receive_head` | send the head of the HTTP request, answered with `408`; also counts idle keep-alive connections, preconnects and the plain HTTP listener, as `ingress` `nil_host` |
+| `receive_head` | send the head of the HTTP request, answered with `408`; also counts idle keep-alive connections and preconnects, as `ingress` `nil_host`, and the plain HTTP listener, as `ingress` `plain_http` |
 | `receive_body_idle` | send the next part of the body (`receiveTimeoutSeconds`) |
 | `receive_body_total` | send the whole body (`receiveBodyTimeoutSeconds`) |
 | `receive_body_rate` | send the body at the minimum rate (`minReceiveBodyBytesPerSecond` after `receiveBodyGraceSeconds`) |
 | `receive_after_send` | send the rest of the body after an early response, the connection is closed |
-| `send_body_idle` | take the next part of the response (`sendTimeoutSeconds`) |
+| `send_body_idle` | take a byte of the response (`sendTimeoutSeconds`) |
 
 Renamed on 2026-11-29 from `sensepitch_ingress_receive_timeout_total`, whose phases were
 `first_request` and `keep_alive` (now `receive_head`, or `receive_body_idle` for a stalled body),
 `request_total` (now `receive_body_total`) and `after_response` (now `receive_after_send`).
 `send_body_idle` is new; such a request has the outcome `response_write_timeout`.
+
+Changed on 2026-11-30: a receive timeout of the plain HTTP listener is counted with
+`ingress="plain_http"`, before with `ingress="nil_host"`; dashboards and alerts that select it
+there must change.
 
 ### `sensepitch_fallback_responses_total{ingress="...",upstream_status="..."}`
 

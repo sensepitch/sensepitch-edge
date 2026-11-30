@@ -723,6 +723,9 @@ public class Proxy implements ProxyContext {
 
   private static final DecoderFailureHandler DECODER_FAILURE_HANDLER = new DecoderFailureHandler();
 
+  private static final RequestBodyNotAllowedHandler REQUEST_BODY_NOT_ALLOWED_HANDLER =
+      new RequestBodyNotAllowedHandler();
+
   /// Adds the HTTP handlers of a connection behind its TLS handlers, the request pipeline. Fails
   /// closed: only encrypted traffic may enter it, see `doc/design/encrypted-transport.md`, so a
   /// pipeline without TLS in front is refused once, when the channel is set up, not per request.
@@ -753,6 +756,7 @@ public class Proxy implements ProxyContext {
         new IngressTimeoutHandler(connectionConfig, metrics, ingressShutdownDelivered));
     // answers an undecodable request before any handler serves it; logged and timed by the above
     pipeline.addLast(DECODER_FAILURE_HANDLER);
+    pipeline.addLast(REQUEST_BODY_NOT_ALLOWED_HANDLER);
     if (connectionConfig.maxRequestBodyBytes() > 0) {
       pipeline.addLast(new RequestBodyLimitHandler(connectionConfig.maxRequestBodyBytes()));
     }

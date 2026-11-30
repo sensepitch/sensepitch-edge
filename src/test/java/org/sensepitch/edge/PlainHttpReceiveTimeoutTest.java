@@ -245,11 +245,18 @@ class PlainHttpReceiveTimeoutTest {
     return sb.toString();
   }
 
+  /// The receive timeouts of the plain listener, asserting that none was counted under another
+  /// ingress, e.g. [SanitizeHostHandler#NIL_HOST] as before 2026-11-30
   private long timeouts() {
+    assertThat(timeouts(SanitizeHostHandler.NIL_HOST)).isZero();
+    return timeouts(SanitizeHostHandler.PLAIN_HTTP);
+  }
+
+  private long timeouts(String ingress) {
     return proxy
         .metrics()
         .ingressTimeoutCounter
-        .labelValues(SanitizeHostHandler.NIL_HOST, IngressTimeoutHandler.RECEIVE_HEAD)
+        .labelValues(ingress, IngressTimeoutHandler.RECEIVE_HEAD)
         .getLongValue();
   }
 }
