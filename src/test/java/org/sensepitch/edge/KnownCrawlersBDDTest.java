@@ -212,6 +212,118 @@ class KnownCrawlersBDDTest {
         .then_the_response_status_is(FORBIDDEN);
   }
 
+  /// The counted labels `vendor tier tag admitted` of one scenario of [#crawlerRequestsAreCounted]
+  static List<String> searchTags(String admitted) {
+    return List.of(
+        "example-search 1 search-engine-crawler " + admitted,
+        "example-search 1 mixed-pool " + admitted,
+        "example-search 1 seo-tool " + admitted);
+  }
+
+  /// Tier level, excluded types, client address, request headers and the expected series of
+  /// `sensepitch_crawler_requests_total`, `vendor tier tag admitted`, each counted once
+  static Stream<Arguments> crawlerCounts() {
+    List<String> none = List.of();
+    List<String> ai = List.of("ai-search-crawler");
+    return Stream.of(
+        // admitted tier 1: one increment per tag of the list
+        Arguments.of(1, none, "192.0.2.1", BROWSER, searchTags("true")),
+        // the most relevant list has an excluded type
+        Arguments.of(
+            1,
+            ai,
+            "192.0.2.64",
+            BROWSER,
+            List.of(
+                "example-ai 1 user-triggered-fetcher false",
+                "example-ai 1 ai-search-crawler false")),
+        // tier 2 above the level
+        Arguments.of(1, none, "198.51.100.1", BROWSER, List.of("example-seo 2 seo-tool false")),
+        // no User-Agent: not admitted
+        Arguments.of(1, none, "192.0.2.1", NO_AGENT, searchTags("false")),
+        // let through by the User-Agent, not by the list
+        Arguments.of(
+            1, none, "198.51.100.1", LISTED_AGENT, List.of("example-seo 2 seo-tool false")),
+        // no crawler address: nothing counted
+        Arguments.of(1, none, "8.8.8.8", BROWSER, none));
+  }
+
+  /// `sensepitch_crawler_requests_total` counts the most relevant list of the address once per
+  /// tag, admitted only when that list let the request bypass
+  @ParameterizedTest
+  @MethodSource("crawlerCounts")
+  void crawlerRequestsAreCounted(
+      int admittedTierLevel,
+      List<String> excludeTypes,
+      String clientIp,
+      Map<String, String> headers,
+      List<String> expected) {
+    steps =
+        new CompleteTest.Steps()
+            .given_initialized_proxy_with(configWithKnownCrawlers(admittedTierLevel, excludeTypes))
+            .given_the_client_address(clientIp)
+            .when_requesting_with_headers("withprotection.com", "/", headers);
+    assertThat(crawlerCounts(steps, 1)).containsExactlyInAnyOrderElementsOf(expected);
+  }
+
+  /// With a bypass block the request is counted once, also when a bypass URI lets an excluded
+  /// crawler through: not admitted by its list
+  @Test
+  void crawlerRequestsWithABypassBlockAreCountedOnce() {
+    BypassConfig uris = BypassConfig.builder().uris(List.of("/public/*")).build();
+    steps =
+        new CompleteTest.Steps()
+            .given_initialized_proxy_with(withBypass(configWithKnownCrawlers(1, List.of()), uris))
+            .given_the_client_address("192.0.2.1")
+            .when_requesting_with_headers("withprotection.com", "/", BROWSER)
+            .then_the_response_status_is(OK);
+    assertThat(crawlerCounts(steps, 1)).containsExactlyInAnyOrderElementsOf(searchTags("true"));
+    steps.finish_and_check_for_leaks();
+    steps =
+        new CompleteTest.Steps()
+            .given_initialized_proxy_with(
+                withBypass(configWithKnownCrawlers(1, List.of("ai-search-crawler")), uris))
+            .given_the_client_address("192.0.2.64")
+            .when_requesting_with_headers("withprotection.com", "/public/x", BROWSER)
+            .then_the_response_status_is(OK)
+            .then_the_request_log_has_crawler_and_bypass(AI, BypassCheck.REASON_CONFIG_URI_MATCH);
+    assertThat(crawlerCounts(steps, 1))
+        .containsExactlyInAnyOrder(
+            "example-ai 1 user-triggered-fetcher false", "example-ai 1 ai-search-crawler false");
+  }
+
+  /// Each request on a keep-alive connection counts, the list is looked up once per connection
+  @Test
+  void crawlerRequestsOnOneConnectionAreCountedEach() {
+    steps =
+        new CompleteTest.Steps()
+            .given_initialized_proxy_with(configWithKnownCrawlers(1, List.of()))
+            .given_the_client_address("192.0.2.1")
+            .when_requesting_with_headers("withprotection.com", "/", BROWSER);
+    var connection = steps.ingressChannel;
+    steps.when_requesting_with_headers("withprotection.com", "/2", BROWSER);
+    assertThat(steps.ingressChannel).isSameAs(connection);
+    assertThat(crawlerCounts(steps, 2)).containsExactlyInAnyOrderElementsOf(searchTags("true"));
+  }
+
+  /// The series of `sensepitch_crawler_requests_total` as `vendor tier tag admitted`; asserts that
+  /// each has the ingress `withprotection.com` and the value `count`
+  static List<String> crawlerCounts(CompleteTest.Steps steps, int count) {
+    return steps.proxy.metrics().crawlerRequestCounter.collect().getDataPoints().stream()
+        .map(
+            point -> {
+              assertThat(point.getLabels().get("ingress")).isEqualTo("withprotection.com");
+              assertThat(point.getValue()).isEqualTo(count);
+              return String.join(
+                  " ",
+                  point.getLabels().get("vendor"),
+                  point.getLabels().get("tier"),
+                  point.getLabels().get("tag"),
+                  point.getLabels().get("admitted"));
+            })
+        .toList();
+  }
+
   static ProxyConfig withBypass(ProxyConfig config, BypassConfig bypass) {
     return withDeflector(
         config, config.protection().deflector().toBuilder().bypass(bypass).build());

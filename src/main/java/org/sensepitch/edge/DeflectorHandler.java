@@ -11,6 +11,11 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
 import org.sensepitch.edge.ProxyMetrics.DeflectorOutcome;
 
+/// The protection plugin of a [Deflector]: passes a request with a valid admission cookie or a
+/// bypass, answers the challenge endpoints and sends the challenge otherwise. Counts requests by
+/// outcome in [ProxyMetrics#deflectorRequestCounter], not those for the challenge's scripts and
+/// styles, and every request from a known crawler address in [ProxyMetrics#crawlerRequestCounter].
+///
 /// @author Jens Wilke
 public class DeflectorHandler implements ProtectionPlugin {
 
@@ -27,12 +32,15 @@ public class DeflectorHandler implements ProtectionPlugin {
   @Override
   public boolean mightIntercept(HttpRequest request, ChannelHandlerContext ctx) {
     Deflector.AdmissionCheck admission = deflector.checkAdmissionCookie(request);
-    if (admission.accepted()) {
+    boolean accepted = admission.accepted();
+    boolean bypassed = !accepted && deflector.needsBypass(ctx, request);
+    countCrawler(ctx, request, bypassed);
+    if (accepted) {
       request.headers().set(Deflector.TRAFFIC_TYPE_HEADER, Deflector.TRAFFIC_HUMAN);
       metrics.countDeflectorRequest(request, DeflectorOutcome.PASSED);
       report(ctx, DeflectorOutcome.PASSED);
       return false;
-    } else if (deflector.needsBypass(ctx, request)) {
+    } else if (bypassed) {
       // a detected crawler has set bot already
       if (!request.headers().contains(Deflector.TRAFFIC_TYPE_HEADER)) {
         request.headers().set(Deflector.TRAFFIC_TYPE_HEADER, Deflector.TRAFFIC_UNKNOWN);
@@ -82,6 +90,22 @@ public class DeflectorHandler implements ProtectionPlugin {
       deflector.outputChallengeHtml(ctx, request, admission);
     }
     return true;
+  }
+
+  /// Counts a request from a known crawler address in [ProxyMetrics#crawlerRequestCounter], once
+  /// per request. The list is the one of the connection, [IpTraitsHandler#ipTraits], it is
+  /// admitted if it let the request bypass, see [ProxyMetrics#countCrawlerRequest].
+  private void countCrawler(ChannelHandlerContext ctx, HttpRequest request, boolean bypassed) {
+    KnownCrawler crawler = IpTraitsHandler.ipTraits(ctx.channel()).crawler();
+    if (crawler == null) {
+      return;
+    }
+    boolean admitted =
+        bypassed
+            && request
+                .headers()
+                .contains(BypassCheck.HEADER, BypassCheck.REASON_CRAWLER_IP_MATCH, false);
+    metrics.countCrawlerRequest(request, crawler, admitted);
   }
 
   private static void report(ChannelHandlerContext ctx, DeflectorOutcome outcome) {

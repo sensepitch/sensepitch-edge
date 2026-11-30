@@ -210,6 +210,46 @@ public class DeflectorHandlerTest {
                 .isEqualTo(count));
   }
 
+  /// A request from a known crawler address is counted once with the most relevant list of the
+  /// connection; admitted only when the list let it bypass. A list without types counts with the
+  /// tag `none`. An admission cookie, a bypass URI, the challenge and its answer count as not
+  /// admitted.
+  @Test
+  public void countsCrawlerRequests() throws Exception {
+    DeflectorConfig cfg = getDeflectorConfig();
+    init(cfg);
+    KnownCrawler untyped = new KnownCrawler("example-untyped", "list", 1, List.of());
+    channel.attr(IpTraitsHandler.IP_TRAITS).set(IpTraits.builder().crawler(untyped).build());
+    request("/default", "Mozilla/5.0");
+    assertThat(passed).isTrue();
+    request("/bypass");
+    assertThat(passed).isTrue();
+    request("/default");
+    expectResponseIsChallenge();
+    String challenge =
+        findCookieValue((HttpResponse) messageWritten, Deflector.CHALLENGE_COOKIE_NAME);
+    String nonce = findNonce(challenge, cfg.hashTargetPrefix(), cfg.powMaxIterations());
+    request(Deflector.CHALLENGE_ANSWER_URL + "?challenge=" + challenge + "&nonce=" + nonce);
+    String token = findCookieValue((HttpResponse) messageWritten, Deflector.TOKEN_COOKIE_NAME);
+    DefaultHttpRequest req =
+        new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/default");
+    req.headers().set(HttpHeaderNames.COOKIE, Deflector.TOKEN_COOKIE_NAME + "=" + token);
+    req.headers().set(HttpHeaderNames.USER_AGENT, "Mozilla/5.0");
+    request(req);
+    assertThat(passed).isTrue();
+    assertThat(crawlerCount("true")).isEqualTo(1);
+    assertThat(crawlerCount("false")).isEqualTo(4);
+    assertThat(metrics.crawlerRequestCounter.collect().getDataPoints()).hasSize(2);
+  }
+
+  /// Requests of the untyped list of [#countsCrawlerRequests] by `admitted`
+  private double crawlerCount(String admitted) {
+    return metrics
+        .crawlerRequestCounter
+        .labelValues("example.com", "example-untyped", "1", ProxyMetrics.NO_CRAWLER_TAG, admitted)
+        .get();
+  }
+
   /// The answer endpoint is reachable by anyone, malformed requests are refused.
   @Test
   public void challengeAnswerWithMissingParameters() throws Exception {

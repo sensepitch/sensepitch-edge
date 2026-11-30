@@ -170,10 +170,9 @@ done or merged. Items after item 3 build on its deployment check on a local kind
     (`admittedTierLevel`, `excludeTypes`) decides whether it bypasses, for requests with a
     User-Agent. See the README for migration. A zip
     added, removed or renamed into the directory reloads through `ConfigFileWatcher`, a rejected
-    read counts in `sensepitch_known_crawlers_rejected_total`.
+    read counts in `sensepitch_known_crawlers_rejected_total`. The deflector counts the requests
+    of crawler addresses in `sensepitch_crawler_requests_total`.
   - Open steps, each leaves the edge working:
-    - [ ] `sensepitch_crawler_requests_total{ingress,vendor,tier,tag,admitted}`, after recording
-      the number of vendors, tiers and tags of the current release
     - [ ] Double check against code anitpatterns and IP lookup is done only once per connection 
       in the crawler database and in the maxmind database
     - [ ] delivery in the chart, the same mechanism as the IP database (item 13)

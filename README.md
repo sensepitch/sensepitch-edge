@@ -254,6 +254,17 @@ A high ratio of `challenge_sent` to `answer_accepted` is normal under bot traffi
 `answer_rejected` hint at clients trying to forge answers. Requests for the challenge's scripts and
 styles are not counted.
 
+### `sensepitch_crawler_requests_total{ingress="...",vendor="...",tier="...",tag="...",admitted="..."}`
+
+Requests from a known crawler address (see [Crawler IP lists](#crawler-ip-lists)) that reach the
+deflector, by `ingress` and the most relevant list of the address: its `vendor`, `tier` and each
+of its types as `tag`, so a request counts once per type of the list; a list without types counts
+once with `tag="none"`. `admitted` is `true` when the list let the request bypass the protection
+(bypass reason `crawler-ip-match`) and `false` otherwise: a tier above `admittedTierLevel`, an
+excluded type, a request without `User-Agent`, or a request let through by an admission cookie, a
+listed `User-Agent` or a configured bypass. The labels come from the loaded lists, so the release
+bounds the number of series. Requests to a site without protection are not counted.
+
 ### `sensepitch_ingress_request_outcomes_total{ingress="...",outcome="..."}`
 
 Every request, counted when it is logged, by `ingress` (the requested host) and `outcome`, the
@@ -506,7 +517,8 @@ and list name in alphabetical order. It is sent to the upstream in the `Sp-Crawl
 logged in the `sensepitch.crawler.*` fields, whether it is admitted or not. Only this list decides
 the IP bypass: if it is not admitted, the address gets no IP bypass, even if it also matches a
 less relevant list that would be; a listed `User-Agent` can still bypass. Whether the request was
-let through shows in `sensepitch.protection.bypass` and `Sp-Traffic-Type`.
+let through shows in `sensepitch.protection.bypass` and `Sp-Traffic-Type`. The deflector counts
+the requests of crawler addresses, admitted or not, in `sensepitch_crawler_requests_total`.
 
 Without `ipLookup.knownCrawlers` the edge logs a warning at startup and detects crawlers
 only by their `User-Agent`. IP crawler detection needs `ipLookup`, a block without databases is enough.

@@ -143,8 +143,26 @@ A new counter `sensepitch_crawler_requests_total{ingress,vendor,tier,tag,admitte
 `sensepitch_ingress_request_flavor_count_total` is about traffic in general, and
 `sensepitch_deflector_requests_total{outcome="bypassed"}` misses the matches that are not
 admitted. `vendor`, `tier` and `tag` come from the loaded lists, not from the request, so the
-cardinality is bounded by the release; it is to be recorded with the numbers of the current
-release before the counter is added.
+cardinality is bounded by the release.
+
+The numbers of the current release, read on 2026-11-29: the release
+[2026.11.26.19](https://github.com/sensepitch/sensepitch-known-crawlers/releases/tag/2026.11.26.19)
+(26 Nov) is a "Snapshot of 48 crawler and service IP lists, packaged as three tier ZIPs"; its
+[`registry`](https://github.com/sensepitch/sensepitch-known-crawlers/tree/main/registry) has 30
+vendor directories, and
+[`registry/types.yaml`](https://raw.githubusercontent.com/sensepitch/sensepitch-known-crawlers/main/registry/types.yaml)
+defines 18 types; the [README](https://github.com/sensepitch/sensepitch-known-crawlers) says
+"about 50 feeds from 30 publishers". A list has one vendor and one tier, so the series of one
+ingress are at most 2 (`admitted`) times the number of pairs of a list and one of its types. The
+types per list were not counted; as an upper bound, with every list carrying all 18 types, that
+is 48 × 18 × 2 = 1728 series per ingress. In practice a list has few types (one to three in the
+fixture) and is mostly seen with one `admitted` value, so the real number is far lower.
+
+Implemented (2026-11-29): `DeflectorHandler` counts every request that reaches the deflector from
+an address with a known crawler, once, with the list of the connection; one increment per type, a
+list without types with `tag="none"`. `admitted` is `true` only for a bypass with reason
+`crawler-ip-match`; a request let through by an admission cookie, a listed `User-Agent` or a
+configured bypass counts as `false`.
 
 ## Operator-visible changes
 
@@ -165,3 +183,5 @@ release before the counter is added.
 - IPv4-mapped IPv6 addresses are not covered by the fixture. The edge sees IPv4 clients as IPv4
   on a dual stack listener (checked with `DualStackListenerIT`), so they do not occur.
 - A crawler address without a `User-Agent` is not admitted, see above.
+- `sensepitch_crawler_requests_total` is counted by the deflector: requests to a site without
+  protection, or with another protection than the deflector, are not counted.

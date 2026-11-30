@@ -74,3 +74,8 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   someone. Also, `DefaultBypassCheck` still checks `bypass.remotes` before the crawler and the URIs
   after it, so an excluded crawler on a bypass URI is let through by the URI. Operators, low
   importance. From the `single-crawler-admission-policy` turn, 2026-11-29.
+- The number of series of `sensepitch_crawler_requests_total` depends on the types per list of
+  the release, which the GitHub pages do not show; the edge could log the number of vendors,
+  lists and list-type pairs when it loads the zips, so an operator sees the bound of the counter
+  for the release in use. Operators, low importance. From the `count-known-crawler-requests`
+  turn, 2026-11-29.
