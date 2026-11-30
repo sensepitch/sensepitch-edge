@@ -14,6 +14,7 @@ import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -323,16 +324,8 @@ class ConfigReloadTest {
     assertThat(reload(withKnownCrawlers)).isTrue();
     InetAddress tier2Crawler = InetAddress.ofLiteral("198.51.100.1");
     assertThat(steps.proxy.state().ipTraitsLookup().lookup(tier2Crawler).crawler()).isNull();
-    Path configFile = Files.writeString(dir.resolve("config.yaml"), ConfigFileWatcher.END_MARKER);
     BlockingQueue<ReloadResult> results = new LinkedBlockingQueue<>();
-    try (ConfigFileWatcher watcher = new ConfigFileWatcher(configFile)) {
-      watcher.start(
-          content -> {
-            ReloadResult result = steps.proxy.reload(withKnownCrawlers);
-            results.add(result);
-            return result;
-          },
-          steps.proxy::referencedFiles);
+    try (ConfigFileWatcher ignored = startWatcher(dir, withKnownCrawlers, results)) {
       renameInto(
           crawlers,
           "tier2.zip",
@@ -356,16 +349,45 @@ class ConfigReloadTest {
     }
   }
 
-  /// Writes a file under a temporary name and renames it into place, as a downloader does
-  static Path renameInto(Path directory, String name, byte[] content) throws IOException {
-    Path tmp = Files.write(directory.resolve(name + ".tmp"), content);
-    return Files.move(tmp, directory.resolve(name), StandardCopyOption.ATOMIC_MOVE);
+  /// Starts a [ConfigFileWatcher] on a configuration file in `dir` that reloads `cfg` and watches
+  /// [Proxy#referencedFiles()], as [Main] does; each result of a reload goes to `results`
+  ConfigFileWatcher startWatcher(Path dir, ProxyConfig cfg, BlockingQueue<ReloadResult> results)
+      throws IOException {
+    Path configFile = Files.writeString(dir.resolve("config.yaml"), ConfigFileWatcher.END_MARKER);
+    ConfigFileWatcher watcher = new ConfigFileWatcher(configFile);
+    watcher.start(
+        content -> {
+          ReloadResult result = steps.proxy.reload(cfg);
+          results.add(result);
+          return result;
+        },
+        steps.proxy::referencedFiles);
+    return watcher;
   }
 
-  /// A reload rejected for a missing IP database records the file, so the watcher retries the
-  /// reload when the database appears
+  /// Writes a file under a temporary name and renames it into place, replacing an existing one,
+  /// as a downloader does
+  static Path renameInto(Path directory, String name, byte[] content) throws IOException {
+    Path tmp = Files.write(directory.resolve(name + ".tmp"), content);
+    return Files.move(
+        tmp,
+        directory.resolve(name),
+        StandardCopyOption.REPLACE_EXISTING,
+        StandardCopyOption.ATOMIC_MOVE);
+  }
+
+  /// Writes an IP database with one country under a temporary name and renames it over
+  /// `database`, as the downloader sidecar of `TODO.md` Kubernetes item 13 will
+  static void renameDatabaseInto(Path database, String countryCode) throws IOException {
+    Path tmp = database.resolveSibling(database.getFileName() + ".tmp");
+    TinyMmdb.writeCountry(tmp, countryCode);
+    Files.move(tmp, database, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+  }
+
+  /// A reload rejected for a missing IP database records the file, so the running watcher
+  /// reloads when the database is renamed into place, without a `reload` call
   @Test
-  void missingIpDatabaseIsWatched(@TempDir Path dir) {
+  void missingIpDatabaseIsWatched(@TempDir Path dir) throws Exception {
     Path database = dir.resolve("missing.mmdb");
     ProxyConfig withDatabase =
         CONFIG.toBuilder()
@@ -374,6 +396,62 @@ class ConfigReloadTest {
     assertThat(reload(withDatabase)).isFalse();
     assertThat(steps.proxy.referencedFiles())
         .containsEntry(database.toAbsolutePath(), ConfigFiles.Fingerprint.ABSENT);
+    BlockingQueue<ReloadResult> results = new LinkedBlockingQueue<>();
+    try (ConfigFileWatcher ignored = startWatcher(dir, withDatabase, results)) {
+      renameDatabaseInto(database, "DE");
+      assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
+          .isEqualTo(ReloadResult.APPLIED);
+    }
+    assertThat(steps.proxy.state().ipTraitsLookup().lookup(InetAddress.ofLiteral("192.0.2.1")))
+        .extracting(IpTraits::isoCountry)
+        .isEqualTo("DE");
+  }
+
+  /// The running watcher opens a new IP database renamed into its directory, the way the
+  /// downloader sidecar of `TODO.md` Kubernetes item 13 updates a shared volume, without a
+  /// `reload` call. A file that is no database, or a truncated one, is rejected and the active
+  /// lookup stays; a valid database renamed in afterwards applies again.
+  @Test
+  void renamedIpDatabaseIsReloadedByTheWatcher(@TempDir Path dir) throws Exception {
+    Path volume = Files.createDirectory(dir.resolve("ipinfo"));
+    Path database = volume.resolve("ipinfo.mmdb");
+    TinyMmdb.writeCountry(database, "DE");
+    ProxyConfig withDatabase =
+        CONFIG.toBuilder()
+            .ipLookup(IpLookupConfig.builder().ipInfoPath(database.toString()).build())
+            .build();
+    assertThat(reload(withDatabase)).isTrue();
+    InetAddress address = InetAddress.ofLiteral("192.0.2.1");
+    IpTraitsLookup first = steps.proxy.state().ipTraitsLookup();
+    assertThat(first.lookup(address).isoCountry()).isEqualTo("DE");
+    BlockingQueue<ReloadResult> results = new LinkedBlockingQueue<>();
+    try (ConfigFileWatcher ignored = startWatcher(dir, withDatabase, results)) {
+      renameDatabaseInto(database, "FR");
+      assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
+          .isEqualTo(ReloadResult.APPLIED);
+      IpTraitsLookup renamed = steps.proxy.state().ipTraitsLookup();
+      assertThat(renamed).isNotSameAs(first);
+      assertThat(renamed.lookup(address).isoCountry()).isEqualTo("FR");
+      byte[] valid = Files.readAllBytes(database);
+      renameInto(volume, "ipinfo.mmdb", "not a database".getBytes(UTF_8));
+      ReloadResult broken = results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS);
+      assertThat(broken).isNotNull();
+      assertThat(broken.applied()).isFalse();
+      assertThat(broken.message()).contains("ipinfo.mmdb");
+      assertThat(steps.proxy.state().ipTraitsLookup()).isSameAs(renamed);
+      renameInto(volume, "ipinfo.mmdb", Arrays.copyOf(valid, valid.length / 2));
+      ReloadResult truncated = results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS);
+      assertThat(truncated).isNotNull();
+      assertThat(truncated.applied()).isFalse();
+      assertThat(steps.proxy.state().ipTraitsLookup()).isSameAs(renamed);
+      assertThat(renamed.lookup(address).isoCountry())
+          .as("the active lookup still reads its own file")
+          .isEqualTo("FR");
+      renameDatabaseInto(database, "NL");
+      assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
+          .isEqualTo(ReloadResult.APPLIED);
+      assertThat(steps.proxy.state().ipTraitsLookup().lookup(address).isoCountry()).isEqualTo("NL");
+    }
   }
 
   /// An IP database whose directory does not exist yet is applied by the watcher when the

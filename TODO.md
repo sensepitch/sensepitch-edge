@@ -129,8 +129,8 @@ done or merged. Items after item 3 build on its deployment check on a local kind
       (`If-None-Match`/`ETag` or `If-Modified-Since`) in the script, if IPinfo supports it
       (verify)
     - verify on kind that the edge's watcher sees a rename made by the sidecar in the shared
-      `emptyDir` (inferred from inotify on a shared node directory, not tested)
-    - a test that a renamed database is picked up without a `reload` call
+      `emptyDir` (inferred from inotify on a shared node directory, not tested; a rename in a
+      local directory is picked up, `ConfigReloadTest.renamedIpDatabaseIsReloadedByTheWatcher`)
     - the operator documentation (item 15), with the host timer for standalone setups
 - [ ] 14. draining with DNS spreading: a node's address stays in client caches for the DNS TTL
   after it is removed from DNS. Decide who maintains the records without the controller (by hand

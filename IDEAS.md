@@ -86,3 +86,8 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   its directory got no reload within 10 s). A directory that exists but cannot be watched, e.g.
   without read permission, is still only logged. From the `watch-ancestor-of-missing-directory`
   turn, 2026-11-29.
+- A reload rejected for a truncated IP database says only "Configuration rejected: newLimit >
+  capacity: (125 > 116)", without the file: maxmind-db throws an `IllegalArgumentException`
+  without the name, unlike its `InvalidDatabaseException` for a file that is no database.
+  Wrapping the open in `IpInfoCountryAndAsnLookup` with the path would tell the operator which
+  file the downloader left broken. From the `ip-database-rename-watcher-test` turn, 2026-11-29.

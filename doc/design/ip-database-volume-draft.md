@@ -82,6 +82,14 @@ choice between IPinfo and other providers.
   asserts this). `ConfigFileWatcher` watches the parent directory of each referenced file and
   compares the fingerprint (modification time, size, inode). A changed fingerprint reloads the
   unchanged configuration by itself. No admin call or configuration change is needed.
+  `ConfigReloadTest.renamedIpDatabaseIsReloadedByTheWatcher` (2026-11-29) checks this with a
+  running watcher wired as in `Main`, on a local directory: a database written to a temporary
+  file and renamed over the old one is applied without a `reload` call. A file that is no
+  database ("Could not find a MaxMind DB metadata marker in this file (ipinfo.mmdb)") and a
+  database cut to half its size ("newLimit > capacity", without the file name) are rejected, the
+  active lookup stays and still answers, and a valid database renamed in afterwards applies.
+  `ConfigReloadTest.missingIpDatabaseIsWatched` checks that a database missing at the first
+  reload is applied when it is renamed into place later.
 - An unchanged database keeps the same `IpTraitsLookup`. A rotated one is opened again (same
   test, with an atomic `Files.move`).
 - While a configuration is active, the watcher ignores a missing file ("it may be in the middle
@@ -180,8 +188,10 @@ each node. The interval is open:
 
 - a chart values block for the chosen volume (today the chart can only add Secrets), and its
   part in the operator documentation (item 15);
-- a test that the running watcher picks up a database renamed into its directory, without a
-  `reload` call. `ConfigReloadTest` calls `reload` itself.
+- done 2026-11-29: a test that the running watcher picks up a database renamed into its
+  directory, without a `reload` call (see the evidence above). Still inferred, not tested: that
+  the watcher sees a rename made by another container in a shared `emptyDir`; this needs the
+  check on kind.
 
 ## Decision
 
