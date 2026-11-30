@@ -214,6 +214,28 @@ class CompleteTest {
         .then_channel_open();
   }
 
+  /// The `502` the edge generates for an upstream it cannot connect carries the default HSTS
+  /// policy, see [StrictTransportSecurityHandler]. The test channel's event loop cannot open the
+  /// upstream connection, which fails the connect like an unreachable upstream.
+  @Test
+  void upstreamConnectFailureIs502WithHsts() {
+    ProxyConfig config =
+        COMMON_CONFIG.toBuilder()
+            .sites(
+                Map.of(
+                    "example.com",
+                    SiteConfig.builder()
+                        .upstream(UpstreamConfig.builder().target("127.0.0.1:1").build())
+                        .protection(ProtectionConfig.builder().disable(true).build())
+                        .build()))
+            .build();
+    steps = new Steps().given_initialized_proxy_with(config);
+    steps
+        .when_requesting("example.com", "/")
+        .then_the_response_status_is(HttpResponseStatus.BAD_GATEWAY)
+        .then_the_response_header_values_are("Strict-Transport-Security", "max-age=31536000");
+  }
+
   @Test
   void pathWithFixedResponse() {
     ProxyConfig config =
@@ -335,7 +357,9 @@ class CompleteTest {
             HttpHeaderNames.CONTENT_TYPE, FallbackConfig.DEFAULT_CONTENT_TYPE)
         .when_requesting("example.com", "/path/x")
         .then_the_response_status_is(HttpResponseStatus.INTERNAL_SERVER_ERROR)
-        .then_expect_content("<html>maintenance</html>");
+        .then_expect_content("<html>maintenance</html>")
+        // an error status of a static response gets the policy like any other response
+        .then_the_response_header_values_are("Strict-Transport-Security", "max-age=31536000");
   }
 
   @Test

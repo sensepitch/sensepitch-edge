@@ -121,3 +121,11 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   `Proxy#addHttpHandlers`. Not covered by a test of its own: a `408` of `IngressTimeoutHandler`
   passes the same handler (inferred from the pipeline order). From the
   `hsts-on-edge-generated-responses` turn, 2026-11-29.
+- Tested the gap of the bullet above: through the production pipeline,
+  `HstsOnTimeoutResponsesTest` sees exactly one default policy on the `408` of the receive timeout,
+  both for a connection that sends no byte and for a partial head, and `CompleteTest` on the `502`
+  of an upstream connect failure and a static `500`. A stalled body to a static site gets no `408`:
+  the site answers at once with a `200` that carries the policy, and the receive timeout closes
+  silently (`receive_after_send`). The `408` of a stalled body to an upstream still passes the
+  handler only by inference, since the production pipeline cannot be given a stub upstream. From
+  the `test-hsts-on-timeout-responses` turn, 2026-11-29.
