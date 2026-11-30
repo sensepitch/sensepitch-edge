@@ -376,6 +376,46 @@ class ConfigReloadTest {
         .containsEntry(database.toAbsolutePath(), ConfigFiles.Fingerprint.ABSENT);
   }
 
+  /// An IP database whose directory does not exist yet is applied by the watcher when the
+  /// directory is renamed into place with the database, without a reload call: the watcher
+  /// watches the nearest existing ancestor until the directory appears
+  @Test
+  void ipDatabaseInMissingDirectoryIsAppliedByTheWatcher(@TempDir Path dir) throws Exception {
+    Path database = dir.resolve("ipdb/ipinfo.mmdb");
+    ProxyConfig withDatabase =
+        CONFIG.toBuilder()
+            .ipLookup(IpLookupConfig.builder().ipInfoPath(database.toString()).build())
+            .build();
+    assertThat(reload(withDatabase)).isFalse();
+    Path configFile =
+        Files.writeString(
+            Files.createDirectory(dir.resolve("conf")).resolve("config.yaml"),
+            ConfigFileWatcher.END_MARKER);
+    BlockingQueue<ReloadResult> results = new LinkedBlockingQueue<>();
+    try (ConfigFileWatcher watcher = new ConfigFileWatcher(configFile)) {
+      watcher.start(
+          content -> {
+            ReloadResult result = steps.proxy.reload(withDatabase);
+            results.add(result);
+            return result;
+          },
+          steps.proxy::referencedFiles);
+      Path prepared = Files.createDirectory(dir.resolve("prepared"));
+      TinyMmdb.writeCountry(prepared.resolve("ipinfo.mmdb"), "FR");
+      Files.move(prepared, dir.resolve("ipdb"), StandardCopyOption.ATOMIC_MOVE);
+      assertThat(results.poll(EVENT_TIMEOUT.toNanos(), NANOSECONDS))
+          .isEqualTo(ReloadResult.APPLIED);
+      assertThat(
+              steps
+                  .proxy
+                  .state()
+                  .ipTraitsLookup()
+                  .lookup(InetAddress.getByName("192.0.2.1"))
+                  .isoCountry())
+          .isEqualTo("FR");
+    }
+  }
+
   /// A database rotated at the same path is opened again, although `ipLookup` is unchanged; an
   /// unchanged database is kept
   @Test

@@ -1,5 +1,6 @@
 package org.sensepitch.edge;
 
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
@@ -14,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -590,19 +592,105 @@ class ConfigFileWatcherTest {
     assertThat(reloads).hasValue(0);
   }
 
+  /// The configuration file in `dir/conf`, so `dir` itself is not watched for it
+  Path confFile() throws IOException {
+    Path file = Files.createDirectory(dir.resolve("conf")).resolve("config.yaml");
+    Files.writeString(file, complete("a: 1\n"));
+    return file;
+  }
+
+  /// Starts a watcher whose next configuration is rejected because `secret` is missing, as for a
+  /// host added to `listen.hosts` before its Let's Encrypt directory exists, and checks that the
+  /// nearest existing ancestor of the missing directory is watched, `dir`, logged once
+  FakeProxy rejectedForMissingDirectory(Path file, Path secret) throws Exception {
+    FakeProxy proxy = new FakeProxy(secret);
+    ConfigFileWatcher watcher = watcher(file);
+    watcher.start(proxy::reload, proxy::referencedFiles);
+    replace(file, complete("a: 2\n"));
+    watcher.checkForChange();
+    watcher.checkForChange();
+    assertThat(proxy.attempts).as("rejected once, not on every event").hasValue(1);
+    assertThat(proxy.applied).hasValue(0);
+    assertThat(watcher.watchedDirectories())
+        .containsExactlyInAnyOrder(file.getParent(), dir.toAbsolutePath());
+    assertThat(logs.messages(ConfigFileWatcher.class))
+        .filteredOn(m -> m.contains(" does not exist, watching " + dir.toAbsolutePath()))
+        .hasSize(1);
+    return proxy;
+  }
+
+  /// A missing directory created after the rejected reload, one level after the other with the
+  /// file written last, retries the reload; the ancestor is unregistered once the directory
+  /// itself is watched
   @Test
-  void referencedFileInMissingDirectoryIsLoggedAndNotWatched() throws Exception {
+  void createdDirectoryOfARejectedConfigurationRetriesTheReload() throws Exception {
+    Path file = confFile();
+    Path host = dir.resolve("certs/host");
+    Path secret = host.resolve("secret.txt");
+    FakeProxy proxy = rejectedForMissingDirectory(file, secret);
+    Files.createDirectory(dir.resolve("certs"));
+    Files.createDirectory(host);
+    Files.move(Files.writeString(host.resolve("tmp"), "secret"), secret, ATOMIC_MOVE);
+    awaitApplied("reload after the directory and the file were created", proxy);
+    assertThat(proxy.attempts).hasValue(2);
+    assertThat(activeWatcher.watchedDirectories())
+        .containsExactlyInAnyOrder(file.getParent(), host.toAbsolutePath());
+  }
+
+  /// The directory and its file appear in one step, renamed into place like a prepared directory
+  @Test
+  void directoryRenamedIntoPlaceRetriesTheReload() throws Exception {
+    Path file = confFile();
+    Path secret = dir.resolve("certs/host/secret.txt");
+    FakeProxy proxy = rejectedForMissingDirectory(file, secret);
+    Path prepared = Files.createDirectories(dir.resolve("prepared/host"));
+    Files.writeString(prepared.resolve("secret.txt"), "secret");
+    Files.move(dir.resolve("prepared"), dir.resolve("certs"), ATOMIC_MOVE);
+    awaitApplied("reload after the directory was renamed into place", proxy);
+    assertThat(proxy.attempts).hasValue(2);
+    assertThat(activeWatcher.watchedDirectories())
+        .containsExactlyInAnyOrder(file.getParent(), secret.getParent().toAbsolutePath());
+  }
+
+  /// The directory is created first and watched without a reload attempt, the file written later
+  /// is seen through the new registration
+  @Test
+  void fileWrittenIntoTheCreatedDirectoryRetriesTheReload() throws Exception {
+    Path file = confFile();
+    Path host = dir.resolve("certs/host");
+    Path secret = host.resolve("secret.txt");
+    FakeProxy proxy = rejectedForMissingDirectory(file, secret);
+    Files.createDirectories(host);
+    awaitWatchedCondition(
+        "created directory watched",
+        () -> activeWatcher.watchedDirectories().contains(host.toAbsolutePath()));
+    assertThat(proxy.attempts).as("no attempt while the file is missing").hasValue(1);
+    assertThat(activeWatcher.watchedDirectories()).doesNotContain(dir.toAbsolutePath());
+    Files.move(Files.writeString(host.resolve("tmp"), "secret"), secret, ATOMIC_MOVE);
+    awaitApplied("reload after the file was written", proxy);
+    assertThat(proxy.attempts).hasValue(2);
+  }
+
+  /// A directory that exists but cannot be watched, here without read permission, is logged and
+  /// left out
+  @Test
+  void unreadableDirectoryIsLoggedAndNotWatched() throws Exception {
     Path file = dir.resolve("config.yaml");
     Files.writeString(file, complete("a: 1\n"));
+    Path locked = Files.createDirectory(dir.resolve("locked"));
+    Path secret = locked.resolve("secret.txt");
     ConfigFileWatcher watcher = watcher(file);
-    Path gone = dir.resolve("gone/secret.txt");
-    watcher.start(
-        this::load,
-        () -> Map.of(gone, new ConfigFiles.Fingerprint(FileTime.fromMillis(0), 0, null)));
-    assertThat(logs.messages(ConfigFileWatcher.class))
-        .anyMatch(m -> m.startsWith("Cannot watch directory of referenced file " + gone));
-    watcher.checkForChange();
-    assertThat(reloads).hasValue(0);
+    Files.setPosixFilePermissions(locked, Set.of());
+    try {
+      watcher.start(
+          this::load,
+          () -> Map.of(secret, new ConfigFiles.Fingerprint(FileTime.fromMillis(0), 0, null)));
+      assertThat(logs.messages(ConfigFileWatcher.class))
+          .anyMatch(m -> m.startsWith("Cannot watch directory of referenced file " + secret));
+      assertThat(watcher.watchedDirectories()).containsExactly(dir.toAbsolutePath());
+    } finally {
+      Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
+    }
   }
 
   @Test

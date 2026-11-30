@@ -79,3 +79,10 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   lists and list-type pairs when it loads the zips, so an operator sees the bound of the counter
   for the release in use. Operators, low importance. From the `count-known-crawler-requests`
   turn, 2026-11-29.
+- Fixed the bullet "Watch the nearest existing ancestor of a referenced file whose directory is
+  missing" above: `ConfigFileWatcher` watches that ancestor and registers one level deeper on each
+  check until the directory itself is watched, so a directory created after a rejected reload
+  retries it without `POST /reload` (on ea1b05a, `ConfigReloadTest`'s IP database renamed in with
+  its directory got no reload within 10 s). A directory that exists but cannot be watched, e.g.
+  without read permission, is still only logged. From the `watch-ancestor-of-missing-directory`
+  turn, 2026-11-29.

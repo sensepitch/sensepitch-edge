@@ -838,7 +838,11 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
   directories are watched as well, so a certificate renewed by cert-manager or Let's Encrypt, a
   rotated Kubernetes Secret or a new crawler zip is picked up without touching the configuration
   file. A missing file does not trigger a reload, it may be in the middle of a replacement; a
-  removed crawler zip does. The admin endpoint also reloads when nothing changed.
+  removed crawler zip does. A directory created later, e.g. the Let's Encrypt directory of a host
+  added to `listen.hosts` before its certificate, is picked up too: until it exists, its nearest
+  existing ancestor is watched. Such an ancestor, e.g. `/etc`, may wake the watcher more often;
+  each event only checks the configuration's hash and the files' fingerprints. The admin endpoint
+  also reloads when nothing changed.
 - **What is reloaded:** sites, upstreams, protection, fallback, `unservicedHost`, `listen.hosts`,
   certificates (`listen.ssl`, `snis`, Let's Encrypt), `ipLookup` and `requestLog`. The IP lookup
   databases are only read again if `ipLookup`, a database file or a known crawler zip changed;

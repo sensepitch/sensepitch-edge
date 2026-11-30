@@ -46,7 +46,13 @@ import java.util.function.Supplier;
 ///
 /// Directories no longer needed are unregistered. The directories of the referenced files are
 /// registered again on every reload attempt, so a directory deleted and created again is watched
-/// again after the next attempt.
+/// again after the next attempt. A referenced file whose directory does not exist, e.g. the
+/// Let's Encrypt directory of a host added before its certificate, has its nearest existing
+/// ancestor watched instead. Every check first registers again what is not watched yet, one
+/// level deeper each time a directory on the way appears, until the directory itself is watched;
+/// a file written before that is still seen by its fingerprint. So a directory created after a
+/// rejected reload retries it without `POST /reload`. An ancestor such as `/etc` may wake the
+/// watcher more often; each such event only costs a check of the content hash and fingerprints.
 ///
 /// A private lock guards the reload action, the known state and the watch registrations, and
 /// serializes file reads and reload callbacks. The initial check from `start` reenters the same
@@ -81,8 +87,12 @@ public class ConfigFileWatcher implements AutoCloseable {
   private Map<Path, ConfigFiles.Fingerprint> referencedFiles = Map.of();
 
   /// Directory to its registration with the watch service; an invalid key, e.g. of a deleted
-  /// directory, is removed, so the next reload attempt registers the directory again
+  /// directory, is removed, so the next check registers the directory again
   private final Map<Path, WatchKey> watchKeys = new HashMap<>();
+
+  /// Directories of referenced files that are not watched, missing or failed, and were logged, to
+  /// log each only once until it is watched
+  private final Set<Path> loggedDirectories = new HashSet<>();
 
   /// Reads the current content as the known state, so construct this before loading the
   /// configuration for the first time. A change in between triggers a reload after [#start].
@@ -204,6 +214,9 @@ public class ConfigFileWatcher implements AutoCloseable {
     if (closed) {
       return ReloadResult.rejected("Configuration watcher closed");
     }
+    if (!force && hasUnwatchedDirectory()) {
+      watchDirectories();
+    }
     byte[] content = readOrNull();
     if (content == null) {
       return ReloadResult.rejected("Cannot read configuration file: " + file);
@@ -265,24 +278,34 @@ public class ConfigFileWatcher implements AutoCloseable {
       taken = merged;
     }
     referencedFiles = taken;
+    watchDirectories();
+  }
+
+  /// The directory of a referenced file, the key of its registration
+  private static Path directoryOf(Path referenced) {
+    return referenced.toAbsolutePath().getParent();
+  }
+
+  /// @return `true` if the directory of a referenced file is not registered, because it was
+  ///   missing at the last attempt or its registration was dropped, see [#watch(WatchService)]
+  private boolean hasUnwatchedDirectory() {
+    for (Path referenced : referencedFiles.keySet()) {
+      if (!watchKeys.containsKey(directoryOf(referenced))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Registers the directories of the configuration file and of the referenced files, or the
+  /// nearest existing ancestor of a missing one, and unregisters the ones no longer needed
+  private void watchDirectories() {
     Set<Path> needed = new HashSet<>();
     needed.add(file.getParent());
     for (Path referenced : referencedFiles.keySet()) {
-      Path directory = referenced.getParent();
-      needed.add(directory);
-      // Registered on every attempt, not only when the key is missing or invalid: a directory
-      // deleted and created again keeps a valid key for the deleted one until the watch service
-      // processes the deletion, asynchronously. Registering returns the same key for the same
-      // directory and a new one for a new directory.
-      try {
-        WatchKey key = directory.register(watchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE);
-        WatchKey replaced = watchKeys.put(directory, key);
-        if (replaced != null && replaced != key) {
-          replaced.cancel();
-        }
-      } catch (IOException e) {
-        // e.g. the directory does not exist (yet); the next reload attempt tries again
-        LOG.warn("Cannot watch directory of referenced file " + referenced + ": " + e);
+      Path watched = watchDirectoryOrAncestor(referenced);
+      if (watched != null) {
+        needed.add(watched);
       }
     }
     watchKeys
@@ -295,6 +318,62 @@ public class ConfigFileWatcher implements AutoCloseable {
               entry.getValue().cancel();
               return true;
             });
+  }
+
+  /// Registers the directory of `referenced`, or its nearest existing ancestor while it does not
+  /// exist. After registering an ancestor, the next level is checked again: one created in
+  /// between caused no event in the ancestor's registration, so it is registered right away.
+  ///
+  /// @return the registered directory, `null` if none could be registered
+  private Path watchDirectoryOrAncestor(Path referenced) {
+    Path directory = directoryOf(referenced);
+    Path candidate = directory;
+    // an absolute path, its root is a directory and ends the walk
+    while (!Files.isDirectory(candidate)) {
+      candidate = candidate.getParent();
+    }
+    while (true) {
+      try {
+        register(candidate);
+      } catch (IOException e) {
+        // e.g. no read permission, or deleted since the check; the next check tries again
+        if (loggedDirectories.add(directory)) {
+          LOG.warn("Cannot watch directory of referenced file " + referenced + ": " + e);
+        }
+        return null;
+      }
+      if (candidate.equals(directory)) {
+        loggedDirectories.remove(directory);
+        return candidate;
+      }
+      Path next = directory.getRoot().resolve(directory.subpath(0, candidate.getNameCount() + 1));
+      if (!Files.isDirectory(next)) {
+        if (loggedDirectories.add(directory)) {
+          LOG.info(
+              "Directory of referenced file "
+                  + referenced
+                  + " does not exist, watching "
+                  + candidate
+                  + " until it is created");
+        }
+        return candidate;
+      }
+      candidate = next;
+    }
+  }
+
+  /// Registers `directory`, replacing an older key of it.
+  ///
+  /// Registered on every attempt, not only when the key is missing or invalid: a directory
+  /// deleted and created again keeps a valid key for the deleted one until the watch service
+  /// processes the deletion, asynchronously. Registering returns the same key for the same
+  /// directory and a new one for a new directory.
+  private void register(Path directory) throws IOException {
+    WatchKey key = directory.register(watchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE);
+    WatchKey replaced = watchKeys.put(directory, key);
+    if (replaced != null && replaced != key) {
+      replaced.cancel();
+    }
   }
 
   /// The directories registered with the watch service, for tests
