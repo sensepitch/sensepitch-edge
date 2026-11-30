@@ -175,8 +175,6 @@ done or merged. Items after item 3 build on its deployment check on a local kind
     read counts in `sensepitch_known_crawlers_rejected_total`. The deflector counts the requests
     of crawler addresses in `sensepitch_crawler_requests_total`.
   - Open steps, each leaves the edge working:
-    - [ ] Double check against code anitpatterns and IP lookup is done only once per connection 
-      in the crawler database and in the maxmind database
     - [ ] delivery in the chart, the same mechanism as the IP database (item 13)
       - BLOCKED: needs the init container and sidecar downloader of Kubernetes item 13.
 - [ ] restrict admissions per solved challenge; see the
@@ -200,9 +198,13 @@ done or merged. Items after item 3 build on its deployment check on a local kind
   values are marked `[ ]` there and settled when the step starts.
   - Entries 3 and 5: bound a slow upload. `receiveBodyTimeoutSeconds` on by default, and a minimum
     receive body rate of 500 bytes/s after 20 s, phase `receive_body_rate`.
+    - BLOCKED (entry 3): the default value is not decided (the draft says only "e.g. 300 s").
   - Entries 6 and 7: an optional `maxRequestBodyBytes`, then refuse a body in `GET`, `HEAD` and
     `DELETE`.
+    - BLOCKED (entry 7): the answer is not decided, 400 with outcome `completed` or 413 with
+      `request_too_large`, see the draft's entry 7.
   - Entry 8: slow read. First a test that reproduces it, then a bound for sending.
+    - BLOCKED (send bound only): the policy, default and definition of send progress are open.
 
 - [ ] QUIC support, HTTP/3 to the clients
   - The [benchmark](performance-test/benchmark/README.md) can measure it: `shb` speaks HTTP/3.

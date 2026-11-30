@@ -6,7 +6,6 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.util.AttributeKey;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
 
@@ -46,7 +45,6 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
       AttributeKey.valueOf(IpTraitsHandler.class, "ipTraits");
 
   private final IpTraitsLookup ipTraitsLookup;
-  private IpTraits ipTraits;
 
   /// @param ipTraitsLookup the lookup captured when this connection's pipeline is created
   public IpTraitsHandler(IpTraitsLookup ipTraitsLookup) {
@@ -64,10 +62,9 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
 
   @Override
   public void channelActive(ChannelHandlerContext ctx) throws Exception {
-    if (ctx.channel().remoteAddress() instanceof InetSocketAddress) {
-      InetAddress address = ((InetSocketAddress) ctx.channel().remoteAddress()).getAddress();
-      ipTraits = ipTraitsLookup.lookup(address);
-      ctx.channel().attr(IP_TRAITS).set(ipTraits);
+    Channel channel = ctx.channel();
+    if (channel.remoteAddress() instanceof InetSocketAddress remote) {
+      channel.attr(IP_TRAITS).set(ipTraitsLookup.lookup(remote.getAddress()));
     }
     super.channelActive(ctx);
   }
@@ -77,9 +74,7 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
     if (msg instanceof HttpRequest request) {
       HttpHeaders headers = request.headers();
       OWNED_HEADERS.forEach(headers::remove);
-      if (ipTraits != null) {
-        setHeaders(headers, ipTraits);
-      }
+      setHeaders(headers, ipTraits(ctx.channel()));
     }
     super.channelRead(ctx, msg);
   }

@@ -32,7 +32,11 @@ public class IpTraitsHandlerTest {
           lookedUp.add(address);
           lookup.collect(builder, address);
         };
-    return new EmbeddedChannel(new IpTraitsHandler(IpTraitsLookup.fromCollector(recording))) {
+    return channel(remote, IpTraitsLookup.fromCollector(recording));
+  }
+
+  EmbeddedChannel channel(SocketAddress remote, IpTraitsLookup lookup) {
+    return new EmbeddedChannel(new IpTraitsHandler(lookup)) {
       @Override
       protected SocketAddress remoteAddress0() {
         return remote;
@@ -91,11 +95,31 @@ public class IpTraitsHandlerTest {
   /// Looked up once per connection, not per request.
   @Test
   public void lookupOncePerConnection() {
-    EmbeddedChannel channel = channel(CLIENT, (builder, address) -> builder.isoCountry("DE"));
-    read(channel, request());
-    HttpRequest second = read(channel, request());
-    assertThat(second.headers().get(IpTraitsHandler.COUNTRY_HEADER)).isEqualTo("DE");
-    assertThat(lookedUp).hasSize(1);
+    var databaseAddresses = new ArrayList<InetAddress>();
+    var crawlerAddresses = new ArrayList<InetAddress>();
+    var lookup =
+        new CombinedIpTraitsLookup(
+            List.of(
+                (builder, address) -> {
+                  databaseAddresses.add(address);
+                  builder.isoCountry("DE");
+                }),
+            new ProxyMetrics(),
+            address -> {
+              crawlerAddresses.add(address);
+              return BOT;
+            });
+    for (int connections = 1; connections <= 2; connections++) {
+      EmbeddedChannel channel = channel(CLIENT, lookup);
+      for (int requests = 0; requests < 2; requests++) {
+        HttpRequest forwarded = read(channel, forged());
+        assertThat(ownedHeaders(forwarded))
+            .containsExactly("DE", "test", "bot", "1", "search-engine-crawler, ai-crawler");
+        assertThat(databaseAddresses).hasSize(connections).containsOnly(CLIENT.getAddress());
+        assertThat(crawlerAddresses).hasSize(connections).containsOnly(CLIENT.getAddress());
+      }
+      channel.finishAndReleaseAll();
+    }
   }
 
   /// Without an IP address nothing is looked up, the connection has no traits
