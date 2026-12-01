@@ -84,11 +84,6 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   such hosts as `missing` in the `Certificates loaded:` startup line and the reload changes.
   Operators, low importance, the warning names them today. From the
   `accept-known-host-without-certificate` turn, 2026-11-30.
-- Preserve request framing in `DownstreamHandler.stripHopByHopHeaders`. Removing framing headers
-  while forwarding the body can desynchronize a pooled upstream connection. Reject invalid
-  framing before forwarding, or preserve valid framing when stripping hop-by-hop headers. This
-  was inferred from the code. Security, upstream operators, high importance. From the
-  `switch-upstream-header-groups` turn, 2026-11-30.
 - `RecordConstructor`: a record component of a parameterized type other than `List` or `Map`
   (e.g. `Set<String>`) falls through to `construct((Class) type, ...)` and would fail with a
   `ClassCastException` instead of a message that names the unsupported type, and the refusal

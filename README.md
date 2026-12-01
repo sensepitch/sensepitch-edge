@@ -724,6 +724,16 @@ Before, these headers were named `X-Sensepitch-Ja4`, `X-Sensepitch-Ja4-Raw`,
 `X-Senseptich-Admission-Bypass` and `sensepitch-token`. `Sp-Traffic-Type` replaces
 `sensepitch-flavor` (`user`, `crawler`, `deflect`).
 
+The hop-by-hop headers of the client (`Connection`, the headers it names, `Keep-Alive`,
+`Proxy-Connection`, `TE`, `Trailer`, `Upgrade`) are not sent to the upstream, and those of the
+upstream not to the client. A `Connection` option that names `Content-Length`,
+`Transfer-Encoding` or `Host` is ignored, the header is kept.
+
+Fixed on 2026-12-01: before, such an option removed the header while the body was still
+forwarded, so the upstream read the body of a request as a request of its own on the pooled
+connection (request smuggling), and a client could not tell where the body of a response ended.
+Nothing to migrate.
+
 ## Headers sent to the client
 
 Every HTTPS response carries `Strict-Transport-Security: max-age=31536000` (one year, without

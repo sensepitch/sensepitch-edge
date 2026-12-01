@@ -70,6 +70,25 @@ class DownstreamHeadersBDDTest {
         .then_header_values_are("Transfer-Encoding", "chunked");
   }
 
+  /// A connection option that names a framing header or `Host` is ignored: a sender must not list
+  /// them (RFC 9110, section 7.6.1), and without its framing the body of the response could not
+  /// be told from the next response on the client connection
+  @Test
+  void framingHeadersNamedAsConnectionOptionsAreKept() {
+    new Steps()
+        .given_response_header("Connection", "content-length, Transfer-Encoding, HOST, X-Private")
+        .given_response_header("Content-Length", "3")
+        .given_response_header("Transfer-Encoding", "chunked")
+        .given_response_header("Host", "example.com")
+        .given_response_header("X-Private", "private")
+        .when_response_is_forwarded()
+        .then_header_is_absent("Connection")
+        .then_header_is_absent("X-Private")
+        .then_header_values_are("Content-Length", "3")
+        .then_header_values_are("Transfer-Encoding", "chunked")
+        .then_header_values_are("Host", "example.com");
+  }
+
   public static class Steps {
 
     private final HttpResponse response =

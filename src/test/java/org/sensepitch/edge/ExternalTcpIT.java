@@ -11,6 +11,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.netty.util.concurrent.EventExecutor;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -35,6 +37,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /// Boots the proxy on a real TCP port with TLS.
 ///
@@ -52,10 +56,13 @@ class ExternalTcpIT {
 
   @RegisterExtension LogCapture logs = LogCapture.ofAllThreads();
 
-  /// Plain HTTP upstream, records the `traceparent` header of each request it receives
+  /// Plain HTTP upstream, records the `traceparent` header of each request it receives, and the
+  /// request as `method path body`
   private HttpServer upstream;
 
   private final BlockingQueue<String> upstreamTraceparents = new LinkedBlockingQueue<>();
+
+  private final BlockingQueue<String> upstreamRequests = new LinkedBlockingQueue<>();
 
   @BeforeEach
   void startProxy() throws Exception {
@@ -65,6 +72,13 @@ class ExternalTcpIT {
         exchange -> {
           String traceparent = exchange.getRequestHeaders().getFirst(TraceContext.TRACEPARENT);
           upstreamTraceparents.add(traceparent != null ? traceparent : "missing");
+          upstreamRequests.add(
+              exchange.getRequestMethod()
+                  + " "
+                  + exchange.getRequestURI()
+                  + " "
+                  + new String(
+                      exchange.getRequestBody().readAllBytes(), StandardCharsets.US_ASCII));
           byte[] body = "from upstream".getBytes(StandardCharsets.US_ASCII);
           exchange.sendResponseHeaders(200, body.length);
           exchange.getResponseBody().write(body);
@@ -226,6 +240,59 @@ class ExternalTcpIT {
         .isEqualTo("sites.upstream.com.upstream");
     assertThat(record.get("sensepitch.upstream.target").asText())
         .isEqualTo("127.0.0.1:" + upstream.getAddress().getPort());
+  }
+
+  /// A client that names the framing header of its body as a connection option cannot make the
+  /// edge drop it: the upstream reads the body as the body of the request, not as a request of
+  /// its own on the pooled connection, and the next request of the client is the next one the
+  /// upstream sees, see [DownstreamHandler#stripHopByHopHeaders]
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(strings = {"Content-Length", "Transfer-Encoding"})
+  void framingHeaderNamedInConnectionIsKept(String framing) throws Exception {
+    String smuggled = "GET /smuggled HTTP/1.1\r\nHost: upstream.com\r\n\r\n";
+    String body =
+        framing.equals("Content-Length")
+            ? "Content-Length: " + smuggled.length() + "\r\n\r\n" + smuggled
+            : "Transfer-Encoding: chunked\r\n\r\n"
+                + Integer.toHexString(smuggled.length())
+                + "\r\n"
+                + smuggled
+                + "\r\n0\r\n\r\n";
+    try (SSLSocket socket = tlsSocket()) {
+      socket.startHandshake();
+      OutputStream out = socket.getOutputStream();
+      out.write(
+          ("POST /submit HTTP/1.1\r\nHost: upstream.com\r\nConnection: " + framing + "\r\n" + body)
+              .getBytes(StandardCharsets.US_ASCII));
+      out.flush();
+      assertThat(readResponse(socket)).startsWith("HTTP/1.1 200");
+      out.write(
+          "GET /next HTTP/1.1\r\nHost: upstream.com\r\nConnection: close\r\n\r\n"
+              .getBytes(StandardCharsets.US_ASCII));
+      out.flush();
+      assertThat(new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII))
+          .startsWith("HTTP/1.1 200");
+    }
+    assertThat(upstreamRequests.poll(EVENT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        .isEqualTo("POST /submit " + smuggled);
+    assertThat(upstreamRequests.poll(EVENT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        .isEqualTo("GET /next ");
+    assertThat(upstreamRequests).isEmpty();
+  }
+
+  /// Reads one response of the upstream, whose body is `from upstream`, and leaves the connection
+  /// open for the next request
+  private static String readResponse(SSLSocket socket) throws IOException {
+    InputStream in = socket.getInputStream();
+    StringBuilder response = new StringBuilder();
+    while (!response.toString().endsWith("from upstream")) {
+      int b = in.read();
+      if (b < 0) {
+        break;
+      }
+      response.append((char) b);
+    }
+    return response.toString();
   }
 
   /// The record is written when the response is sent, which can be after the client read it

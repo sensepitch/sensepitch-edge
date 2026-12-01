@@ -105,6 +105,17 @@ class UpstreamReuseBDDTest {
     }
   }
 
+  /// A client that names the length of its body as a connection option still sends the length
+  /// upstream, see [ExternalTcpIT#framingHeaderNamedInConnectionIsKept(String)]
+  @Test
+  void contentLengthNamedAsConnectionOptionIsForwarded() {
+    try (Steps steps = new Steps()) {
+      steps
+          .when_the_client_sends_a_post_with_connection_option("Content-Length")
+          .then_the_upstream_received_content_length(6);
+    }
+  }
+
   // retry after a pooled connection failed
 
   @Test
@@ -413,6 +424,14 @@ class UpstreamReuseBDDTest {
     }
 
     @Step
+    Steps when_the_client_sends_a_post_with_connection_option(String option) {
+      HttpRequest request = post();
+      request.headers().set(HttpHeaderNames.CONNECTION, option);
+      return fromClient(
+          request, new DefaultHttpContent(body()), new DefaultLastHttpContent(body()));
+    }
+
+    @Step
     Steps when_the_client_sends_a_post_with_a_body() {
       return fromClient(post(), new DefaultHttpContent(body()), LastHttpContent.EMPTY_LAST_CONTENT);
     }
@@ -581,6 +600,14 @@ class UpstreamReuseBDDTest {
       assertThat(sent.headers().contains(LegacyHeaderNames.KEEP_ALIVE)).isFalse();
       assertThat(sent.headers().contains(LegacyHeaderNames.PROXY_CONNECTION)).isFalse();
       assertThat(sent.headers().get(HttpHeaderNames.ACCEPT)).isEqualTo("text/html");
+      return this;
+    }
+
+    @Step
+    Steps then_the_upstream_received_content_length(int length) {
+      HttpRequest sent = upstream.current.readOutbound();
+      assertThat(sent.headers().contains(HttpHeaderNames.CONNECTION)).isFalse();
+      assertThat(sent.headers().getInt(HttpHeaderNames.CONTENT_LENGTH)).isEqualTo(length);
       return this;
     }
 

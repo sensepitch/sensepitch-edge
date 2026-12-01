@@ -549,12 +549,17 @@ public class DownstreamHandler extends ChannelDuplexHandler {
   /// apply to the other, e.g. a client's `Connection: close` must not end a pooled upstream
   /// connection. Transfer-Encoding stays so the HTTP codec of the other side can frame the decoded
   /// content as chunks.
+  ///
+  /// A `Connection` option that names `Content-Length`, `Transfer-Encoding` or `Host` is ignored:
+  /// a sender must not list them (RFC 9110, section 7.6.1), and the content is forwarded either
+  /// way: without its framing the other side cannot tell where the body ends, a pooled upstream
+  /// connection reads it as a request of its own.
   static void stripHopByHopHeaders(HttpHeaders headers) {
     // Read all Connection fields before removing any: Connection can name itself or another field.
     for (String connection : headers.getAll(HttpHeaderNames.CONNECTION)) {
       for (String option : connection.split(",")) {
         String name = option.trim();
-        if (!name.isEmpty()) {
+        if (!name.isEmpty() && !isKeptConnectionOption(name)) {
           headers.remove(name);
         }
       }
@@ -565,6 +570,14 @@ public class DownstreamHandler extends ChannelDuplexHandler {
     headers.remove(HttpHeaderNames.TE);
     headers.remove(HttpHeaderNames.TRAILER);
     headers.remove(HttpHeaderNames.UPGRADE);
+  }
+
+  /// Whether a header named as a `Connection` option frames the message or names its target, so it
+  /// is kept, see [#stripHopByHopHeaders]
+  private static boolean isKeptConnectionOption(String name) {
+    return HttpHeaderNames.CONTENT_LENGTH.contentEqualsIgnoreCase(name)
+        || HttpHeaderNames.TRANSFER_ENCODING.contentEqualsIgnoreCase(name)
+        || HttpHeaderNames.HOST.contentEqualsIgnoreCase(name);
   }
 
   /// Drops the upstream of the active exchange, the [ExceptionHandler] further down ends it. An

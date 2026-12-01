@@ -185,6 +185,11 @@ Before, only the response lost its hop-by-hop headers. With pooling a client's `
 would end the pooled connection, and RFC 9110, section 7.6.1, requires a proxy to remove them
 anyway. `DownstreamHandler.stripHopByHopHeaders` serves both directions.
 
+A `Connection` option that names `Content-Length`, `Transfer-Encoding` or `Host` is ignored, the
+header is kept: section 7.6.1 forbids a sender to list them, and the body is forwarded either way,
+so a removed framing header would let the upstream read the body as the next request on the pooled
+connection. Implemented on 2026-12-01; before, the option removed the header.
+
 ### Retry of idempotent requests without a body on a stale connection
 
 The upstream may close an idle connection just as the edge sends a request on it. If a connection
