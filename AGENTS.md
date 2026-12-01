@@ -76,8 +76,9 @@ Sensepitch Edge is a low-latency, public-facing reverse proxy on Java 25 and Net
   Before a commit run the full `./mvnw verify`.
 - `./mvnw verify -Dexcessive` (profile `excessive`) also runs the tests tagged
   `@Tag("excessive")`: measurements of the JVM rather than of our code (allocation, timing), load
-  sensitive, run nightly (`.github/workflows/nightly.yml`). Run them when changing performance
-  sensitive JVM behaviour, not for ordinary edits.
+  sensitive, and the OCI image smoke test `OciImageIT`, for which the profile builds the image
+  (needs Docker); run nightly (`.github/workflows/nightly.yml`). Run them when changing
+  performance sensitive JVM behaviour or the image, not for ordinary edits.
   Such a test must add no coverage of its own; port a missing scenario to a unit test first.
 - `.github/workflows/flaky-tests.yml` runs `./mvnw clean verify` in parallel multiple times 
   to detect flaky tests.

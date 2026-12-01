@@ -824,26 +824,6 @@
 
   <profiles>
     <profile>
-      <id>oci-image</id>
-      <properties>
-        <ociImage>sensepitch-edge:oci-smoke</ociImage>
-      </properties>
-      <build>
-        <plugins>
-          <plugin>
-            <groupId>org.apache.maven.plugins</groupId>
-            <artifactId>maven-failsafe-plugin</artifactId>
-            <configuration>
-              <systemPropertyVariables>
-                <ociImage.enabled>true</ociImage.enabled>
-                <ociImage>${ociImage}</ociImage>
-              </systemPropertyVariables>
-            </configuration>
-          </plugin>
-        </plugins>
-      </build>
-    </profile>
-    <profile>
       <!-- ./mvnw verify -Dfast: compiles, runs all unit and integration tests and builds the fat
            JAR, but leaves out what is not needed to see whether the code works: coverage
            (agent, report and floor), the Javadoc build with its delombok, and the format check.
@@ -864,7 +844,9 @@
     </profile>
     <profile>
       <!-- ./mvnw verify -Dexcessive: also runs the tests tagged "excessive", see
-           test.excludedGroups. Nightly and for performance work, combines with -Dfast -->
+           test.excludedGroups. Nightly and for performance work, combines with -Dfast.
+           Builds the OCI image of OciImageIT from the shaded JAR of this build, so it needs
+           Docker -->
       <id>excessive</id>
       <activation>
         <property>
@@ -873,7 +855,45 @@
       </activation>
       <properties>
         <test.excludedGroups></test.excludedGroups>
+        <ociImage>sensepitch-edge:oci-smoke</ociImage>
       </properties>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>exec-maven-plugin</artifactId>
+            <executions>
+              <execution>
+                <!-- after shade (package), before failsafe runs OciImageIT -->
+                <id>oci-image-build</id>
+                <phase>pre-integration-test</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <executable>docker</executable>
+                  <arguments>
+                    <argument>build</argument>
+                    <argument>--quiet</argument>
+                    <argument>--tag</argument>
+                    <argument>${ociImage}</argument>
+                    <argument>${project.basedir}</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-failsafe-plugin</artifactId>
+            <configuration>
+              <systemPropertyVariables>
+                <ociImage>${ociImage}</ociImage>
+              </systemPropertyVariables>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
     </profile>
     <profile>
       <!-- ./mvnw test -Dserenity.reports: Serenity records the tests in target/serenity-reports -->

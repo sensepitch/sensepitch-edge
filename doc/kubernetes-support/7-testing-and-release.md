@@ -22,19 +22,20 @@
 
 ## When a cluster is needed
 
-TODO item 3 is the first cluster gate. Its script deploys the standalone chart to a disposable
-local single-node kind cluster using the locally built image; a CI job running the same script
-on a GitHub-hosted Ubuntu runner follows later.
-The open Kubernetes items that follow item 3 start after that deployment check passes.
+The first cluster gate is [charts/kind-deployment-test.sh](../../charts/kind-deployment-test.sh): it
+deploys the standalone chart to a disposable local single-node kind cluster using the locally built
+image. The `test-chart` job of [ci.yml](../../.github/workflows/ci.yml) runs the same script on a
+GitHub-hosted Ubuntu runner for every push and pull request. The open Kubernetes items build on that
+deployment check.
 
 | Stage | Tool | Cluster |
 |---|---|---|
 | Java edge, converter, listeners, PROXY protocol | `EmbeddedChannel`, JSON fixtures | no |
-| OCI image | `OciImageIT` with Docker | no |
+| OCI image | `OciImageIT` with Docker, nightly (`-Dexcessive`) | no |
 | Manifests and Helm chart | `helm template` and `kubeconform`, offline schema check | no |
 | Controller reconcilers, provisioner golden files | envtest: kube-apiserver and etcd inside `go test`, no nodes | no |
 | Snapshot distribution, optional | envtest, a local edge JVM, hand-written EndpointSlices pointing to a local backend | no |
-| Standalone edge deployment (TODO item 3) | single-node kind, Helm, locally loaded image | yes |
+| Standalone edge deployment (`charts/kind-deployment-test.sh`) | single-node kind, Helm, locally loaded image | yes |
 | Gateway API routing (development order items 5 and 6) | same kind setup with Gateway API CRDs and controller | yes |
 | Dedicated fleets, conformance, parity, recovery, exposure matrix (item 7 on) | kind with cloud-provider-kind | yes |
 

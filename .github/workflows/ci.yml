@@ -243,6 +243,60 @@ jobs:
           echo "- \`$IMAGE@$DIGEST\`"
         } >> "$GITHUB_STEP_SUMMARY"
 
+  # The standalone Helm chart on a disposable kind cluster: charts/kind-deployment-test.sh with the
+  # JAR the build job verified, on every push and pull request, since an edge change can break the
+  # startup, readiness, certificate reload or shutdown it checks. The runner's own kind (0.33 on
+  # image 20261122) fails the script's version pin, and its kubectl (1.37) is more than one minor
+  # version from the 1.34 cluster, kubectl's supported skew; kubeconform is not installed. So the
+  # three are installed at pinned versions and verified by SHA-256. Helm is the runner's 3.x,
+  # covering the Helm 3 the chart README supports; Docker is the runner's.
+  test-chart:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      KIND_VERSION: v0.30.0
+      KIND_SHA256: 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
+      KUBECTL_VERSION: v1.34.13
+      KUBECTL_SHA256: b4bb494e9466a7a94bb851414548bc0d3e2f8da90757e6eccc3371e648648591
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+
+    - name: Download the verified JAR
+      uses: actions/download-artifact@v8
+      with:
+        name: sensepitch-edge-with-dependencies.jar
+        path: target
+
+    - name: Install kind, kubectl and kubeconform
+      run: |
+        bin="$RUNNER_TEMP/bin"
+        mkdir -p "$bin"
+        cd "$RUNNER_TEMP"
+        curl -fsSL -o kind \
+          "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+        curl -fsSL -o kubectl "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+        curl -fsSL -o kubeconform.tar.gz \
+          "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+        sha256sum --check --strict <<EOF
+        $KIND_SHA256  kind
+        $KUBECTL_SHA256  kubectl
+        $KUBECONFORM_SHA256  kubeconform.tar.gz
+        EOF
+        tar -xzf kubeconform.tar.gz -C "$bin" kubeconform
+        install -m 0755 kind kubectl "$bin/"
+        echo "$bin" >> "$GITHUB_PATH"
+
+    - name: Deploy the chart on kind and verify it
+      run: charts/kind-deployment-test.sh
+
   # Coverage badges for the README, kept on the branch "badges" so main gets no generated commits.
   # The only job with write access to the repository, and only for pushes to main.
   badges:

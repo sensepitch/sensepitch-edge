@@ -55,12 +55,15 @@ The switches, all in the [`pom.xml`](../../pom.xml):
 
 ## Design decisions
 
-### Run the OCI smoke test only with the image profile
+### Run the OCI smoke test with the excessive tests
 
-`OciImageIT` uses Docker to run an existing image when Maven runs with `-Poci-image`.
-Building the image is a separate step, so the standard Maven gate needs neither Docker nor
-container image downloads. An explicitly enabled smoke test fails when the local image cannot
-start.
+`OciImageIT` runs the image through Docker and is tagged `excessive` (see "Excessive tests run
+nightly"): the standard Maven gate needs neither Docker nor container image downloads, the nightly
+build runs it. The `excessive` profile builds the image from the shaded JAR of the same build in
+`pre-integration-test`, so it always tests the code of that build; before 2026-12-01 a separate
+`oci-image` profile tested an image built beforehand by hand, and the test showed as skipped in
+every other run. It is not a JVM measurement like the other excessive tests, but shares their
+reason to stay out of the gate: it needs Docker and adds no coverage.
 
 ### Test classes run concurrently in one JVM
 

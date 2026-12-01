@@ -3,8 +3,8 @@
 Covers the `Dockerfile` at the repository root, the `.dockerignore` next to it, the
 `DockerfileTest` that validates their structure, and the
 `image` job of the [CI workflow](../../.github/workflows/ci.yml). The document records
-why the image is built the way it is. `README.md` explains how to run the edge. The Helm chart of
-TODO.md item 3 deploys the image on Kubernetes.
+why the image is built the way it is. `README.md` explains how to run the edge. The
+[Helm chart](../../charts/sensepitch-edge/README.md) deploys the image on Kubernetes.
 
 ## Purpose and scope
 

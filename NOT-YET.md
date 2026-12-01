@@ -37,8 +37,9 @@ from the standalone chart. The numbers continue those of the Kubernetes section 
   Go controller
   - P2: start once 1-4 are done; the converter shows early whether the model covers production.
     Gateway API hostnames use wildcards, see the `SiteSelector` entry under Ingress.
-- [ ] 8. extend the kind environment from item 3 with pinned Gateway API standard-channel CRDs,
-  the controller image, an echo backend, and cloud-provider-kind for LoadBalancer Services.
+- [ ] 8. extend the kind environment of `charts/kind-deployment-test.sh` with pinned Gateway API
+  standard-channel CRDs, the controller image, an echo backend, and cloud-provider-kind for
+  LoadBalancer Services.
   See `6-phases.md` "Development order" item 5 and
   `7-testing-and-release.md`.
   - P2: needed before the end-to-end routing test of item 7.

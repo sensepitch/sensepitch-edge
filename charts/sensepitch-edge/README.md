@@ -1,9 +1,8 @@
 # Sensepitch Edge Helm chart
 
-This chart runs a standalone Sensepitch Edge fleet from one `config.yml`. It is the packaging
-step for TODO.md item 3: it creates a Deployment, Service, PodDisruptionBudget, a ConfigMap for
-the configuration, and mounts Secrets for sensitive files. It does not install the Gateway API
-controller or any Gateway API resources.
+This chart runs a standalone Sensepitch Edge fleet from one `config.yml`. It creates a
+Deployment, Service, PodDisruptionBudget, a ConfigMap for the configuration, and mounts Secrets
+for sensitive files. It does not install the Gateway API controller or any Gateway API resources.
 
 The chart is deliberately small. It assumes the image runs the shaded JAR with the configuration
 file as its only argument. CI publishes that image to `ghcr.io/sensepitch/sensepitch-edge`, see
@@ -189,6 +188,31 @@ The render fails as intended when the shutdown margin is too small:
 helm template edge charts/sensepitch-edge \
   --set terminationGracePeriodSeconds=10
 ````
+
+[kind-deployment-test.sh](../kind-deployment-test.sh) runs these checks, validates the rendered
+manifests with `kubeconform` against the schemas in
+[kubeconform-schemas](../kubeconform-schemas/README.md), offline, and then deploys the chart to a
+disposable single-node kind cluster: image built from the JAR in `target/` (run `./mvnw verify`
+first), readiness, HTTPS through the Service from a pod in the cluster, rotation of the TLS Secret
+without a restart, and the graceful shutdown of a deleted pod within
+`terminationGracePeriodSeconds`. The script's header lists the tools it needs; it pins the kind
+version and the node image.
+
+````
+charts/kind-deployment-test.sh
+````
+
+The `test-chart` job of the [CI workflow](../../.github/workflows/ci.yml) runs it for every push and
+pull request, with the JAR the build job verified.
+
+`--update-schemas` downloads the schemas again from the commits the script pins and exits; a kind
+the chart starts to render needs its schema added to the script's lists first, the validation
+fails without it.
+
+Measured on 2026-12-01 on a Linux workstation (kind v0.30.0, Kubernetes 1.34.0): the whole script
+took about 2 minutes in each of two runs. The pods reloaded the rotated Secret 65 to 79 seconds
+after its update, the delay of the kubelet's periodic pod sync. A deleted pod completed its shutdown
+in 5 seconds, the `shutdownAcceptGraceMillis` default, and was gone after 6.
 
 ## Values
 

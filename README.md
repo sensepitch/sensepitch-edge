@@ -1477,17 +1477,17 @@ and `v*` tags, from the JAR the CI build verified. Images are tagged with the ve
 `0.1-20261112.153045-dbe0c1a`; `main` follows the newest build of `main`, `latest` the newest
 release.
 
-To smoke-test a local image through Docker:
+The image is smoke-tested by `OciImageIT`, one of the tests the nightly build adds with
+`-Dexcessive`: the profile builds the image `sensepitch-edge:oci-smoke` from the JAR of the same
+build and checks that the container starts, serves HTTPS and stops on `SIGTERM`.
 
 ```bash
-./mvnw clean package -DskipTests
-docker build -t sensepitch-edge:oci-smoke .
-./mvnw verify -Poci-image
+./mvnw clean verify -Dexcessive
 ```
 
-The profile uses the existing image and requires Docker access, Bash, and curl. Set
-`-DociImage=<local-image-tag>` to test a different image. The standard Maven gate skips this
-test. With the profile enabled, failure to start the container fails the build.
+It requires Docker access, Bash, and curl. The standard Maven gate skips this test and needs no
+Docker. Changed on 2026-12-01: the `oci-image` profile (`-Poci-image`, which tested an image built
+beforehand) is removed; `-Dexcessive` builds the image itself.
 
 ## Plain HTTP redirect
 

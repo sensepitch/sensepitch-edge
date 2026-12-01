@@ -41,29 +41,14 @@ so `bypass.remotes` and the IP traits keep working without PROXY protocol. The e
 `config.yml` from the [standalone chart](charts/sensepitch-edge/README.md); the Gateway API
 controller (Kubernetes items 6 to 8, milestones M1 to M3) is in [NOT-YET.md](NOT-YET.md).
 
-The numbers are kept from the earlier plan, other documents refer to them; missing numbers are
-done or merged. Items after item 3 build on its deployment check on a local kind cluster. The
-decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
+The numbers are kept from the earlier plan, other documents refer to them; missing numbers are done
+or merged. The items build on the deployment test of the standalone chart on a kind cluster,
+[charts/kind-deployment-test.sh](charts/kind-deployment-test.sh), which the `test-chart` job of
+[ci.yml](.github/workflows/ci.yml) runs on every push and pull request. The decisions of the items
+are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
 
-- [ ] 3. manifests or a minimal Helm chart for a standalone edge: Deployment with probes and
-  `terminationGracePeriodSeconds` above `shutdownTimeoutMillis`, Service, PodDisruptionBudget,
-  config from a ConfigMap, secrets from Secrets, scrape annotations or ServiceMonitor
-  - P1: production on Kubernetes; the node ingress mode is item 9.
-  - The standalone chart is in [charts/sensepitch-edge](charts/sensepitch-edge/README.md).
-  - Completion requires `helm template` and `kubeconform` validation plus a passing deployment
-    test on a local kind cluster, run by a script. Create a disposable single-node kind
-    cluster with pinned kind and node image versions. Build the edge image once, load it with
-    `kind load docker-image`, and install the chart with `helm upgrade --install --wait` and
-    `image.pullPolicy=Never`.
-  - Verify pod readiness and HTTPS through the Service. Rotate a mounted Secret and verify the
-    running edge uses the new value. Terminate a pod and verify graceful shutdown within
-    `terminationGracePeriodSeconds`.
-  - Later, not part of completion: run the same script in GitHub Actions on a hosted Ubuntu
-    runner.
-  - BLOCKED: `helm` and `kubeconform` are not provided by the toolshed (kind and Docker are).
 - [ ] 9. node ingress mode in the chart: DaemonSet on labelled ingress nodes, ports 80 and 443 on
   the node addresses.
-  - BLOCKED: requires the passing local kind deployment check of item 3.
   - P1.
   - `hostPort` 80/443 to container ports 17080/17443, `maxSurge: 0`; verify on kind that
     `portmap` keeps the client address, and check whether the clients that matter (e.g. payment
@@ -85,17 +70,17 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
        wildcard from the directory of its suffix). When set, the default config uses
        `listen.letsEncrypt` with the mount path as `letsEncryptPrefix`; otherwise the single
        `tls.existingSecret` as today. No `subPath`, kubelet does not update it, so a renewal
-       arrives by kubelet's symlink swap and the file watcher reloads it, as item 3 verifies.
+       arrives by kubelet's symlink swap and the file watcher reloads it, as the kind deployment
+       test verifies for `tls.existingSecret`.
        The sources may now be `optional`: the edge starts without a host's files, that host
        gets the default certificate and is counted in `sensepitch_tls_hosts_without_certificate`.
-       - Chart validation needs `helm` and `kubeconform`. The kind check needs item 3.
     3. The operator creates the `Certificate`s and the `Issuer` with the DNS-01 solver, the chart
        does not (no cert-manager CRD dependency); an example in the chart README (item 15).
-    4. Verify on kind, extending item 3's script: cert-manager with a self-signed CA
-       `ClusterIssuer`, two `Certificate`s (one a wildcard), the chart with `tls.hostSecrets`;
-       HTTPS serves both certificates, and after `cmctl renew` of one the new certificate
-       without restart. The DNS-01 exchange is cert-manager's, checked once against Let's
-       Encrypt staging with the production provider, not on kind.
+    4. Verify on kind, extending `charts/kind-deployment-test.sh`: cert-manager with a
+       self-signed CA `ClusterIssuer`, two `Certificate`s (one a wildcard), the chart with
+       `tls.hostSecrets`; HTTPS serves both certificates, and after `cmctl renew` of one the new
+       certificate without restart. The DNS-01 exchange is cert-manager's, checked once against
+       Let's Encrypt staging with the production provider, not on kind.
 - [ ] 13. IP database on the pods: production reads the IPinfo database (`ipLookup.ipInfoPath`).
   - P1.
   - An init container plus a native sidecar (`restartPolicy: Always`) download into a shared

@@ -6,12 +6,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
-/// Exercises the built OCI image through Docker when the oci-image Maven profile is enabled.
-@EnabledIfSystemProperty(named = "ociImage.enabled", matches = "true")
+/// Exercises the OCI image through Docker: the container starts, serves HTTPS, and stops on
+/// `SIGTERM`, see `src/test/resources/oci-smoke.sh`.
+///
+/// Tagged `excessive`, so it runs only nightly and with `-Dexcessive`, whose profile builds the
+/// image (system property `ociImage`) from the JAR of the same build before the integration tests:
+/// the gate needs no Docker. It adds no coverage, the edge runs in the container without the
+/// JaCoCo agent.
+@Tag("excessive")
 class OciImageIT {
 
   /// Bounds the whole smoke script: the container starts, serves traffic and stops on

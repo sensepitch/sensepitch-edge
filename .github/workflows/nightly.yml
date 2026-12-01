@@ -1,7 +1,8 @@
 name: Nightly
 
 # The full gate plus the tests tagged "excessive" (-Dexcessive, see test.excludedGroups in
-# pom.xml): measurements of the JVM rather than of our code, too load sensitive for every push.
+# pom.xml): measurements of the JVM rather than of our code, too load sensitive for every push,
+# and the OCI image smoke test, whose image the profile builds with the runner's Docker.
 on:
   schedule:
     # 21:47 Singapore time (UTC+8, no daylight saving time) is 13:47 UTC, so the result is in

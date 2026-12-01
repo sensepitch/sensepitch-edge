@@ -116,7 +116,8 @@ description above is the state before.
 
 ## Limitations
 
-- Nothing of the cluster setup has run yet; item 3's kind deployment check comes first.
+- Nothing of the node ingress setup has run yet; the standalone chart passes its kind deployment
+  test ([charts/kind-deployment-test.sh](../../charts/kind-deployment-test.sh)), item 9 extends it.
 - DNS spreading has no health check: a failed node stays in DNS until it is unlabelled or
   external-dns drops it, and clients keep it for the TTL.
 - The external-dns node source and cert-manager's `cnameStrategy` are taken from their

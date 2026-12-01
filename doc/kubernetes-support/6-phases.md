@@ -83,10 +83,10 @@ Gateway API resources, and the Core conformance tests pass.
 
 ## Development order
 
-First complete TODO item 3. Deploy the standalone chart in a local single-node kind cluster
-and pass its probes, HTTPS, Secret rotation and shutdown checks; the same script runs in CI
-later.
-The open Kubernetes items that follow item 3 depend on this gate.
+The standalone gate: the standalone chart deploys in a local single-node kind cluster and passes its
+probes, HTTPS, Secret rotation and shutdown checks, run by
+[charts/kind-deployment-test.sh](../../charts/kind-deployment-test.sh), locally and in the
+`test-chart` job of CI. The open Kubernetes items depend on this gate.
 
 The table groups work by area. After the standalone gate, build in this order:
 
