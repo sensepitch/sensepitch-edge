@@ -3,14 +3,19 @@
 #
 # Settings from the environment, exported by bench.sh: BENCH_MODE, BENCH_RUN_DIR,
 # BENCH_UPSTREAM (address of nginx-static), BENCH_EDGE_JAR, BENCH_COMMIT, BENCH_EDGE_VERSION.
+# Optional, see README.md "Profiling": BENCH_ASYNC_PROFILER, and BENCH_PROXIES, BENCH_PROTOCOLS,
+# BENCH_SIZES, BENCH_LOGS, BENCH_CONNECTIONS, BENCH_REPEATS for a subset of the mode's matrix.
 
 BENCH_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PERF_DIR=$(cd "$BENCH_DIR/.." && pwd)
 BENCH_MODE=${BENCH_MODE:-quick}
 EDGE_PORT=17443
 EDGE_METRICS_PORT=9400
-# TIME_WAIT sockets below which a step starts, as in the 2026-11-27 runs
-TIME_WAIT_LIMIT=200
+# TIME_WAIT sockets below which a step starts. 200 in the runs of 2026-11-27, when every request
+# opened an upstream connection and the ephemeral ports (about 28 000) ran out; with the upstream
+# pools a step leaves about 250 behind (the edge's pool closed at its shutdown), so 2000 keeps the
+# distance to the ports' limit without waiting for those, see README.md
+TIME_WAIT_LIMIT=2000
 COMPOSE=(docker compose -f "$PERF_DIR/docker-compose.yml")
 
 # mode settings: the matrix and the times in seconds
@@ -28,6 +33,10 @@ case $BENCH_MODE in
     echo "unknown BENCH_MODE $BENCH_MODE, expected smoke, quick or diligent" >&2
     exit 1 ;;
 esac
+# a subset of the mode's matrix with the mode's times, e.g. for profiling
+PROXIES=${BENCH_PROXIES:-$PROXIES} PROTOCOLS=${BENCH_PROTOCOLS:-$PROTOCOLS}
+SIZES=${BENCH_SIZES:-$SIZES} LOGS=${BENCH_LOGS:-$LOGS}
+CONNECTIONS=${BENCH_CONNECTIONS:-$CONNECTIONS} REPEATS=${BENCH_REPEATS:-$REPEATS}
 
 # the steps of the mode, one per line: proxy protocol size log connections repeat; the order
 # varies the proxy fastest, so the three proxies of a variant are measured close in time, and the
@@ -96,7 +105,19 @@ start_proxy() { # raw-prefix proxy protocol log
         if [ "$log" = off ]; then export SENSEPITCH_EDGE_REQUEST_LOG_DISABLED=true; fi
         # QUIC on UDP, by default on the HTTPS port
         if [ "$protocol" = h3 ]; then export SENSEPITCH_EDGE_LISTEN_QUIC_ENABLE=true; fi
-        exec java -XX:+UseZGC --enable-native-access=ALL-UNNAMED -jar "$BENCH_EDGE_JAR"
+        # a fixed heap, so the results do not depend on the memory of the machine and the GC
+        # has work to do, see README.md
+        local java_options=(-XX:+UseZGC -Xms200m -Xmx200m --enable-native-access=ALL-UNNAMED)
+        # exact Java frames in the profile, not only those at safepoints; the native libraries
+        # (quiche, BoringSSL, epoll) kept on disk, Netty deletes them after loading by default,
+        # and async-profiler reads their symbols from the file; bench.sh removes them at the end
+        if [ -n "${BENCH_ASYNC_PROFILER:-}" ]; then
+          mkdir -p "$BENCH_RUN_DIR/native-libraries"
+          java_options+=(-XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints
+            -Dio.netty.native.deleteLibAfterLoading=false
+            "-Dio.netty.native.workdir=$BENCH_RUN_DIR/native-libraries")
+        fi
+        exec java "${java_options[@]}" -jar "$BENCH_EDGE_JAR"
       ) > "$raw.out" 2>&1 &
       PROXY_PIDS=$!
       wait_for_port 127.0.0.1 "$EDGE_PORT" 60 || return 1
@@ -175,12 +196,21 @@ bench_step() { # proxy protocol size log connections repeat
   measure_start=$(date +%s.%N)
   python3 "$BENCH_DIR/benchtool.py" sample "$raw.samples.jsonl" "$MEASURE" $PROXY_PIDS &
   sampler=$!
+  # the edge profiled during the measurement, see README.md "Profiling"
+  local profiler=""
+  if [ "$proxy" = edge ] && [ -n "${BENCH_ASYNC_PROFILER:-}" ]; then
+    asprof -d "$MEASURE" -e "$BENCH_ASYNC_PROFILER" \
+      -f "$raw.async-profiler-$BENCH_ASYNC_PROFILER.html" "$PROXY_PIDS" \
+      > "$raw.async-profiler.out" 2>&1 &
+    profiler=$!
+  fi
   shb "${shb_protocol[@]}" -c "$conns" -z "${MEASURE}s" -j "${PROXY_HOST[@]}" "$url" \
     > "$raw.shb.json" 2> "$raw.shb.err"
   local shb_status=$?
   local measure_end
   measure_end=$(date +%s.%N)
   wait "$sampler"
+  if [ -n "$profiler" ]; then wait "$profiler"; fi
   if [ "$proxy" = edge ]; then
     edge_after=$(date +%s.%N)
     scrape_edge > "$raw.edge-after.om"
@@ -216,6 +246,9 @@ labels = {
     "bench_commit": os.environ["BENCH_COMMIT"],
     "bench_edge_version": os.environ["BENCH_EDGE_VERSION"],
 }
+# the edge's numbers of a profiled step are not comparable with those of an unprofiled one
+if proxy == "edge" and os.environ.get("BENCH_ASYNC_PROFILER"):
+    labels["bench_async_profiler"] = os.environ["BENCH_ASYNC_PROFILER"]
 meta = {
     "labels": labels, "host": host,
     "step_start": float(step_start), "measure_start": float(measure_start),

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="knockout.sh" tests="7" failures="0" errors="0" skipped="0" time="211.915">
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 10kb off 100 1)" time="21.611">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 10kb off 100 1)" time="21.543">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 10kb off 100 2)" time="61.768">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 10kb off 100 2)" time="21.549">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 10kb off 100 3)" time="60.735">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 10kb off 100 3)" time="24.639">
+    </testcase>
+    <testcase classname="knockout-tests/90-summary.sh" name="knockout-tests/90-summary.sh" time="0.035">
+    </testcase>
+  </testsuite>
+</testsuites>

@@ -37,7 +37,8 @@ the median and the range.
 `knockout.sh` runs [`knockout-tests/`](knockout-tests/):
 
 - [`10-steps.suite.sh`](knockout-tests/10-steps.suite.sh) lists one test per step of the mode
-  and runs each: wait until fewer than 200 sockets are in `TIME_WAIT`, start a fresh proxy, warm
+  and runs each: wait until fewer than 2 000 sockets are in `TIME_WAIT` (200 before
+  2026-12-01, see `lib.sh`), start a fresh proxy, warm
   up with `shb`, measure with `shb -j` (closed loop: each connection sends as soon as the answer
   came) while sampling the machine and the proxy's processes once per second, scrape the edge's
   metrics before and after, stop the proxy. The `h3` steps run `shb --http3` for the warm-up
@@ -54,11 +55,17 @@ measure each other. The proxies run with their defaults for the number of thread
 edge runs on the host and is reached over loopback; both are local, the difference is not
 measured.
 
-The edge runs with `-XX:+UseZGC`, the protection on, the three files bypassed, and an upstream
+The edge runs with `-XX:+UseZGC` and a fixed heap of 200 MB (`-Xms200m -Xmx200m`, since
+2026-12-01; before, the JVM's default of a quarter of the machine's memory, so the GC hardly ever
+ran and the results depended on the machine), the protection on, the three files bypassed, and an upstream
 connection pool, see the [README](../../README.md#upstream-connections). NGINX keeps up to 1 000
 idle upstream connections ([`nginx-proxy`](../nginx-proxy/default.conf.template)), HAProxy uses
 its default connection reuse ([`haproxy.cfg`](../haproxy/haproxy.cfg)). All three speak HTTP/1.1
-to the upstream, whatever the protocol to the client.
+to the upstream, whatever the protocol to the client. The upstream `nginx-static` keeps a
+connection for up to 1 000 000 requests
+([`keepalive.conf`](../nginx-static/keepalive.conf), since 2026-12-01); with NGINX's default of
+1 000 the proxies reconnected about every 1 000 requests, which filled `TIME_WAIT` and made the
+benchmark wait between the steps.
 
 HTTP/3: NGINX and HAProxy always listen for QUIC on UDP port 443 of their containers, next to TCP
 port 443; inside the Docker network UDP needs no published port. The edge enables QUIC in the
@@ -143,6 +150,40 @@ and the summary read them as `h1`.
 The conversion, the check and the summary are one script without dependencies,
 [`benchtool.py`](benchtool.py). The machine is sampled from `/proc` by the same script, not with
 `mpstat` and `pidstat`, so every sample has its exact time.
+
+## Profiling
+
+`BENCH_ASYNC_PROFILER=<event>` profiles the edge with [async-profiler](https://github.com/async-profiler/async-profiler)
+(`asprof` on the `PATH`, tried with 4.6) during the measurement of each edge step; NGINX and
+HAProxy are not profiled. The flame graph is `raw/<step>.async-profiler-<event>.html`, next to the
+other raw output, so it is not committed. The edge then runs with `-XX:+DebugNonSafepoints` for
+exact Java frames, and its numbers are not comparable with an unprofiled run; `summary.md` says
+so, `meta.json` has the label `bench_async_profiler`.
+
+| Event | Shows |
+|---|---|
+| `itimer` | CPU time, Java and native frames (quiche, BoringSSL, JNI), works without root |
+| `cpu` | the same plus kernel frames; needs `sudo sysctl kernel.perf_event_paranoid=1`, Ubuntu's default is 4 |
+| `alloc` | where the edge allocates, by bytes |
+| `wall` | all threads, running or waiting |
+| `lock` | contended locks |
+
+`BENCH_PROXIES`, `BENCH_PROTOCOLS`, `BENCH_SIZES`, `BENCH_LOGS`, `BENCH_CONNECTIONS` and
+`BENCH_REPEATS` override the lists of the mode, so a profiling run takes only the steps of
+interest with the mode's times; ratios to a proxy left out show `-`. For example, h1 and h3 of the
+edge with 0 B and 10 KB responses, 10 s warm-up and 10 s profile each:
+
+```sh
+./mvnw package -DskipTests -Dfast
+BENCH_MODE=diligent BENCH_PROXIES=edge BENCH_SIZES="0b 10kb" BENCH_LOGS=on BENCH_CONNECTIONS=100 \
+  BENCH_REPEATS=1 BENCH_ASYNC_PROFILER=itimer performance-test/benchmark/bench.sh
+```
+
+Then the same with `alloc`. Compare the h3 profile with the h1 one of the same size: the share of
+quiche and BoringSSL (native frames), the JNI calls, Netty's QUIC codec and
+`QuicCodecDispatcher`, the HTTP/3 frame codec and QPACK, the setup of the pipeline per request
+stream (`Proxy` stream initializer, handler constructors, `handlerAdded`), the request pipeline,
+the request log, the upstream side, and the garbage collector.
 
 ## Limitations
 

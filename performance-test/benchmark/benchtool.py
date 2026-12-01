@@ -493,6 +493,19 @@ def summary(run_dir):
         f"{host.get('haproxy_version')}, shb {host.get('shb_version')}."
     )
     out.append("")
+    profiled = sorted(
+        {
+            json.load(open(raw + ".meta.json"))["labels"].get("bench_async_profiler")
+            for raw in files
+        }
+        - {None}
+    )
+    if profiled:
+        out.append(
+            f"The edge was profiled with async-profiler (`{', '.join(profiled)}`), its numbers "
+            "are not comparable with those of an unprofiled run."
+        )
+        out.append("")
     out.append(
         "req/s: median of the repeats, the range in parentheses. Latencies in ms, medians. "
         "CPU: the middle of the measurement."

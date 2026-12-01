@@ -10,7 +10,9 @@ BENCH_DIR=$(cd "$(dirname "$0")" && pwd)
 source "$BENCH_DIR/lib.sh"
 REPO_DIR=$(cd "$PERF_DIR/.." && pwd)
 
-for tool in knockout.sh shb docker curl python3 ss java unzip openssl; do
+tools=(knockout.sh shb docker curl python3 ss java unzip openssl)
+if [ -n "${BENCH_ASYNC_PROFILER:-}" ]; then tools+=(asprof); fi
+for tool in "${tools[@]}"; do
   command -v "$tool" > /dev/null || { echo "missing tool: $tool" >&2; exit 1; }
 done
 # the knockout of 2026-11-28 takes positional paths and --junit-report
@@ -69,7 +71,11 @@ PYEOF
 "${COMPOSE[@]}" up -d nginx-static > "$BENCH_RUN_DIR/compose.log" 2>&1
 BENCH_UPSTREAM=$(container_ip nginx-static)
 wait_for_port "$BENCH_UPSTREAM" 80 30
-cleanup() { "${COMPOSE[@]}" down > /dev/null 2>&1 || true; }
+cleanup() {
+  "${COMPOSE[@]}" down > /dev/null 2>&1 || true
+  # the native libraries the profiled edge kept for async-profiler, see lib.sh
+  rm -rf "$BENCH_RUN_DIR/native-libraries"
+}
 trap cleanup EXIT
 
 export BENCH_MODE BENCH_RUN_DIR BENCH_UPSTREAM BENCH_EDGE_JAR BENCH_EDGE_VERSION BENCH_COMMIT
@@ -78,4 +84,7 @@ cd "$BENCH_DIR"
 status=0
 knockout.sh run --junit-report "$BENCH_RUN_DIR/junit.xml" knockout-tests || status=$?
 echo "summary: $BENCH_RUN_DIR/summary.md"
+if [ -n "${BENCH_ASYNC_PROFILER:-}" ]; then
+  echo "profiles: $BENCH_RUN_DIR/raw/*.async-profiler-$BENCH_ASYNC_PROFILER.html"
+fi
 exit "$status"

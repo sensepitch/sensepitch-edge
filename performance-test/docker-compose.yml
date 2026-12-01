@@ -3,6 +3,7 @@ services:
     image: nginx:1.29.0-alpine
     volumes:
       - ./html:/usr/share/nginx/html:ro
+      - ./nginx-static/keepalive.conf:/etc/nginx/conf.d/keepalive.conf:ro
 
   nginx-proxy:
     image: nginx:1.29.0-alpine
