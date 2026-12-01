@@ -74,8 +74,11 @@ public class ProxyMetrics implements HasMultipleMetrics {
   public enum IngressErrorType {
     /// A TLS decoding error
     SSL,
-    /// The client reset the connection
+    /// The client reset the connection, or on HTTP/3 the request stream
     RESET,
+    /// An HTTP/3 or QUIC protocol error of the client, Netty ended the stream or the connection,
+    /// see [Http3ErrorForwarder]
+    HTTP3,
     /// Upstream response or response write timeout, also in [#requestOutcomeCounter]
     TIMEOUT,
     /// A failed JA4 fingerprint, see [Ja4Handler]
@@ -276,6 +279,39 @@ public class ProxyMetrics implements HasMultipleMetrics {
           Counter.builder()
               .name("sensepitch_known_crawlers_rejected")
               .help("Failed reads of the known crawler zips, the active lists stay")
+              .build());
+
+  /// QUIC connections whose handshake is not complete yet, see [QuicConnectionHandler]. No
+  /// `ingress` label: the server name is not known for every pending connection, like
+  /// `sensepitch_ingress_connections_*`.
+  public final Gauge quicHandshakesPending =
+      metricSet.add(
+          Gauge.builder()
+              .name("sensepitch_quic_handshakes_pending")
+              .help("QUIC connections whose handshake is not complete yet")
+              .build());
+
+  /// QUIC handshakes by outcome, one of [QuicConnectionHandler.HandshakeOutcome], see
+  /// [QuicConnectionHandler]; no `ingress` label, see [#quicHandshakesPending]
+  public final Counter quicHandshakes =
+      metricSet.add(
+          Counter.builder()
+              .name("sensepitch_quic_handshakes")
+              .help(
+                  "QUIC handshakes by outcome: completed, failed, timeout, rejected_limit (too"
+                      + " many pending) or rejected_shutdown")
+              .labelNames("outcome")
+              .build());
+
+  /// HTTP/3 requests rejected after the GOAWAY of a shutdown, see
+  /// [QuicConnectionHandler#acceptStream]: the stream is reset with `H3_REQUEST_REJECTED` before
+  /// its request is read, so there is no request log record. No `ingress` label, the host is not
+  /// read.
+  public final Counter quicStreamsRejected =
+      metricSet.add(
+          Counter.builder()
+              .name("sensepitch_quic_streams_rejected")
+              .help("HTTP/3 requests rejected after the GOAWAY of a shutdown, the client retries")
               .build());
 
   /// Timeouts of the client connection by ingress and phase: `receive_handshake`, `receive_head`,

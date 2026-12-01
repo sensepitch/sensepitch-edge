@@ -558,7 +558,7 @@ public class ConfigTest {
   public void nestedRecordStartsFromDefault() {
     ProxyConfig cfg = Main.parseConfig("listen:\n  httpsPort: 8443\n");
     assertEquals(8443, cfg.listen().httpsPort());
-    assertEquals(ListenConfig.DEFAULT.address(), cfg.listen().address());
+    assertEquals(ListenConfig.DEFAULT_BIND_ADDRESS, cfg.listen().address());
     assertEquals(ListenConfig.DEFAULT_HTTP_PORT, cfg.listen().httpPort());
   }
 

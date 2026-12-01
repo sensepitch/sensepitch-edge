@@ -440,8 +440,7 @@ public class DownstreamHandler extends ChannelDuplexHandler {
   /// here the support non-standard ports. If additional headers are needed, another handler can be
   /// added depending on configuration.
   private static void addProxyHeaders(ChannelHandlerContext ctx, HttpRequest request) {
-    if (ctx.channel().remoteAddress() instanceof InetSocketAddress) {
-      InetSocketAddress addr = (InetSocketAddress) ctx.channel().remoteAddress();
+    if (ClientConnection.remoteAddress(ctx.channel()) instanceof InetSocketAddress addr) {
       request.headers().set("X-Forwarded-For", addr.getAddress().getHostAddress());
     }
     request.headers().set("X-Forwarded-Proto", "https");

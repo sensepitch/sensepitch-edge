@@ -66,7 +66,7 @@ public class DefaultBypassCheck implements BypassCheck {
 
   @Override
   public boolean allowBypass(Channel channel, HttpRequest request) {
-    if (channel.remoteAddress() instanceof InetSocketAddress addr) {
+    if (ClientConnection.remoteAddress(channel) instanceof InetSocketAddress addr) {
       String remoteHost = addr.getAddress().getHostAddress();
       BypassCheck remoteCheck = remoteAddressMap.get(remoteHost);
       if (remoteCheck != null) {

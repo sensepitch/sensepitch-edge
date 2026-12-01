@@ -59,3 +59,8 @@ dependency-reduced-pom.xml
 # performance-test/runs: the JARs under test and the proxy logs (mostly request log) are not kept
 /performance-test/runs/**/*.jar
 /performance-test/runs/**/*.log
+# benchmark runs: only summary.md, host.json and junit.xml are kept, the raw output (several MB
+# per run) and its OpenMetrics export stay on the machine that ran it, see
+# performance-test/benchmark/README.md
+/performance-test/runs/*-benchmark-*/raw/
+/performance-test/runs/*-benchmark-*/run.om

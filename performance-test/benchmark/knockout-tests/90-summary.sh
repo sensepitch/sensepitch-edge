@@ -5,8 +5,8 @@ set -euo pipefail
 # shellcheck source=../lib.sh
 source "$(dirname "$0")/../lib.sh"
 missing=0
-while read -r proxy size log conns repeat; do
-  raw="$BENCH_RUN_DIR/raw/$proxy-$size-log-$log-c$conns-r$repeat"
+while read -r -a step; do
+  raw="$BENCH_RUN_DIR/raw/$(step_name "${step[@]}")"
   if [ ! -s "$raw.meta.json" ] || [ ! -s "$raw.shb.json" ]; then
     echo "no result of step $(basename "$raw")" >&2
     missing=1

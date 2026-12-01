@@ -45,6 +45,8 @@ import lombok.Builder;
 ///
 ///   The port is left out of the redirect URL when it is `443`. Default is
 ///   {@value #DEFAULT_REDIRECT_HTTPS_PORT}.
+/// @param quic HTTP/3 over QUIC, off by default, see [QuicConfig]. Its ports are derived from
+///   [#httpsPort()] when the record is built, see [Builder#build()].
 /// @author Jens Wilke
 @Builder(toBuilder = true)
 public record ListenConfig(
@@ -57,14 +59,15 @@ public record ListenConfig(
     String address,
     int httpsPort,
     int httpPort,
-    int redirectHttpsPort) {
+    int redirectHttpsPort,
+    QuicConfig quic) {
 
   public static final String DEFAULT_LETS_ENCRYPT_PREFIX = "/etc/letsencrypt/live/";
   public static final String DEFAULT_BIND_ADDRESS = "0.0.0.0";
   public static final int DEFAULT_HTTPS_PORT = 17443;
   public static final int DEFAULT_HTTP_PORT = 0;
   public static final int DEFAULT_REDIRECT_HTTPS_PORT = 0;
-  private static final int MAX_PORT = 65535;
+  static final int MAX_PORT = 65535;
 
   public ListenConfig {
     if (httpPort < 0) {
@@ -76,14 +79,46 @@ public record ListenConfig(
     }
   }
 
-  public static final ListenConfig DEFAULT =
-      ListenConfig.builder()
-          .address(DEFAULT_BIND_ADDRESS)
-          .letsEncryptPrefix(DEFAULT_LETS_ENCRYPT_PREFIX)
-          .httpsPort(DEFAULT_HTTPS_PORT)
-          .httpPort(DEFAULT_HTTP_PORT)
-          .redirectHttpsPort(DEFAULT_REDIRECT_HTTPS_PORT)
-          .build();
+  /// Presets the defaults. There is no `DEFAULT` instance: the configuration loader would start
+  /// from its built `quic` ports, and a configured `httpsPort` would no longer move them, see
+  /// [Builder#build()].
+  public static Builder builder() {
+    return new Builder()
+        .address(DEFAULT_BIND_ADDRESS)
+        .letsEncryptPrefix(DEFAULT_LETS_ENCRYPT_PREFIX)
+        .httpsPort(DEFAULT_HTTPS_PORT)
+        .httpPort(DEFAULT_HTTP_PORT)
+        .redirectHttpsPort(DEFAULT_REDIRECT_HTTPS_PORT);
+  }
+
+  /// Completed by Lombok, which generates everything but [#build()]
+  public static class Builder {
+
+    /// Builds the record with the derived QUIC ports: an unset [QuicConfig#port()] is
+    /// [ListenConfig#httpsPort()], an unset [QuicConfig#advertisedPort()] is the QUIC port. It
+    /// crosses records, so it is set here and not by the [QuicConfig.Builder].
+    public ListenConfig build() {
+      QuicConfig derived = quic != null ? quic : QuicConfig.builder().build();
+      if (derived.port() == null) {
+        derived = derived.toBuilder().port(httpsPort).build();
+      }
+      if (derived.advertisedPort() == null) {
+        derived = derived.toBuilder().advertisedPort(derived.port()).build();
+      }
+      return new ListenConfig(
+          connection,
+          ssl,
+          letsEncrypt,
+          letsEncryptPrefix,
+          hosts,
+          snis,
+          address,
+          httpsPort,
+          httpPort,
+          redirectHttpsPort,
+          derived);
+    }
+  }
 
   /// The HTTPS port in the redirect of the plain HTTP listener: [#redirectHttpsPort()] when set,
   /// otherwise [#httpsPort()]

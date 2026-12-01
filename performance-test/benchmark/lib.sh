@@ -16,34 +16,42 @@ COMPOSE=(docker compose -f "$PERF_DIR/docker-compose.yml")
 # mode settings: the matrix and the times in seconds
 case $BENCH_MODE in
   smoke)
-    PROXIES="nginx haproxy edge" SIZES="10kb" LOGS="on" CONNECTIONS="10" REPEATS=1
-    WARMUP_EDGE=1 WARMUP_NATIVE=1 MEASURE=1 ;;
+    PROXIES="nginx haproxy edge" PROTOCOLS="h1 h3" SIZES="10kb" LOGS="on" CONNECTIONS="10"
+    REPEATS=1 WARMUP_EDGE=1 WARMUP_NATIVE=1 MEASURE=1 ;;
   quick)
-    PROXIES="nginx haproxy edge" SIZES="0b 512b 10kb" LOGS="on off" CONNECTIONS="10 100 1000"
-    REPEATS=1 WARMUP_EDGE=5 WARMUP_NATIVE=1 MEASURE=5 ;;
+    PROXIES="nginx haproxy edge" PROTOCOLS="h1 h3" SIZES="0b 512b 10kb" LOGS="on off"
+    CONNECTIONS="10 100 1000" REPEATS=1 WARMUP_EDGE=5 WARMUP_NATIVE=1 MEASURE=5 ;;
   diligent)
-    PROXIES="nginx haproxy edge" SIZES="0b 512b 10kb" LOGS="on off" CONNECTIONS="10 100 1000"
-    REPEATS=3 WARMUP_EDGE=10 WARMUP_NATIVE=10 MEASURE=10 ;;
+    PROXIES="nginx haproxy edge" PROTOCOLS="h1 h3" SIZES="0b 512b 10kb" LOGS="on off"
+    CONNECTIONS="10 100 1000" REPEATS=3 WARMUP_EDGE=10 WARMUP_NATIVE=10 MEASURE=10 ;;
   *)
     echo "unknown BENCH_MODE $BENCH_MODE, expected smoke, quick or diligent" >&2
     exit 1 ;;
 esac
 
-# the steps of the mode, one per line: proxy size log connections repeat; the order varies the
-# proxy fastest, so the three proxies of a variant are measured close in time
+# the steps of the mode, one per line: proxy protocol size log connections repeat; the order
+# varies the proxy fastest, so the three proxies of a variant are measured close in time, and the
+# protocol next, so h1 and h3 of a variant are measured close in time too
 bench_matrix() {
-  local repeat size conns log proxy
+  local repeat size conns log protocol proxy
   for repeat in $(seq 1 "$REPEATS"); do
     for size in $SIZES; do
       for conns in $CONNECTIONS; do
         for log in $LOGS; do
-          for proxy in $PROXIES; do
-            echo "$proxy $size $log $conns $repeat"
+          for protocol in $PROTOCOLS; do
+            for proxy in $PROXIES; do
+              echo "$proxy $protocol $size $log $conns $repeat"
+            done
           done
         done
       done
     done
   done
+}
+
+# the step's name, also the prefix of its raw files
+step_name() { # proxy protocol size log connections repeat
+  echo "$1-$2-$3-log-$4-c$5-r$6"
 }
 
 container_ip() { # service
@@ -66,9 +74,11 @@ time_wait_sockets() {
 }
 
 # starts the proxy of a step, sets PROXY_URL and PROXY_PIDS (the processes whose CPU is
-# measured); the log of the proxy goes to $1.log
-start_proxy() { # raw-prefix proxy log
-  local raw=$1 proxy=$2 log=$3
+# measured); the log of the proxy goes to $1.log. NGINX and HAProxy always listen for HTTP/3 too,
+# on UDP port 443 of their containers; the edge only in h3 steps, so its h1 steps run as before.
+# The readiness check is on TCP for both protocols
+start_proxy() { # raw-prefix proxy protocol log
+  local raw=$1 proxy=$2 protocol=$3 log=$4
   case $proxy in
     edge)
       (
@@ -84,6 +94,8 @@ start_proxy() { # raw-prefix proxy log
         export SENSEPITCH_EDGE_PROTECTION_DEFLECTOR_BYPASS_URIS_1=/512b.img
         export SENSEPITCH_EDGE_PROTECTION_DEFLECTOR_BYPASS_URIS_2=/10kb.img
         if [ "$log" = off ]; then export SENSEPITCH_EDGE_REQUEST_LOG_DISABLED=true; fi
+        # QUIC on UDP, by default on the HTTPS port
+        if [ "$protocol" = h3 ]; then export SENSEPITCH_EDGE_LISTEN_QUIC_ENABLE=true; fi
         exec java -XX:+UseZGC --enable-native-access=ALL-UNNAMED -jar "$BENCH_EDGE_JAR"
       ) > "$raw.out" 2>&1 &
       PROXY_PIDS=$!
@@ -135,23 +147,25 @@ stop_proxy() { # raw-prefix proxy
 
 # one step: fresh proxy, warm-up, measurement with CPU samples, edge scrapes; keeps the raw
 # output only, see benchtool.py export
-bench_step() { # proxy size log connections repeat
-  local proxy=$1 size=$2 log=$3 conns=$4 repeat=$5
-  local step="$proxy-$size-log-$log-c$conns-r$repeat"
-  local raw="$BENCH_RUN_DIR/raw/$step"
+bench_step() { # proxy protocol size log connections repeat
+  local proxy=$1 protocol=$2 size=$3 log=$4 conns=$5 repeat=$6
+  local raw
+  raw="$BENCH_RUN_DIR/raw/$(step_name "$@")"
   mkdir -p "$BENCH_RUN_DIR/raw"
   local step_start time_wait warmup=$WARMUP_NATIVE
   step_start=$(date +%s.%N)
   until [ "$(time_wait_sockets)" -lt "$TIME_WAIT_LIMIT" ]; do sleep 1; done
   time_wait=$(time_wait_sockets)
   [ "$proxy" = edge ] && warmup=$WARMUP_EDGE
-  if ! start_proxy "$raw" "$proxy" "$log"; then
+  if ! start_proxy "$raw" "$proxy" "$protocol" "$log"; then
     stop_proxy "$raw" "$proxy"
     echo "proxy $proxy did not start, see $raw.log" >&2
     return 1
   fi
-  local url="$PROXY_URL/$size.img"
-  shb -c "$conns" -z "${warmup}s" "${PROXY_HOST[@]}" "$url" > "$raw.warmup" 2>&1 || true
+  local url="$PROXY_URL/$size.img" shb_protocol=()
+  [ "$protocol" = h3 ] && shb_protocol=(--http3)
+  shb "${shb_protocol[@]}" -c "$conns" -z "${warmup}s" "${PROXY_HOST[@]}" "$url" \
+    > "$raw.warmup" 2>&1 || true
   local edge_before="" edge_after=""
   if [ "$proxy" = edge ]; then
     edge_before=$(date +%s.%N)
@@ -161,7 +175,8 @@ bench_step() { # proxy size log connections repeat
   measure_start=$(date +%s.%N)
   python3 "$BENCH_DIR/benchtool.py" sample "$raw.samples.jsonl" "$MEASURE" $PROXY_PIDS &
   sampler=$!
-  shb -c "$conns" -z "${MEASURE}s" -j "${PROXY_HOST[@]}" "$url" > "$raw.shb.json" 2> "$raw.shb.err"
+  shb "${shb_protocol[@]}" -c "$conns" -z "${MEASURE}s" -j "${PROXY_HOST[@]}" "$url" \
+    > "$raw.shb.json" 2> "$raw.shb.err"
   local shb_status=$?
   local measure_end
   measure_end=$(date +%s.%N)
@@ -175,8 +190,8 @@ bench_step() { # proxy size log connections repeat
     echo "shb failed with status $shb_status, see $raw.shb.err" >&2
     return 1
   fi
-  write_meta "$raw.meta.json" "$proxy" "$size" "$log" "$conns" "$repeat" "$step_start" \
-    "$measure_start" "$measure_end" "$time_wait" "$edge_before" "$edge_after"
+  write_meta "$raw.meta.json" "$proxy" "$protocol" "$size" "$log" "$conns" "$repeat" \
+    "$step_start" "$measure_start" "$measure_end" "$time_wait" "$edge_before" "$edge_after"
   python3 "$BENCH_DIR/benchtool.py" describe "$raw.meta.json" "$raw"
 }
 
@@ -186,17 +201,17 @@ scrape_edge() {
     "http://127.0.0.1:$EDGE_METRICS_PORT/metrics"
 }
 
-write_meta() { # file proxy size log conns repeat step_start measure_start measure_end time_wait edge_before edge_after
+write_meta() { # file proxy protocol size log conns repeat step_start measure_start measure_end time_wait edge_before edge_after
   python3 - "$@" << 'EOF'
 import json, sys
-(path, proxy, size, log, conns, repeat, step_start, measure_start, measure_end, time_wait,
- edge_before, edge_after) = sys.argv[1:]
+(path, proxy, protocol, size, log, conns, repeat, step_start, measure_start, measure_end,
+ time_wait, edge_before, edge_after) = sys.argv[1:]
 import os
 host = json.load(open(os.environ["BENCH_RUN_DIR"] + "/host.json"))
 labels = {
     "bench_run": os.path.basename(os.environ["BENCH_RUN_DIR"]),
     "bench_mode": os.environ["BENCH_MODE"],
-    "bench_proxy": proxy, "bench_size": size, "bench_log": log,
+    "bench_proxy": proxy, "bench_protocol": protocol, "bench_size": size, "bench_log": log,
     "bench_connections": conns, "bench_repeat": repeat,
     "bench_commit": os.environ["BENCH_COMMIT"],
     "bench_edge_version": os.environ["BENCH_EDGE_VERSION"],

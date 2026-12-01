@@ -1,5 +1,8 @@
 package org.sensepitch.edge;
 
+import io.netty.handler.codec.http3.Http3;
+import io.netty.handler.codec.quic.QuicSslContext;
+import io.netty.handler.codec.quic.QuicSslContextBuilder;
 import io.netty.handler.ssl.CipherSuiteFilter;
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SslContext;
@@ -28,12 +31,15 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
 
 /// The TLS setup of one [EdgeState]: the SSL context for each SNI host name, built from the
-/// [ListenConfig], and the description of the loaded certificates for the log.
+/// [ListenConfig], and the description of the loaded certificates for the log. With QUIC enabled,
+/// each certificate also gets a [QuicSslContext], built from the same bytes and selected by the
+/// same rules, see [#mapQuic(String)]; a reload replaces both in one state.
 ///
 /// A build takes over a context of the previous setup if its [SslConfig] is equal and its key and
 /// certificate files are unchanged, see [ConfigFiles.Snapshot#unchanged()], like the IP lookup in
@@ -85,6 +91,9 @@ final class SslSetup implements Mapping<String, SslContext> {
   /// because it is queried on every handshake
   private final Mapping<String, SslContext> hostToContext;
 
+  /// The QUIC context by SNI host name, like [#hostToContext]; `null` if QUIC is disabled
+  private final Mapping<String, QuicSslContext> hostToQuicContext;
+
   /// The bundle by SNI host or wildcard pattern, in configuration order: Let's Encrypt hosts,
   /// then SNI entries
   private final Map<String, CertificateBundle> bundlesByHost;
@@ -102,10 +111,13 @@ final class SslSetup implements Mapping<String, SslContext> {
   private SslSetup(
       Map<String, CertificateBundle> bundlesByHost,
       CertificateBundle defaultBundle,
-      SslContext fallback,
+      CertificateBundle fallback,
       Map<SslConfig, CertificateBundle> bundlesByConfig,
-      Set<String> hostsWithoutCertificate) {
-    this.hostToContext = hostToContext(bundlesByHost, fallback);
+      Set<String> hostsWithoutCertificate,
+      boolean quic) {
+    this.hostToContext = hostToContext(bundlesByHost, CertificateBundle::context, fallback);
+    this.hostToQuicContext =
+        quic ? hostToContext(bundlesByHost, CertificateBundle::quicContext, fallback) : null;
     this.bundlesByHost = Map.copyOf(bundlesByHost);
     this.defaultBundle = defaultBundle;
     this.bundlesByConfig = Map.copyOf(bundlesByConfig);
@@ -113,6 +125,13 @@ final class SslSetup implements Mapping<String, SslContext> {
   }
 
   // building
+
+  /// Builds the contexts for the Let's Encrypt hosts, the SNI entries and the default, without
+  /// QUIC contexts, see [#build(ListenConfig, Set, SslSetup, ConfigFiles, boolean)]
+  static SslSetup build(
+      ListenConfig cfg, Set<String> servicedHosts, SslSetup previous, ConfigFiles files) {
+    return build(cfg, servicedHosts, previous, files, false);
+  }
 
   /// Builds the contexts for the Let's Encrypt hosts, the SNI entries and the default.
   ///
@@ -122,9 +141,15 @@ final class SslSetup implements Mapping<String, SslContext> {
   ///   one taken over or one that failed to load
   /// @throws IllegalArgumentException if no context is configured, or a file cannot be read,
   ///   except a missing file of a Let's Encrypt host, see the class doc
+  /// @param quic builds a QUIC context next to each TLS context, see [#mapQuic(String)]; the QUIC
+  ///   listener of the proxy is bound at startup, so this is fixed for the life of the proxy
   static SslSetup build(
-      ListenConfig cfg, Set<String> servicedHosts, SslSetup previous, ConfigFiles files) {
-    Loader loader = new Loader(previous != null ? previous.bundlesByConfig : Map.of(), files);
+      ListenConfig cfg,
+      Set<String> servicedHosts,
+      SslSetup previous,
+      ConfigFiles files,
+      boolean quic) {
+    Loader loader = new Loader(previous != null ? previous.bundlesByConfig : Map.of(), files, quic);
     var knownHosts = new HashSet<>(servicedHosts);
     if (cfg.hosts() != null) {
       knownHosts.addAll(cfg.hosts());
@@ -166,20 +191,27 @@ final class SslSetup implements Mapping<String, SslContext> {
     return new SslSetup(
         bundlesByHost,
         defaultBundle,
-        fallback.context(),
+        fallback,
         loader.bundlesByConfig,
-        missingFileByHost.keySet());
+        missingFileByHost.keySet(),
+        quic);
   }
 
   /// Selects the context by host name, exact names before wildcards. Netty normalizes exact SNI
   /// names (including IDNs); a wildcard match is checked against the same DNS label rules as HTTP
-  /// before its context is returned, otherwise the default is used.
-  private static Mapping<String, SslContext> hostToContext(
-      Map<String, CertificateBundle> bundlesByHost, SslContext fallback) {
-    var builder = new DomainWildcardMappingBuilder<Mapping<String, SslContext>>(host -> fallback);
+  /// before its context is returned, otherwise the default is used. The same rules for the TLS
+  /// and the QUIC contexts, so both transports present the same certificate for a host.
+  ///
+  /// @param contextOfBundle the TLS or the QUIC context of a bundle
+  private static <C> Mapping<String, C> hostToContext(
+      Map<String, CertificateBundle> bundlesByHost,
+      Function<CertificateBundle, C> contextOfBundle,
+      CertificateBundle fallbackBundle) {
+    C fallback = contextOfBundle.apply(fallbackBundle);
+    var builder = new DomainWildcardMappingBuilder<Mapping<String, C>>(host -> fallback);
     bundlesByHost.forEach(
         (pattern, bundle) -> {
-          SslContext context = bundle.context();
+          C context = contextOfBundle.apply(bundle);
           if (pattern.startsWith("*.")) {
             builder.add(
                 pattern, host -> SanitizeHostHandler.validWildcardLabel(host) ? context : fallback);
@@ -197,6 +229,16 @@ final class SslSetup implements Mapping<String, SslContext> {
   @Override
   public SslContext map(String host) {
     return hostToContext.map(host);
+  }
+
+  /// The QUIC context for the SNI host name, by the rules of [#map(String)]
+  ///
+  /// @throws IllegalStateException if the setup was built without QUIC
+  QuicSslContext mapQuic(String host) {
+    if (hostToQuicContext == null) {
+      throw new IllegalStateException("QUIC is disabled");
+    }
+    return hostToQuicContext.map(host);
   }
 
   // known hosts without a certificate
@@ -311,10 +353,20 @@ final class SslSetup implements Mapping<String, SslContext> {
 
   // loading a context
 
-  /// A certificate with its key, as configured: the TLS context built from them, the description
-  /// of the certificate for the log, and the files they were read from
+  /// A certificate with its key, as configured: the TLS context built from them, the QUIC context
+  /// (`null` without QUIC), the description of the certificate for the log, and the files they
+  /// were read from
   private record CertificateBundle(
-      SslContext context, String description, ConfigFiles.Snapshot files) {}
+      SslContext context,
+      QuicSslContext quicContext,
+      String description,
+      ConfigFiles.Snapshot files) {
+
+    /// A bundle without a QUIC context cannot serve a setup with QUIC, it is loaded again
+    boolean serves(boolean quic) {
+      return !quic || quicContext != null;
+    }
+  }
 
   /// Bundles whose key and certificate are both class path resources, shared by all setups of
   /// the JVM. Exception to the rule against static caches in `AGENTS.md`, justified because:
@@ -339,11 +391,13 @@ final class SslSetup implements Mapping<String, SslContext> {
 
     private final Map<SslConfig, CertificateBundle> previous;
     private final ConfigFiles files;
+    private final boolean quic;
     private final Map<SslConfig, CertificateBundle> bundlesByConfig = new HashMap<>();
 
-    Loader(Map<SslConfig, CertificateBundle> previous, ConfigFiles files) {
+    Loader(Map<SslConfig, CertificateBundle> previous, ConfigFiles files, boolean quic) {
       this.previous = previous;
       this.files = files;
+      this.quic = quic;
     }
 
     /// The bundle for a configuration: already loaded in this build, taken over from the
@@ -356,29 +410,39 @@ final class SslSetup implements Mapping<String, SslContext> {
         return bundle;
       }
       bundle = previous.get(cfg);
-      if (bundle != null && bundle.files().unchanged()) {
+      if (bundle != null && bundle.files().unchanged() && bundle.serves(quic)) {
         files.recordAll(bundle.files());
       } else if (isClassPath(cfg)) {
         // class path resources are not recorded, there is nothing to record
-        bundle = CLASS_PATH_BUNDLES.computeIfAbsent(cfg, c -> loadBundle(c, new ConfigFiles()));
+        bundle =
+            CLASS_PATH_BUNDLES.compute(
+                cfg,
+                (c, shared) ->
+                    shared != null && shared.serves(quic)
+                        ? shared
+                        : loadBundle(c, new ConfigFiles(), quic));
       } else {
-        bundle = loadBundle(cfg, files.component());
+        bundle = loadBundle(cfg, files.component(), quic);
       }
       bundlesByConfig.put(cfg, bundle);
       return bundle;
     }
   }
 
-  /// Reads key and certificate once and builds the bundle's context and description from the same
-  /// bytes, for [Loader#bundleFor(SslConfig)]. Records nothing itself.
+  /// Reads key and certificate once and builds the bundle's contexts and description from the
+  /// same bytes, for [Loader#bundleFor(SslConfig)], so the TLS and the QUIC context never pair a
+  /// key and a chain of different renewals. Records nothing itself.
   ///
   /// @param read collects the files read for the bundle's snapshot, so the next build can tell
   ///   whether they changed
-  private static CertificateBundle loadBundle(SslConfig cfg, ConfigFiles read) {
+  /// @param quic builds the QUIC context as well
+  private static CertificateBundle loadBundle(SslConfig cfg, ConfigFiles read, boolean quic) {
     byte[] cert = readFully(read, cfg.certPath());
     byte[] key = readFully(read, cfg.keyPath());
     String description = describe(cfg.certPath(), cert);
-    return new CertificateBundle(createSslContext(cfg, cert, key), description, read.snapshot());
+    SslContext context = createSslContext(cfg, cert, key);
+    QuicSslContext quicContext = quic ? createQuicSslContext(cert, key) : null;
+    return new CertificateBundle(context, quicContext, description, read.snapshot());
   }
 
   /// Reads a key or certificate location, for [#loadBundle(SslConfig, ConfigFiles)]
@@ -429,6 +493,18 @@ final class SslSetup implements Mapping<String, SslContext> {
       throw new IllegalArgumentException(
           "Cannot build the TLS context from " + cfg.certPath() + " and " + cfg.keyPath(), e);
     }
+  }
+
+  /// Builds the QUIC context of a bundle, for [#loadBundle(SslConfig, ConfigFiles, boolean)], after
+  /// its TLS context: the TLS context accepted the same bytes and was checked with a handshake, see
+  /// [#createSslContext], and [PemKeys] reads what the TLS context reads, so this does not fail on
+  /// the key or the chain. QUIC always runs TLS 1.3 with the suites of BoringSSL, there is nothing
+  /// to select.
+  private static QuicSslContext createQuicSslContext(byte[] cert, byte[] key) {
+    return QuicSslContextBuilder.forServer(
+            PemKeys.privateKey(key), null, PemKeys.certificates(cert))
+        .applicationProtocols(Http3.supportedApplicationProtocols())
+        .build();
   }
 
   /// Selects the suites of [#CIPHER_SUITES] from all the library supports, in the library's

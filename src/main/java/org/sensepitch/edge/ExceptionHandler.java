@@ -1,6 +1,7 @@
 package org.sensepitch.edge;
 
 import static org.sensepitch.edge.ProxyMetrics.HANDSHAKE_PHASE;
+import static org.sensepitch.edge.ProxyMetrics.IngressErrorType.HTTP3;
 import static org.sensepitch.edge.ProxyMetrics.IngressErrorType.OTHER;
 import static org.sensepitch.edge.ProxyMetrics.IngressErrorType.RESET;
 import static org.sensepitch.edge.ProxyMetrics.IngressErrorType.SSL;
@@ -15,6 +16,9 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http3.Http3Exception;
+import io.netty.handler.codec.quic.QuicException;
+import io.netty.handler.codec.quic.QuicStreamResetException;
 import io.netty.handler.ssl.NotSslRecordException;
 import io.netty.handler.ssl.SslClosedEngineException;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
@@ -98,6 +102,7 @@ public class ExceptionHandler extends ChannelInboundHandlerAdapter {
   /// exceptions that this might result
   boolean isConnectionReset(Throwable cause) {
     return cause instanceof SslClosedEngineException
+        || cause instanceof QuicStreamResetException
         || cause instanceof ClosedChannelException
         || (cause instanceof IOException
             && cause.getMessage() != null
@@ -144,6 +149,13 @@ public class ExceptionHandler extends ChannelInboundHandlerAdapter {
     // for connection reset we don't log or respond, just count
     if (connectionReset) {
       metrics.countIngressError(ctx, phase, RESET);
+      completeAndClose(ctx);
+      return;
+    }
+    // a protocol error of an HTTP/3 client, Netty answered it on the wire already, see
+    // Http3ErrorForwarder; no diagnostic line, a client could fill the log
+    if (cause instanceof Http3Exception || cause instanceof QuicException) {
+      metrics.countIngressError(ctx, phase, HTTP3);
       completeAndClose(ctx);
       return;
     }

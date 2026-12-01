@@ -27,7 +27,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 class DefaultUpstreamIT {
 
   private record Context(ProxyMetrics metrics, ProxyEnvironment environment)
-      implements ProxyContext {}
+      implements ProxyContext {
+
+    @Override
+    public boolean quicEnabled() {
+      return false;
+    }
+  }
 
   @Test
   void connectsOnEachIngressEventLoop() throws Exception {

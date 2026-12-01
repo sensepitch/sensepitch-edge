@@ -6,6 +6,9 @@ import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.*;
+import io.netty.handler.codec.http3.Http3FrameToHttpObjectCodec;
+import io.netty.handler.codec.quic.QuicSslContext;
+import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.ssl.OpenSsl;
 import io.netty.handler.ssl.SniHandler;
 import io.netty.handler.ssl.SslContext;
@@ -98,6 +101,10 @@ public class Proxy implements ProxyContext {
   /// Delegates to the current state, so the SNI handler picks up reloaded certificates
   private final Mapping<String, SslContext> hostToContext = host -> state.ssl().map(host);
 
+  /// The QUIC contexts of the current state, like [#hostToContext]
+  private final Mapping<String, QuicSslContext> hostToQuicContext =
+      host -> state.ssl().mapQuic(host);
+
   /// Read once, the event loops are sized by it, see [#environment()]
   private final ProxyEnvironment environment = ProxyEnvironment.current();
 
@@ -112,6 +119,12 @@ public class Proxy implements ProxyContext {
 
   /// The plain HTTP listener, `null` when `listen.httpPort` is `0` (disabled)
   private volatile Channel httpServerChannel;
+
+  /// The HTTP/3 listener, `null` unless `listen.quic.enable`
+  private volatile QuicListener quicListener;
+
+  /// Announces the HTTP/3 listener on the TLS listener, `null` unless `listen.quic.enable`
+  private final AltSvcHandler altSvcHandler;
 
   /// Completed by [#start()] when [#serverChannel] and [#httpServerChannel] are published, or
   /// binding failed; `null` before `start`. Set under `lock`, so a [#shutdown()] either finds it
@@ -217,6 +230,8 @@ public class Proxy implements ProxyContext {
     eventLoopGroup =
         new MultiThreadIoEventLoopGroup(environment.eventLoopThreads(), NioIoHandler.newFactory());
     this.config = config;
+    QuicConfig quic = config.listen().quic();
+    altSvcHandler = quic.enable() ? new AltSvcHandler(quic.advertisedPort()) : null;
     // added unconditionally, so a client can never spoof the fingerprint headers
     ja4HeaderHandler = new Ja4HeaderHandler(fingerprintConfigs);
     fingerprintHandler = new FingerprintHandler(fingerprintConfigs);
@@ -312,6 +327,7 @@ public class Proxy implements ProxyContext {
     warnIfChanged("listen.httpPort", was.httpPort(), now.httpPort());
     warnIfChanged("listen.redirectHttpsPort", was.redirectHttpsPort(), now.redirectHttpsPort());
     warnIfChanged("listen.connection", was.connection(), now.connection());
+    warnIfChanged("listen.quic", was.quic(), now.quic());
     warnIfChanged("metrics", config.metrics(), cfg.metrics());
     warnIfChanged("traceContext", config.traceContext(), cfg.traceContext());
     warnIfChanged("admin", config.admin(), cfg.admin());
@@ -457,7 +473,8 @@ public class Proxy implements ProxyContext {
     }
   }
 
-  /// Binds the HTTPS listener and the plain HTTP listener and publishes them, for [#start()]
+  /// Binds the HTTPS listener, the plain HTTP listener and the HTTP/3 listener and publishes them,
+  /// for [#start()]
   ///
   /// @return the bind of the HTTPS listener, whose close ends `start`
   private ChannelFuture bindListeners() throws InterruptedException {
@@ -492,8 +509,46 @@ public class Proxy implements ProxyContext {
     ChannelFuture f = sb.bind(new InetSocketAddress(addr, port)).sync();
     serverChannel = f.channel();
     bindPlainHttpListener(addr);
+    if (config.listen().quic().enable()) {
+      quicListener =
+          QuicListener.bind(
+              eventLoopGroup,
+              environment.eventLoopThreads(),
+              addr,
+              config.listen().quic(),
+              connectionConfig,
+              metrics,
+              hostToQuicContext,
+              trackIngressConnectionsHandler,
+              quicRequestStreamInitializer);
+    }
     return f;
   }
+
+  /// Sets up the pipeline of an HTTP/3 request stream, the place of the TLS listener's
+  /// `ChannelInitializer`: the byte count sees the stream's bytes before Netty's HTTP/3 frame
+  /// codec, the [TlsSessionHandler] replays the TLS events of the connection, the
+  /// [Http3ErrorForwarder] passes the codec's errors on to the [ExceptionHandler], and Netty's
+  /// `Http3FrameToHttpObjectCodec` turns the frames into the `HttpObject`s of the request
+  /// pipeline, presented like the TCP listener's by [Http3RequestNormalizer], see
+  /// [#addHttpHandlers]. A stream the shutdown's GOAWAY excluded is rejected, see
+  /// [QuicConnectionHandler#acceptStream(QuicStreamChannel)].
+  private final ChannelInitializer<QuicStreamChannel> quicRequestStreamInitializer =
+      new ChannelInitializer<>() {
+        @Override
+        protected void initChannel(QuicStreamChannel stream) {
+          if (!QuicConnectionHandler.of(stream.parent()).acceptStream(stream)) {
+            return;
+          }
+          ChannelPipeline pipeline = stream.pipeline();
+          pipeline.addFirst(new CountByteIoHandler());
+          pipeline.addLast(new TlsSessionHandler());
+          pipeline.addLast(HTTP3_ERROR_FORWARDER);
+          pipeline.addLast(new Http3FrameToHttpObjectCodec(true));
+          pipeline.addLast(new Http3RequestNormalizer());
+          addHttpHandlers(pipeline);
+        }
+      };
 
   /// Binds the plain HTTP listener when [ListenConfig#httpPort()] is set, reusing the accept
   /// group of the HTTPS listener, and publishes it as [#httpServerChannel]. The listener only
@@ -631,6 +686,10 @@ public class Proxy implements ProxyContext {
       if (httpServerChannel != null) {
         httpServerChannel.close().syncUninterruptibly();
       }
+      if (quicListener != null) {
+        // the open QUIC connections need the socket until they drained
+        quicListener.stopAccepting();
+      }
       bossGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
       LOG.info(SHUTDOWN_STOPPED_ACCEPTING);
     }
@@ -645,6 +704,9 @@ public class Proxy implements ProxyContext {
               + ", by upstream "
               + metrics.upstreamRequestsInFlight()
               + ", closing the connections");
+    }
+    if (quicListener != null) {
+      quicListener.close();
     }
     long drainStart = shutdownNanoTime.getAsLong();
     // the calling thread may have logged as well, e.g. a test driving an EmbeddedChannel
@@ -719,6 +781,8 @@ public class Proxy implements ProxyContext {
     return Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - shutdownNanoTime.getAsLong()));
   }
 
+  private static final Http3ErrorForwarder HTTP3_ERROR_FORWARDER = new Http3ErrorForwarder();
+
   private static final StripEdgeHeadersHandler STRIP_EDGE_HEADERS_HANDLER =
       new StripEdgeHeadersHandler();
 
@@ -748,6 +812,9 @@ public class Proxy implements ProxyContext {
     tls.requireTls(pipeline);
     // first, so every response written by the handlers below carries the policy
     pipeline.addLast(STRICT_TRANSPORT_SECURITY_HANDLER);
+    if (altSvcHandler != null && !(pipeline.channel() instanceof QuicStreamChannel)) {
+      pipeline.addLast(altSvcHandler);
+    }
     pipeline.addLast(STRIP_EDGE_HEADERS_HANDLER);
     // takes the headers before any handler below changes their order
     pipeline.addLast(fingerprintHandler);
@@ -794,5 +861,16 @@ public class Proxy implements ProxyContext {
   @Override
   public ProxyEnvironment environment() {
     return environment;
+  }
+
+  /// Fixed at startup, a change of `listen.quic` needs a restart
+  @Override
+  public boolean quicEnabled() {
+    return config.listen().quic().enable();
+  }
+
+  /// The HTTP/3 listener, `null` unless enabled or before [#start()], for tests
+  QuicListener quicListener() {
+    return quicListener;
   }
 }

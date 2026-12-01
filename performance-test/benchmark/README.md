@@ -20,12 +20,14 @@ Needs `knockout.sh` (with `--junit-report`, 2026-11-28 or newer), `shb`, `docker
 
 | `BENCH_MODE` | Matrix | Repeats | Warm-up edge / NGINX, HAProxy | Measured | Steps, time |
 |---|---|---|---|---|---|
-| `smoke` | each proxy, 10 KB, log on, 10 connections | 1 | 1 s / 1 s | 1 s | 3, about 15 s |
-| `quick` | full | 1 | 5 s / 1 s | 5 s | 54, about 16 min |
-| `diligent` | full | 3 | 10 s / 10 s | 10 s | 162, about 85 min |
+| `smoke` | each proxy and protocol, 10 KB, log on, 10 connections | 1 | 1 s / 1 s | 1 s | 6, about 30 s |
+| `quick` | full | 1 | 5 s / 1 s | 5 s | 108, about 32 min |
+| `diligent` | full | 3 | 10 s / 10 s | 10 s | 324, about 170 min |
 
-The full matrix: the three proxies, the response sizes 0 B, 512 B and 10 KB, the log on and off,
-10, 100 and 1 000 connections. `smoke` only checks that every part works, its numbers mean
+The full matrix: the three proxies, HTTP/1.1 (`h1`) and HTTP/3 over QUIC (`h3`), the response
+sizes 0 B, 512 B and 10 KB, the log on and off, 10, 100 and 1 000 connections. The times are
+those of the runs of 2026-11-28 before `h3` was added, per step, times the doubled number of
+steps; how long an `h3` step takes is not measured yet. `smoke` only checks that every part works, its numbers mean
 nothing, the JVM is cold. `quick` gives NGINX and HAProxy a shorter warm-up than the edge: they
 are native code without a JIT. `diligent` repeats every variant three times, the summary shows
 the median and the range.
@@ -38,8 +40,11 @@ the median and the range.
   and runs each: wait until fewer than 200 sockets are in `TIME_WAIT`, start a fresh proxy, warm
   up with `shb`, measure with `shb -j` (closed loop: each connection sends as soon as the answer
   came) while sampling the machine and the proxy's processes once per second, scrape the edge's
-  metrics before and after, stop the proxy. A step keeps its raw output only. Knockout shows the
-  progress and the result per step: `[S 12/54] …::edge (512b off 100 1)  13.2s  -- 48000 req/s, p99 3.10 ms, 9.8 cores`.
+  metrics before and after, stop the proxy. The `h3` steps run `shb --http3` for the warm-up
+  and the measurement. A step keeps its raw output only. Knockout shows the progress and the
+  result per step: `[S 12/108] …::edge (h1 512b off 100 1)  13.2s  -- 48000 req/s, p99 3.10 ms, 9.8 cores`.
+  The steps vary the proxy fastest, then the protocol, so the three proxies of a variant, and
+  its `h1` and `h3` steps, are measured close in time.
 - [`90-summary.sh`](knockout-tests/90-summary.sh) checks that every step has its result and
   writes the summary from the raw output.
 
@@ -52,7 +57,14 @@ measured.
 The edge runs with `-XX:+UseZGC`, the protection on, the three files bypassed, and an upstream
 connection pool, see the [README](../../README.md#upstream-connections). NGINX keeps up to 1 000
 idle upstream connections ([`nginx-proxy`](../nginx-proxy/default.conf.template)), HAProxy uses
-its default connection reuse ([`haproxy.cfg`](../haproxy/haproxy.cfg)).
+its default connection reuse ([`haproxy.cfg`](../haproxy/haproxy.cfg)). All three speak HTTP/1.1
+to the upstream, whatever the protocol to the client.
+
+HTTP/3: NGINX and HAProxy always listen for QUIC on UDP port 443 of their containers, next to TCP
+port 443; inside the Docker network UDP needs no published port. The edge enables QUIC in the
+`h3` steps only (`SENSEPITCH_EDGE_LISTEN_QUIC_ENABLE=true`, by default on its HTTPS port 17443
+over UDP), so its `h1` steps run as before and stay comparable with earlier runs. Whether a
+proxy is ready is checked on its TCP port in both protocols.
 
 ## What the steps measure
 
@@ -81,7 +93,7 @@ are those of a closed loop.
 
 Why there is no open loop yet: `shb` has no rate option, its options are closed loop only
 (checked 2026-11-28). vegeta is open loop and was reliable below about 28 000 requests per second
-in the 2026-11-27 runs, but it does not speak HTTP/3 and QUIC, which this benchmark is to measure
+in the 2026-11-27 runs, but it does not speak HTTP/3 and QUIC, which this benchmark measures
 with `shb`; a second load generator for one mode would not last. An open-loop mode in `shb` is a
 planned improvement.
 
@@ -89,9 +101,13 @@ planned improvement.
 
 | File | Content |
 |---|---|
-| `summary.md` | the table per variant and the ratios of the edge to NGINX and HAProxy |
+| `summary.md` | per protocol the table per variant and the ratios of the edge to NGINX and HAProxy, and the edge's `h3` relative to its `h1` per variant |
 | `raw/<step>.*` | the raw output: `shb.json`, `samples.jsonl`, `edge-before.om`, `edge-after.om`, the warm-up report, and the first and last 50 lines of the proxy's log (the whole request logs of a quick run took 5.9 GB) |
 | `host.json`, `junit.xml` | the machine and the versions; knockout's report |
+
+Only `summary.md`, `host.json` and `junit.xml` are committed, decided 2026-12-01: the raw output
+of a quick run is about 6 MB in about 700 files, `.gitignore` leaves out `raw/` and `run.om`.
+The raw output stays on the machine that ran it; convert it there if the data is needed later.
 
 For a database, e.g. before an upload, convert a run into one OpenMetrics file:
 
@@ -106,8 +122,10 @@ everything it needs; the quick run of 2026-11-28 converts in 0.2 s.
 later: `promtool tsdb create-blocks-from openmetrics run.om <prometheus data dir>` backfills it
 into Prometheus (checked with Prometheus 3.5.0), VictoriaMetrics imports it with
 `curl --data-binary @run.om http://<host>:8428/api/v1/import/prometheus`. Every sample carries
-the labels of its step: `bench_run`, `bench_mode`, `bench_proxy`, `bench_size`, `bench_log`,
-`bench_connections`, `bench_repeat`, `bench_commit`, `bench_edge_version`.
+the labels of its step: `bench_run`, `bench_mode`, `bench_proxy`, `bench_protocol` (`h1` or
+`h3`), `bench_size`, `bench_log`, `bench_connections`, `bench_repeat`, `bench_commit`,
+`bench_edge_version`. Runs from before the protocol dimension measured HTTP/1.1 only; the export
+and the summary read them as `h1`.
 
 | Metric | Meaning |
 |---|---|
@@ -132,7 +150,7 @@ The conversion, the check and the summary are one script without dependencies,
   10 000 requests per second is the fairest figure while that is so.
 - Closed loop only, see [What the steps measure](#what-the-steps-measure): the latencies leave
   out the requests a stalled proxy would have delayed.
-- HTTP/1.1 only.
+- HTTP/1.1 and HTTP/3 to the client, no HTTP/2; HTTP/1.1 to the upstream.
 - `shb` has no version option; the summary names its binary by a hash.
 - The upstream is NGINX serving files; its own limits are part of every result.
 
@@ -141,5 +159,5 @@ The conversion, the check and the summary are one script without dependencies,
 - An open-loop mode in `shb`: requests at a fixed arrival rate, the latency counted from the
   scheduled send time, so a stall delays the requests that would have been sent during it. Then
   fixed-rate steps at a load all proxies handle, next to the closed-loop steps.
-- HTTP/2 and HTTP/3 (QUIC), which `shb` speaks, for the proxies that support them.
+- HTTP/2, which `shb` speaks, for the proxies that support it.
 - Envoy as a fourth proxy, and a mix of response sizes.

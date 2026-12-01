@@ -409,6 +409,20 @@ configuration; their handshakes get the default certificate, see
 [Configuration reload](#configuration-reload). The log names the hosts and files. Worth an alert
 when it stays above 0: the certificate of a new host was not issued, or a Secret is not mounted.
 
+### `sensepitch_quic_handshakes_total{outcome="..."}` and `sensepitch_quic_handshakes_pending`
+
+The handshakes of the [HTTP/3 listener](#http3-over-quic) by outcome: `completed`, `failed`,
+`timeout` (not complete after `listen.quic.handshakeTimeoutSeconds`), `rejected_limit` (more than
+`listen.quic.maxPendingHandshakes` were pending) and `rejected_shutdown`. The gauge counts the
+handshakes not complete yet. A failed handshake has no request, so the counter is all that
+records it. Worth an alert: a growing `rejected_limit`, a flood of handshakes. Without QUIC the
+gauge is 0 and the counter has no series. The established QUIC connections are counted in
+`sensepitch_ingress_connections_*` with the TCP ones.
+
+`sensepitch_quic_streams_rejected_total` counts the HTTP/3 requests a connection rejected after
+its GOAWAY on shutdown, before the request was read, so they have no request log record; the
+client retries them on a new connection.
+
 ### Request level errors
 
 A failure that can happen per request or connection is never logged as an error, an outage or an
@@ -420,7 +434,10 @@ warning:
 
 - `sensepitch_ingress_request_errors_total{ingress,phase,type}`: exceptions on the client
   connection. `type="other"` is an unexpected exception, possibly a bug, worth an alert; `ja4` a
-  failed TLS fingerprint.
+  failed TLS fingerprint; `reset` a connection the client reset, over HTTP/3 also a request
+  stream, e.g. a request the browser cancelled; `http3` an HTTP/3 or QUIC protocol error of the
+  client, e.g. a header section above `maxInitialLineLength` plus `maxHeaderSize`, which ends the
+  QUIC connection.
 - `sensepitch_upstream_errors_total{upstream,type}`: an upstream that closed the connection
   before its response was complete (`closed_in_flight`, the request outcome is `upstream_closed`),
   sent data after the response (`unexpected_data`) or failed after it
@@ -1009,8 +1026,9 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
   into it after the switch, so a record logged just before the switch is sent as well. It ends
   when everything is sent, or dropped after `otlp.maximumUnsentLogAgeMillis` during an outage.
 - **Restart needed:** changes of `listen.address`, `listen.httpsPort`, `listen.httpPort`,
-  `listen.redirectHttpsPort`, `listen.connection` (the timeouts, limits and the linger bounds
-  `lingerIdleSeconds`, `lingerTotalSeconds`, `lingerMaxBytes`), `metrics` and `traceContext` are
+  `listen.redirectHttpsPort`, `listen.quic`, `listen.connection` (the timeouts, limits and the
+  linger bounds `lingerIdleSeconds`, `lingerTotalSeconds`, `lingerMaxBytes`), `metrics` and
+  `traceContext` are
   logged as a warning and ignored. A
   changed `fingerprint` applies, JA4 to new connections.
 - **Invalid configuration:** the error is logged and the active configuration stays. The files
@@ -1344,7 +1362,7 @@ Attributes, semantic convention names:
 | `http.request.method` | method, `_OTHER` for unknown methods, then `http.request.method_original` holds it |
 | `url.scheme`, `url.path`, `url.query` | `https` with TLS; the request target split at `?`. For a challenge answer, the query holds the browser's telemetry, including its timezone and `navigator.webdriver`, see the [challenge test README](src/test/javascript/README.md) and [browser fingerprinting](doc/design/browser-fingerprinting.md) |
 | `http.route` | the matched route: the path pattern of a path route, e.g. `/api/*`, else the `uri` pattern of the site, `/*` if it has none. Absent if no site matched |
-| `network.protocol.name`, `network.protocol.version`, `network.transport` | `http`, `1.1`, `tcp` |
+| `network.protocol.name`, `network.protocol.version`, `network.transport` | `http`, `1.1`, `tcp`; over [HTTP/3](#http3-over-quic) `http`, `3`, `quic` |
 | `tls.protocol.name`, `tls.protocol.version`, `tls.cipher` | e.g. `tls`, `1.3`, `TLS_AES_128_GCM_SHA256` |
 | `http.response.status_code` | status code |
 | `http.response.header.content-type` | response content type, string array |
@@ -1360,7 +1378,7 @@ Attributes without a semantic convention:
 
 | Name | Content |
 |---|---|
-| `sensepitch.connection.id`, `sensepitch.connection.request_count` | groups the requests of a keep-alive connection |
+| `sensepitch.connection.id`, `sensepitch.connection.request_count` | groups the requests of a keep-alive connection, over HTTP/3 those of a QUIC connection |
 | `sensepitch.request.outcome` | how the request ended for the client, always present, see below |
 | `sensepitch.response.source` | who produced the response: `upstream`, `static`, `fallback` or `edge`; absent if no response was written, see Request outcome |
 | `sensepitch.upstream.status` | status of the upstream response when the edge replaced it with a fallback page |
@@ -1508,6 +1526,40 @@ listen:
 
 Before 2026-11-29 the redirect always used `listen.httpsPort`; such a setup redirected to
 `https://<host>:17443/...`.
+
+## HTTP/3 over QUIC
+
+`listen.quic.enable: true` binds a UDP listener for HTTP/3 next to the TLS listener and announces
+it with `Alt-Svc: h3=":<advertisedPort>"; ma=86400` on every response of the TLS listener;
+browsers try HTTP/3 only after such an announcement, or an HTTPS DNS record with `alpn=h3`. Off
+by default. The requests pass the same pipeline as over TCP, with the same certificates, routing,
+protection, request log and timeouts; the upstream gets HTTP/1.1 as before. Design and decisions:
+[quic-http3.md](doc/design/quic-http3.md).
+
+```yaml
+listen:
+  httpsPort: 17443
+  quic:
+    enable: true
+    # the UDP port the clients reach, e.g. a Kubernetes hostPort 443 in front of 17443
+    advertisedPort: 443
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enable` | `false` | binds the UDP listener and sends `Alt-Svc` |
+| `port` | `listen.httpsPort` | the UDP port bound on `listen.address` |
+| `advertisedPort` | `port` | the port in `Alt-Svc` |
+| `maxConcurrentStreams` | 128 | requests a client may have open on one connection |
+| `maxPendingHandshakes` | 1000 | handshakes not complete yet, a new connection above it is closed |
+| `handshakeTimeoutSeconds` | 10 | a handshake not complete by then is closed |
+
+All keys need a restart. The idle timeout of a QUIC connection is
+`listen.connection.receiveTimeoutSeconds`, the wait for the next request on a keep-alive TCP
+connection. The firewall must let UDP to the port through; when it drops UDP, browsers fall back
+to TCP. The native QUIC library ships for Linux x86_64 and aarch64 only, a start with QUIC enabled
+fails on other platforms. The metrics:
+[`sensepitch_quic_handshakes_*`](#sensepitch_quic_handshakes_totaloutcome-and-sensepitch_quic_handshakes_pending).
 
 ## Redirect of a bare host to `www.`
 

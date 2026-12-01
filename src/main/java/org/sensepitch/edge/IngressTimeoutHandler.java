@@ -581,7 +581,8 @@ public final class IngressTimeoutHandler extends ChannelDuplexHandler {
     private boolean outputProgressed() {
       ChannelOutboundBuffer buffer = ctx.channel().unsafe().outboundBuffer();
       if (buffer == null) {
-        // closed
+        // closed, or a QUIC stream, which has none: a write completes when QUIC took it within
+        // the flow control window, so there a completed write is the only progress
         return false;
       }
       Object current = buffer.current();

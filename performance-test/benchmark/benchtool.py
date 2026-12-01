@@ -259,7 +259,7 @@ def step_families(meta_path, raw, families, with_edge):
     returns the one-line result"""
     with open(meta_path) as f:
         meta = json.load(f)
-    labels = meta["labels"]
+    labels = _with_protocol(meta["labels"])
 
     with open(raw + ".shb.json") as f:
         shb = json.load(f)
@@ -383,6 +383,20 @@ def step_families(meta_path, raw, families, with_edge):
     )
 
 
+def _with_protocol(labels):
+    """the labels of a step with its protocol; runs before the protocol dimension measured
+    HTTP/1.1 only and have no bench_protocol, they are read as h1"""
+    if "bench_protocol" in labels:
+        return labels
+    result = {}
+    for k, v in labels.items():
+        result[k] = v
+        if k == "bench_proxy":
+            result["bench_protocol"] = "h1"
+    result.setdefault("bench_protocol", "h1")
+    return result
+
+
 def _steps(run_dir):
     """the raw prefixes of the steps of a run, by their meta files"""
     raw_dir = os.path.join(run_dir, "raw")
@@ -432,7 +446,8 @@ def _values(families, name):
         if sample_name != name:
             continue
         key = tuple(
-            labels.get(k) for k in ("bench_proxy", "bench_size", "bench_log", "bench_connections")
+            labels.get(k)
+            for k in ("bench_proxy", "bench_protocol", "bench_size", "bench_log", "bench_connections")
         ) + (labels.get("quantile"),)
         result.setdefault(key, []).append(value)
     return result
@@ -459,8 +474,15 @@ def summary(run_dir):
     host = families["bench_host"].samples[0][1]
 
     def latency(key, q):
-        values = lat.get(key[:4] + (q,), [])
+        values = lat.get(key[:5] + (q,), [])
         return f"{statistics.median(values) * 1000:.2f}" if values else "-"
+
+    def ratio(dividend, divisor):
+        """the ratio of the req/s medians of two keys, "-" if one was not measured"""
+        a, b = rps.get(dividend), rps.get(divisor)
+        if not a or not b:
+            return "-"
+        return f"{statistics.median(a) / statistics.median(b):.0%}"
 
     out = [f"# Benchmark {host.get('bench_run')}", ""]
     out.append(
@@ -475,46 +497,69 @@ def summary(run_dir):
         "req/s: median of the repeats, the range in parentheses. Latencies in ms, medians. "
         "CPU: the middle of the measurement."
     )
-    out.append("")
-    out.append(
-        "| Proxy | Size | Log | Conns | req/s | p50 | p90 | p99 | p99.9 | Errors | Machine busy "
-        "| Proxy cores | Cores per 10k req/s |"
-    )
-    out.append("|" + " --- |" * 13)
     order = {"nginx": 0, "haproxy": 1, "edge": 2}
     size_order = {"0b": 0, "512b": 1, "10kb": 2}
+    protocol_order = {"h1": 0, "h3": 1}
+    protocol_names = {"h1": "HTTP/1.1", "h3": "HTTP/3"}
 
     def sort_key(key):
-        return (size_order.get(key[1], 9), int(key[3]), key[2], order.get(key[0], 9))
+        return (size_order.get(key[2], 9), int(key[4]), key[3], order.get(key[0], 9))
 
-    for key in sorted(rps, key=sort_key):
+    def variant_key(variant):
+        return (size_order.get(variant[0], 9), int(variant[2]), variant[1])
+
+    protocols = sorted({k[1] for k in rps}, key=lambda p: (protocol_order.get(p, 9), p))
+    for protocol in protocols:
+        out.append("")
+        out.append(f"## {protocol_names.get(protocol, protocol)} ({protocol})")
+        out.append("")
         out.append(
-            f"| {key[0]} | {key[1]} | {key[2]} | {key[3]} | "
-            f"{_fmt_range(rps[key], lambda v: f'{v:,.0f}')} | {latency(key, '0.5')} | "
-            f"{latency(key, '0.9')} | {latency(key, '0.99')} | {latency(key, '0.999')} | "
-            f"{sum(err.get(key, [0])):.0f} | "
-            f"{statistics.median(busy.get(key, [0])) * 100:.0f} % | "
-            f"{statistics.median(cores.get(key, [0])):.1f} | "
-            f"{statistics.median(per10k.get(key, [0])):.2f} |"
+            "| Proxy | Size | Log | Conns | req/s | p50 | p90 | p99 | p99.9 | Errors | Machine busy "
+            "| Proxy cores | Cores per 10k req/s |"
         )
-    out.append("")
-    out.append("Edge relative to the others, req/s medians:")
-    out.append("")
-    out.append("| Size | Log | Conns | edge / nginx | edge / haproxy |")
-    out.append("|" + " --- |" * 5)
-    variants = sorted({k[1:] for k in rps}, key=lambda v: (size_order.get(v[0], 9), int(v[2]), v[1]))
-    for size, log, conns, q in variants:
-        edge = rps.get(("edge", size, log, conns, q))
-        if not edge:
-            continue
-
-        def ratio(other):
-            values = rps.get((other, size, log, conns, q))
-            if not values:
-                return "-"
-            return f"{statistics.median(edge) / statistics.median(values):.0%}"
-
-        out.append(f"| {size} | {log} | {conns} | {ratio('nginx')} | {ratio('haproxy')} |")
+        out.append("|" + " --- |" * 13)
+        for key in sorted((k for k in rps if k[1] == protocol), key=sort_key):
+            out.append(
+                f"| {key[0]} | {key[2]} | {key[3]} | {key[4]} | "
+                f"{_fmt_range(rps[key], lambda v: f'{v:,.0f}')} | {latency(key, '0.5')} | "
+                f"{latency(key, '0.9')} | {latency(key, '0.99')} | {latency(key, '0.999')} | "
+                f"{sum(err.get(key, [0])):.0f} | "
+                f"{statistics.median(busy.get(key, [0])) * 100:.0f} % | "
+                f"{statistics.median(cores.get(key, [0])):.1f} | "
+                f"{statistics.median(per10k.get(key, [0])):.2f} |"
+            )
+        out.append("")
+        out.append(f"Edge relative to the others over {protocol}, req/s medians:")
+        out.append("")
+        out.append("| Size | Log | Conns | edge / nginx | edge / haproxy |")
+        out.append("|" + " --- |" * 5)
+        variants = sorted({k[2:] for k in rps if k[1] == protocol}, key=variant_key)
+        for size, log, conns, q in variants:
+            edge = ("edge", protocol, size, log, conns, q)
+            if edge not in rps:
+                continue
+            out.append(
+                f"| {size} | {log} | {conns} | "
+                f"{ratio(edge, ('nginx', protocol, size, log, conns, q))} | "
+                f"{ratio(edge, ('haproxy', protocol, size, log, conns, q))} |"
+            )
+    edge_variants = sorted(
+        {k[2:] for k in rps if k[0] == "edge" and k[1] == "h3" and ("edge", "h1") + k[2:] in rps},
+        key=variant_key,
+    )
+    if edge_variants:
+        out.append("")
+        out.append("## The edge over HTTP/3 relative to HTTP/1.1")
+        out.append("")
+        out.append("req/s medians:")
+        out.append("")
+        out.append("| Size | Log | Conns | edge h3 / h1 |")
+        out.append("|" + " --- |" * 4)
+        for size, log, conns, q in edge_variants:
+            out.append(
+                f"| {size} | {log} | {conns} | "
+                f"{ratio(('edge', 'h3', size, log, conns, q), ('edge', 'h1', size, log, conns, q))} |"
+            )
     with open(os.path.join(run_dir, "summary.md"), "w") as f:
         f.write("\n".join(out) + "\n")
     print(f"# {len(rps)} variants from {len(files)} steps")

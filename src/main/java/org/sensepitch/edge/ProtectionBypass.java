@@ -44,7 +44,7 @@ public class ProtectionBypass {
   }
 
   public boolean allowBypass(ChannelHandlerContext ctx, HttpRequest request) {
-    if (ctx.channel().remoteAddress() instanceof InetSocketAddress addr) {
+    if (ClientConnection.remoteAddress(ctx.channel()) instanceof InetSocketAddress addr) {
       String remoteHost = addr.getAddress().getHostAddress();
       if (remoteAddressMap.containsKey(remoteHost)) {
         BypassCheck.setBypassReason(request, BypassCheck.REASON_CONFIG_IP_MATCH);

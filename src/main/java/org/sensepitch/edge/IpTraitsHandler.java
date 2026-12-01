@@ -9,7 +9,8 @@ import io.netty.util.AttributeKey;
 import java.net.InetSocketAddress;
 import java.util.List;
 
-/// Looks up the [IpTraits] of the client address once per connection and sends them to the
+/// Looks up the [IpTraits] of the client address once per connection (on QUIC once per IP address
+/// of the connection, see [QuicConnectionHandler#ipTraits(IpTraitsLookup)]) and sends them to the
 /// upstream, each in its own header, so the upstream and the request log need not parse a
 /// combined value. The headers a client sends with these names are removed, so no client can
 /// pretend to have traits, e.g. to pass as a crawler. Other handlers read the traits from the
@@ -42,7 +43,9 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
   /// Separator of [#CRAWLER_TYPES_HEADER], the one of HTTP header lists
   static final String TYPES_SEPARATOR = ", ";
 
-  /// The traits of the connection, set when it becomes active
+  /// The traits of the exchange, set when the channel becomes active: per connection on the TLS
+  /// listener, per request stream on QUIC, where [QuicConnectionHandler] caches them for the
+  /// connection
   static final AttributeKey<IpTraits> IP_TRAITS =
       AttributeKey.valueOf(IpTraitsHandler.class, "ipTraits");
 
@@ -65,7 +68,10 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
   @Override
   public void channelActive(ChannelHandlerContext ctx) throws Exception {
     Channel channel = ctx.channel();
-    if (channel.remoteAddress() instanceof InetSocketAddress remote) {
+    QuicConnectionHandler quic = ClientConnection.quic(channel);
+    if (quic != null) {
+      channel.attr(IP_TRAITS).set(quic.ipTraits(ipTraitsLookup));
+    } else if (ClientConnection.remoteAddress(channel) instanceof InetSocketAddress remote) {
       channel.attr(IP_TRAITS).set(ipTraitsLookup.lookup(remote.getAddress()));
     }
     super.channelActive(ctx);

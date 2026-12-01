@@ -401,7 +401,19 @@ class RequestLogFieldsWriterTest {
     other.request().setProtocolVersion(HttpVersion.valueOf("SPDY/3.1"));
     assertThat(fields(other).fields)
         .containsEntry("network.protocol.name", "spdy")
-        .containsEntry("network.protocol.version", "3.1");
+        .containsEntry("network.protocol.version", "3.1")
+        .containsEntry("network.transport", "tcp");
+  }
+
+  /// HTTP/3 as OpenTelemetry spells it, over QUIC
+  @Test
+  void http3OverQuic() {
+    TestRequestLogInfo http3 = TestRequestLogInfo.of(HttpMethod.GET, 200);
+    http3.request().setProtocolVersion(RequestLogInfo.HTTP_3);
+    assertThat(fields(http3).fields)
+        .containsEntry("network.protocol.name", "http")
+        .containsEntry("network.protocol.version", "3")
+        .containsEntry("network.transport", "quic");
   }
 
   /// Status codes beyond the registered range are rendered on demand

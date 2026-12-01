@@ -65,7 +65,11 @@ record EdgeState(
     Set<String> servicedHosts = siteSelector.getServicedHosts();
     SslSetup ssl =
         SslSetup.build(
-            config.listen(), servicedHosts, previous != null ? previous.ssl : null, files);
+            config.listen(),
+            servicedHosts,
+            previous != null ? previous.ssl : null,
+            files,
+            ctx.quicEnabled());
     UnservicedHostConfig unservicedHostConfig =
         config.unservicedHost() != null
             ? config.unservicedHost()

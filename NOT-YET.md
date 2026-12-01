@@ -193,6 +193,16 @@ Decisions, alternatives and limitations are in
   - Hooks in at accept, next to `TrackIngressConnectionsHandler`, which counts the open
     connections already.
 - [ ] HTTP/2 support, downstream
+
+- [ ] The epoll transport for the whole proxy, with `recvmmsg`, UDP GRO and GSO for QUIC
+  (Netty's `SegmentedDatagramPacket`, `EpollQuicUtils`). Parked on 2026-12-01, after QUIC got one
+  socket per event loop, see "One UDP socket per event loop" in
+  [quic-http3.md](doc/design/quic-http3.md). Not for QUIC alone: an epoll datagram channel needs
+  an epoll loop, and the upstream connects with `NioSocketChannel` on the ingress loop
+  (`DefaultUpstream`). A new dependency (`netty-transport-native-epoll`, the two Linux
+  classifiers) with a NIO fallback; the send timeout's progress detection
+  (`IngressTimeoutHandler`) was read for NIO only and needs a test on a real socket. Measure it as
+  a change of its own with the benchmark, h1 and h3.
   - P3: scope protocol negotiation, stream lifecycle, backpressure and compatibility tests.
 - [ ] Implement server-timing, https://www.w3.org/TR/server-timing/
   - P3: enable/disable forward of upstream Server-Timing info, log all of it, add own timing info,

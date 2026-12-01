@@ -198,6 +198,12 @@ sensepitch_netty_allocator_used_memory_bytes{allocator="unpooled",type="heap"} <
 # HELP sensepitch_plain_http_requests_total Requests on the plain HTTP listener, by the answer of the HTTPS redirect
 # TYPE sensepitch_plain_http_requests_total counter
 sensepitch_plain_http_requests_total{outcome="redirect"} 1.0
+# HELP sensepitch_quic_handshakes_pending QUIC connections whose handshake is not complete yet
+# TYPE sensepitch_quic_handshakes_pending gauge
+sensepitch_quic_handshakes_pending 0.0
+# HELP sensepitch_quic_streams_rejected_total HTTP/3 requests rejected after the GOAWAY of a shutdown, the client retries
+# TYPE sensepitch_quic_streams_rejected_total counter
+sensepitch_quic_streams_rejected_total 0.0
 # HELP sensepitch_request_log_buffered_bytes Bytes of request log records waiting to be sent, e.g. during an outage
 # TYPE sensepitch_request_log_buffered_bytes gauge
 sensepitch_request_log_buffered_bytes{destination="otlp"} 4096.0

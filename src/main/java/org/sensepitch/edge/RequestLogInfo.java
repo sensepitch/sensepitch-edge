@@ -19,6 +19,12 @@ public interface RequestLogInfo {
   /// Used as a mock when the request was not received or was malformed
   HttpVersion NIL_VERSION = new HttpVersion("NIL", 0, 0, false);
 
+  /// The version of a request received over HTTP/3. Netty's HTTP/3 codec presents the request as
+  /// HTTP/1.1, the version it is sent upstream with, so the request log takes this one from the
+  /// connection, see [RequestLoggingHandler#protocolVersion()]. The minor version `0` is how
+  /// `HttpVersion` spells `HTTP/3`.
+  HttpVersion HTTP_3 = new HttpVersion("HTTP", 3, 0, false);
+
   /// Used as a mock when the request was not received or was malformed
   HttpMethod NIL_METHOD = new HttpMethod("NIL");
 
@@ -113,7 +119,7 @@ public interface RequestLogInfo {
   /// The request target as received, path and query
   String uri();
 
-  /// The protocol version, [#NIL_VERSION] if no request was received
+  /// The protocol version, [#NIL_VERSION] if no request was received, [#HTTP_3] over QUIC
   HttpVersion protocolVersion();
 
   /// The ingress the request is counted for: the configured wildcard pattern the host matched, or

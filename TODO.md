@@ -140,44 +140,19 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
 
 ## Ingress, HTTP
 
-- [ ] QUIC support, HTTP/3 to the clients. Research, sources and decisions are in
-  [quic-http3-draft.md](doc/design/quic-http3-draft.md) (2026-11-29, Netty 4.2.21.Final).
-  - The [benchmark](performance-test/benchmark/README.md) can measure it: `shb` speaks HTTP/3.
-  - Fits the rule that only encrypted traffic enters the request pipeline: QUIC always runs
-    TLS 1.3, see [encrypted-transport.md](doc/design/encrypted-transport.md).
-  - Opt-in with `listen.quic.enable`; on by default later, once it ran in production.
-  - Steps, in this order; each fits one turn. Step 1 is split into 1a to 1c, see "Step 1 is
-    split into three parts" in the draft; its choices (fixed answer, idle timeout, how the
-    context is built, the limits, IT or unit tests) are open there.
-    1. The UDP listener, each part tested with a minimal Netty QUIC/HTTP/3 client on loopback.
-       - 1a. `listen.quic.enable` and `listen.quic.port` (moved here from step 4, choice open),
-         the UDP listener in `Proxy#bindListeners` with `Http3.newQuicServerCodecBuilder`, the
-         idle timeout, data and stream limits set, the default or fallback certificate only, a
-         fixed answer, closed on shutdown; a README note.
-       - 1b. A `QuicSslContext` per host, built eagerly in `SslSetup` from the same bundles when
-         QUIC is enabled and replaced with them in one reload; SNI through
-         `buildForServerWithSni` over the current state.
-       - 1c. A gauge of the pending handshakes and limits on them (a cap and a handshake time),
-         README metrics table.
-    2. Run the request pipeline on a QUIC stream: a client address helper used by the five
-       `remoteAddress() instanceof InetSocketAddress` places (migration supported: traits cached
-       on the `QuicChannel`, refreshed when the IP of a validated path changes, captured per
-       exchange), the TLS check from `QuicChannel.sslEngine()`, per-connection state on the
-       `QuicChannel`, the timeouts per stream, GOAWAY on shutdown; tests through `Http3FrameToHttpObjectCodec`.
-    3. `Alt-Svc: h3=":<advertisedPort>"; ma=86400` on every HTTPS response over TCP, the edge's
-       own answers included, when QUIC is enabled.
-       - BLOCKED: needs steps 1 and 2.
-    4. The other `listen.quic` config keys (`advertisedPort`, `maxConcurrentStreams`; the idle
-       timeout as decided for 1a), README (keys, metrics, the UDP port and firewall).
-       - BLOCKED: needs step 1a.
-    5. Later, under resource pressure only: an adaptive Retry with a `QuicTokenHandler` of our
-       own (Netty's only one is insecure), once the handshake gauge of step 1c shows the need.
-       - BLOCKED: needs step 1c and production numbers.
-    6. Chart: a UDP `containerPort` and `hostPort` 443 next to the TCP one (with Kubernetes item
-       9), and the UDP firewall rule in the operator docs (item 15).
-       - BLOCKED: nothing listens on UDP before step 1a.
-    7. Benchmark: run it twice, with HTTP/1.1 and with QUIC.
-       - BLOCKED: needs steps 1 and 2.
+- [ ] QUIC support, HTTP/3 to the clients, the rest. Built on 2026-12-01 (opt-in with
+  `listen.quic.enable`), design and decisions in [quic-http3.md](doc/design/quic-http3.md).
+  - An adaptive Retry under resource pressure only, with a `QuicTokenHandler` of our own (Netty's
+    only one is insecure), once `sensepitch_quic_handshakes_pending` and
+    `sensepitch_quic_handshakes_total{outcome="rejected_limit"}` show the need.
+    - BLOCKED: needs production numbers.
+  - Chart: a UDP `containerPort` and `hostPort` 443 next to the TCP one (with Kubernetes item
+    9), `listen.quic.advertisedPort` 443, and the UDP firewall rule in the operator docs (item 15).
+  - Report to Netty: `SockaddrIn.setIPv4` writes the port in native byte order, so quiche's path
+    events carry it swapped on little-endian machines, see "Netty reports the port of a path
+    event with swapped bytes" in the design document. Remove the workaround in
+    `QuicConnectionHandler#reportedPeer` once a release fixes it.
+  - On by default, once it ran in production.
 
 ## Evergreen / Cleanups
 

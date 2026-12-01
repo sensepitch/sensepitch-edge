@@ -3,6 +3,8 @@ package org.sensepitch.edge;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
+import io.netty.handler.codec.quic.QuicStreamChannel;
+import io.netty.handler.ssl.SniCompletionEvent;
 import io.netty.handler.ssl.SniHandler;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
@@ -13,7 +15,14 @@ import javax.net.ssl.SSLSession;
 /// pipeline without it, see [#requireTls(ChannelPipeline)]. Tests of the request pipeline on an
 /// `EmbeddedChannel`, which has no TLS, put a stand-in of their own at its place.
 ///
-/// One instance per connection.
+/// On the QUIC listener it is the first handler of each request stream, see [QuicListener]. The
+/// handshake completed on the QUIC connection before the stream existed, so when the stream
+/// becomes active it takes the session from the connection and replays the connection's TLS
+/// events into the stream: the [SniCompletionEvent] and a successful
+/// [SslHandshakeCompletionEvent]. The handlers behind it, e.g. [IngressTimeoutHandler] and
+/// [SanitizeHostHandler], then see a stream like a TLS connection.
+///
+/// One instance per connection or request stream.
 ///
 /// @author Jens Wilke
 class TlsSessionHandler extends ChannelInboundHandlerAdapter {
@@ -26,9 +35,12 @@ class TlsSessionHandler extends ChannelInboundHandlerAdapter {
   /// caller, it removes the handler and fires `exceptionCaught`.
   ///
   /// @throws IllegalStateException if the pipeline has neither an [SniHandler] nor an
-  ///   [SslHandler]; the `SniHandler` replaces itself by the `SslHandler` after the ClientHello
+  ///   [SslHandler], and is no QUIC stream; the `SniHandler` replaces itself by the `SslHandler`
+  ///   after the ClientHello, QUIC always runs TLS 1.3
   void requireTls(ChannelPipeline pipeline) {
-    if (pipeline.get(SniHandler.class) == null && pipeline.get(SslHandler.class) == null) {
+    if (!(pipeline.channel() instanceof QuicStreamChannel)
+        && pipeline.get(SniHandler.class) == null
+        && pipeline.get(SslHandler.class) == null) {
       throw new IllegalStateException("No TLS in front of the request pipeline");
     }
   }
@@ -38,11 +50,29 @@ class TlsSessionHandler extends ChannelInboundHandlerAdapter {
   @Override
   public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
     if (evt instanceof SslHandshakeCompletionEvent completion && completion.isSuccess()) {
-      SSLSession session = ctx.pipeline().get(SslHandler.class).engine().getSession();
-      protocol = session.getProtocol();
-      cipher = session.getCipherSuite();
+      take(ctx.pipeline().get(SslHandler.class).engine().getSession());
     }
     super.userEventTriggered(ctx, evt);
+  }
+
+  /// On a QUIC stream: takes the session of the connection and replays its TLS events behind this
+  /// handler, after the stream became active, as on a TLS connection, see the class doc
+  @Override
+  public void channelActive(ChannelHandlerContext ctx) throws Exception {
+    super.channelActive(ctx);
+    if (ctx.channel() instanceof QuicStreamChannel stream) {
+      take(stream.parent().sslEngine().getSession());
+      SniCompletionEvent sni = QuicConnectionHandler.of(stream.parent()).sni();
+      if (sni != null) {
+        ctx.fireUserEventTriggered(sni);
+      }
+      ctx.fireUserEventTriggered(SslHandshakeCompletionEvent.SUCCESS);
+    }
+  }
+
+  private void take(SSLSession session) {
+    protocol = session.getProtocol();
+    cipher = session.getCipherSuite();
   }
 
   /// Negotiated protocol as reported by the JDK, e.g. `TLSv1.3`; set before the first request is

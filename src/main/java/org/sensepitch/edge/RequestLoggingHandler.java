@@ -124,6 +124,10 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
   private long bytesSentStart;
   CountByteIoHandler countByteIoHandler;
 
+  /// The QUIC connection of the request stream, `null` on the TLS listener, set when the channel
+  /// becomes active
+  private QuicConnectionHandler quic;
+
   private final ProxyMetrics metrics;
   private final boolean trustTraceparent;
 
@@ -194,6 +198,7 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
     if (countByteIoHandler == null) {
       countByteIoHandler = DUMMY_COUNT_BYTE_IO_HANDLER;
     }
+    quic = ClientConnection.quic(ctx.channel());
     connectionEstablishedNanos = ticker.nanoTime();
     super.channelActive(ctx);
   }
@@ -360,6 +365,9 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
     try {
       logger.logRequest(this);
       requestCount++;
+      if (quic != null) {
+        quic.requestLogged();
+      }
     } catch (Throwable e) {
       LOG.incrementAndWarnOnce(
           metrics.requestLogErrorCounter,
@@ -517,17 +525,25 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
 
   @Override
   public String connectionId() {
-    return DiagnosticLogSink.localChannelId(channel);
+    return DiagnosticLogSink.localChannelId(ClientConnection.of(channel));
   }
 
+  /// On QUIC the requests of the connection, whose streams log one request each
   @Override
   public int connectionRequestCount() {
-    return requestCount;
+    return quic != null ? quic.requestsLogged() : requestCount;
+  }
+
+  /// [RequestLogInfo#HTTP_3] for a request over QUIC, see there
+  @Override
+  public HttpVersion protocolVersion() {
+    return quic != null ? HTTP_3 : RequestBackedLogInfo.super.protocolVersion();
   }
 
   @Override
   public InetAddress clientAddress() {
-    if (channel != null && channel.remoteAddress() instanceof InetSocketAddress address) {
+    if (channel != null
+        && ClientConnection.remoteAddress(channel) instanceof InetSocketAddress address) {
       return address.getAddress();
     }
     return null;
@@ -535,7 +551,8 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
 
   @Override
   public int clientPort() {
-    if (channel != null && channel.remoteAddress() instanceof InetSocketAddress address) {
+    if (channel != null
+        && ClientConnection.remoteAddress(channel) instanceof InetSocketAddress address) {
       return address.getPort();
     }
     return 0;
@@ -543,7 +560,8 @@ public class RequestLoggingHandler extends ChannelDuplexHandler implements Reque
 
   @Override
   public int serverPort() {
-    if (channel != null && channel.localAddress() instanceof InetSocketAddress address) {
+    if (channel != null
+        && ClientConnection.localAddress(channel) instanceof InetSocketAddress address) {
       return address.getPort();
     }
     return 0;

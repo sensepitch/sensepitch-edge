@@ -45,7 +45,7 @@ The connection to the upstream is a separate matter, see
 | HTTP/2 cleartext (h2c) | not supported | done, nothing listens for it |
 | HTTP/1.1 over TLS | full request processing | done |
 | HTTP/2 over TLS | full request processing | planned, needs ALPN |
-| HTTP/3 over QUIC | full request processing | not started, see [quic-http3-draft.md](quic-http3-draft.md) |
+| HTTP/3 over QUIC | full request processing | opt-in with `listen.quic.enable`, see [quic-http3.md](quic-http3.md) |
 
 ```text
 TCP listen.httpPort (80)
@@ -63,7 +63,10 @@ TCP listen.httpsPort (443)
                   ├── routing (site selection), protection
                   └── upstream forwarding
 
-UDP 443, QUIC, HTTP/3: not started
+UDP listen.quic.port (443), opt-in
+  └── QUIC (TLS 1.3 always, inside the QUIC handshake)
+      └── per request stream: Http3FrameToHttpObjectCodec
+          └── Proxy#addHttpHandlers: the request pipeline, as above
 ```
 
 On 2026-11-26, before the edge pinned its TLS versions, a measurement with Netty 4.2.21 and its
@@ -197,8 +200,10 @@ is always `https`; there is no branch for a request without TLS.
 The check runs once per connection, when the channel is set up:
 [`Proxy#addHttpHandlers`](../../src/main/java/org/sensepitch/edge/Proxy.java) throws unless the
 `TlsSessionHandler` is in the pipeline and it finds an `SniHandler` or an `SslHandler` in front,
-and Netty's `ChannelInitializer` closes the connection. At that point the TLS listener has the
-`SniHandler`; it replaces itself by the `SslHandler` after the ClientHello, so both are accepted.
+or the channel is a QUIC stream, and Netty's `ChannelInitializer` closes the connection. At that
+point the TLS listener has the `SniHandler`; it replaces itself by the `SslHandler` after the
+ClientHello, so both are accepted. A QUIC stream exists only after the QUIC handshake, which is
+TLS 1.3, see [quic-http3.md](quic-http3.md).
 The check is not done in `handlerAdded` of the `TlsSessionHandler`: Netty (4.2.21,
 `DefaultChannelPipeline.callHandlerAdded0`) does not pass an exception from there to the caller,
 it removes the handler and fires `exceptionCaught`.

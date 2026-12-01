@@ -9,6 +9,9 @@ server {
     # Listen HTTPS
     # listen 443 ssl http2;
     listen 443 ssl;
+    # and HTTP/3 over QUIC on UDP port 443, for the h3 steps of performance-test/benchmark;
+    # reuseport distributes the QUIC packets to the workers
+    listen 443 quic reuseport;
     server_name _;
 
     # the image links the log to standard out; NGINX_PROXY_ACCESS_LOG=off switches it off, to

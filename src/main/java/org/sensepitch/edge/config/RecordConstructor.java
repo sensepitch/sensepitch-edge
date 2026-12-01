@@ -162,7 +162,7 @@ public class RecordConstructor {
   static Object createValueObject(Type type, Node node, ProxyEnvironment environment) {
     if (type.equals(String.class)) {
       return scalarValue(node);
-    } else if (type.equals(int.class)) {
+    } else if (type.equals(int.class) || type.equals(Integer.class)) {
       try {
         return Integer.valueOf(scalarValue(node));
       } catch (NumberFormatException e) {

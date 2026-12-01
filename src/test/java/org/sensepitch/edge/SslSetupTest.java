@@ -204,6 +204,67 @@ class SslSetupTest {
     assertThat(setup.map("two.one.example.org")).isSameAs(fallback);
   }
 
+  // QUIC contexts
+
+  /// The QUIC contexts follow the rules of the TLS contexts: a context per entry, the default on a
+  /// miss
+  @Test
+  void quicContextsAreSelectedLikeTheTlsContexts() {
+    SslConfig wildcardSsl =
+        SslConfig.builder()
+            .certPath("classpath:ssl/wildcard.crt")
+            .keyPath("classpath:ssl/test.key")
+            .build();
+    SslSetup setup =
+        SslSetup.build(
+            ListenConfig.builder()
+                .ssl(ConfigReloadTest.TEST_SSL)
+                .snis(List.of(new SniConfig("*.example.org", wildcardSsl)))
+                .build(),
+            Set.of(),
+            null,
+            new ConfigFiles(),
+            true);
+    var fallback = setup.mapQuic(null);
+    assertThat(fallback).isNotNull();
+    assertThat(setup.mapQuic("one.example.org")).isNotNull().isNotSameAs(fallback);
+    assertThat(setup.mapQuic("-bad.example.org")).isSameAs(fallback);
+    assertThat(setup.mapQuic("example.com")).isSameAs(fallback);
+  }
+
+  @Test
+  void quicContextOfASetupWithoutQuicIsRefused() {
+    SslSetup setup = build(ListenConfig.builder().ssl(ConfigReloadTest.TEST_SSL).build());
+    assertThatThrownBy(() -> setup.mapQuic(null))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("QUIC is disabled");
+  }
+
+  /// A bundle without a QUIC context, shared from the class path or taken over from the previous
+  /// setup, is loaded again for a setup with QUIC; a bundle with one serves both. The class path
+  /// bundles are shared by the JVM and keyed by the configured location, so this test uses a
+  /// spelling only this class uses, the Let's Encrypt tests of this class run in order with it.
+  @Test
+  void bundleWithoutQuicContextIsLoadedAgainForQuic() throws IOException {
+    ListenConfig classPath =
+        ListenConfig.builder()
+            .ssl(
+                SslConfig.builder()
+                    .certPath("classpath:/letsencrypt/live/example.org/fullchain.pem")
+                    .keyPath("classpath:/letsencrypt/live/example.org/privkey.pem")
+                    .build())
+            .build();
+    SslSetup withoutQuic = build(classPath);
+    SslSetup withQuic = SslSetup.build(classPath, Set.of(), null, new ConfigFiles(), true);
+    assertThat(withQuic.map(null)).isNotSameAs(withoutQuic.map(null));
+    assertThat(build(classPath).map(null)).isSameAs(withQuic.map(null));
+    SslFiles ssl = copyKeyAndCertificate();
+    SslSetup first = build(ssl.listen());
+    SslSetup next = SslSetup.build(ssl.listen(), Set.of(), first, new ConfigFiles(), true);
+    assertThat(next.map(null)).isNotSameAs(first.map(null));
+    assertThat(next.mapQuic(null)).isNotNull();
+  }
+
   @Test
   void wildcardLetsEncryptUsesSuffixDirectory() {
     var listen =

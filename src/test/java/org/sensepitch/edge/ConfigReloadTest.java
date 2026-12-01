@@ -3,6 +3,7 @@ package org.sensepitch.edge;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 import static org.sensepitch.edge.TestingParameters.EVENT_TIMEOUT;
 
@@ -668,6 +669,22 @@ class ConfigReloadTest {
     assertThat(reload(otherPort)).isTrue();
     assertThat(logs.messages(Proxy.class))
         .contains("Configuration change of 'listen.httpsPort' needs a restart, ignored");
+  }
+
+  /// The QUIC listener is bound at startup; switching it on by a reload warns and builds no QUIC
+  /// contexts, the proxy started without them
+  @Test
+  void quicChangeIsWarnedAndIgnored() {
+    ProxyConfig withQuic =
+        CONFIG.toBuilder()
+            .listen(
+                CONFIG.listen().toBuilder().quic(QuicConfig.builder().enable(true).build()).build())
+            .build();
+    assertThat(reload(withQuic)).isTrue();
+    assertThat(logs.messages(Proxy.class))
+        .contains("Configuration change of 'listen.quic' needs a restart, ignored");
+    assertThatThrownBy(() -> steps.proxy.state().ssl().mapQuic(null))
+        .isInstanceOf(IllegalStateException.class);
   }
 
   /// The redirect port is read when the plain HTTP listener's pipeline is built, like the ports

@@ -212,6 +212,12 @@ public final class RequestLogFieldsWriter {
 
   private static <E extends Exception> void writeProtocol(
       HttpVersion version, RequestLogSink<E> sink) throws E {
+    if (version == RequestLogInfo.HTTP_3) {
+      sink.string(OtelLogFields.NETWORK_PROTOCOL_NAME, "http");
+      sink.string(OtelLogFields.NETWORK_PROTOCOL_VERSION, "3");
+      sink.string(OtelLogFields.NETWORK_TRANSPORT, "quic");
+      return;
+    }
     if (version == HttpVersion.HTTP_1_1) {
       sink.string(OtelLogFields.NETWORK_PROTOCOL_NAME, "http");
       sink.string(OtelLogFields.NETWORK_PROTOCOL_VERSION, "1.1");
