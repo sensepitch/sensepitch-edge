@@ -2,9 +2,7 @@ package org.sensepitch.edge;
 
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.*;
-import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.*;
 import io.netty.handler.codec.http3.Http3FrameToHttpObjectCodec;
 import io.netty.handler.codec.quic.QuicSslContext;
@@ -107,6 +105,9 @@ public class Proxy implements ProxyContext {
 
   /// Read once, the event loops are sized by it, see [#environment()]
   private final ProxyEnvironment environment = ProxyEnvironment.current();
+
+  /// Chosen once, all channels of the proxy use it, see [Transport#current()]
+  private final Transport transport = Transport.current();
 
   private final EventLoopGroup eventLoopGroup;
 
@@ -228,7 +229,8 @@ public class Proxy implements ProxyContext {
       connectionConfig = config.listen().connection();
     }
     eventLoopGroup =
-        new MultiThreadIoEventLoopGroup(environment.eventLoopThreads(), NioIoHandler.newFactory());
+        new MultiThreadIoEventLoopGroup(
+            environment.eventLoopThreads(), transport.ioHandlerFactory());
     this.config = config;
     QuicConfig quic = config.listen().quic();
     altSvcHandler = quic.enable() ? new AltSvcHandler(quic.advertisedPort()) : null;
@@ -453,7 +455,7 @@ public class Proxy implements ProxyContext {
       listenersBound = bound;
     }
     dumpConfig(config);
-    bossGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+    bossGroup = new MultiThreadIoEventLoopGroup(1, transport.ioHandlerFactory());
     try {
       ChannelFuture f;
       try {
@@ -461,7 +463,7 @@ public class Proxy implements ProxyContext {
       } finally {
         bound.complete(null);
       }
-      LOG.info("Open SSL: " + OpenSsl.versionString());
+      LOG.info("Open SSL: " + OpenSsl.versionString() + ", transport: " + transport.name());
       LOG.info(
           "Proxy listening on " + config.listen().address() + ":" + config.listen().httpsPort());
       LOG.trace("tracing enabled");
@@ -485,7 +487,7 @@ public class Proxy implements ProxyContext {
     // different one, -Dio.netty.allocator.type switches it globally, or use childOption() here
     // for the accepted connections; option() would only cover the listening socket.
     sb.group(bossGroup, eventLoopGroup)
-        .channel(NioServerSocketChannel.class)
+        .channel(transport.serverSocketChannel())
         // .option(ChannelOption.SO_SNDBUF, 1 * 1024) // testing
         .childHandler(
             new ChannelInitializer<SocketChannel>() {
@@ -513,6 +515,7 @@ public class Proxy implements ProxyContext {
       quicListener =
           QuicListener.bind(
               eventLoopGroup,
+              transport,
               environment.eventLoopThreads(),
               addr,
               config.listen().quic(),
@@ -562,7 +565,7 @@ public class Proxy implements ProxyContext {
     ServerBootstrap httpSb = new ServerBootstrap();
     httpSb
         .group(bossGroup, eventLoopGroup)
-        .channel(NioServerSocketChannel.class)
+        .channel(transport.serverSocketChannel())
         .childHandler(
             new ChannelInitializer<SocketChannel>() {
               @Override
@@ -861,6 +864,11 @@ public class Proxy implements ProxyContext {
   @Override
   public ProxyEnvironment environment() {
     return environment;
+  }
+
+  @Override
+  public Transport transport() {
+    return transport;
   }
 
   /// Fixed at startup, a change of `listen.quic` needs a restart

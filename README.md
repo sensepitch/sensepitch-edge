@@ -45,8 +45,8 @@ Traditionally, the JVM was avoided at the network edge because of long start‑u
 
 The edge is compared with NGINX and HAProxy as TLS reverse proxies in front of the same upstream,
 an NGINX serving static files, on one machine. The benchmark, its method and how to run it are in
-[performance-test/benchmark](performance-test/benchmark/README.md); the run below with all
-results, the raw output and the machine data is in
+[performance-test/benchmark](performance-test/benchmark/README.md); the summary of the run below
+with all results and the machine data is in
 [performance-test/runs/2026-11-28-175511-benchmark-diligent](performance-test/runs/2026-11-28-175511-benchmark-diligent/summary.md).
 
 - Run 2026-11-28, mode `diligent`: each variant three times, 10 s warm-up, 10 s measured, a fresh
@@ -1467,6 +1467,14 @@ shutdown messages are lost. The proxy stops Log4j2 itself when the shutdown is c
 Tracing costs a level check per trace call. For maximum performance,
 `SENSEPITCH_EDGE_DISABLE_TRACE=true` removes the trace code completely, a configured trace level
 then has no effect. The former variable `SENSEPITCH_EDGE_LOG_LEVEL` is no longer supported.
+
+## Network transport
+
+On Linux x86_64 and aarch64 the edge uses Netty's native epoll transport, elsewhere the JDK's NIO;
+the startup log names it (`transport: epoll`). With epoll, HTTP/3 sends several datagrams of a
+connection in one system call (GSO) and receives coalesced datagrams (GRO).
+`-Dio.netty.transport.noNative=true` forces NIO, e.g. to rule out the native transport when
+investigating a problem. See [transport.md](doc/design/transport.md).
 
 ## Build verification
 

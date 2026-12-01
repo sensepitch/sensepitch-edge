@@ -33,6 +33,12 @@ class DefaultUpstreamIT {
     public boolean quicEnabled() {
       return false;
     }
+
+    /// The loops of these tests are NIO
+    @Override
+    public Transport transport() {
+      return Transport.nio();
+    }
   }
 
   @Test

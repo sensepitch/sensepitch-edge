@@ -150,7 +150,8 @@ HTTP/3 example (proposal, not measured). The field section limit of HTTP/3 is th
 headers (proposal).
 
 Later, not now: 0-RTT (NGINX and HAProxy have it off by default, and replayed early data needs
-its own decision), GSO and BPF tuning, `SO_RCVBUF`.
+its own decision), BPF steering, `SO_RCVBUF`. GSO and GRO came with the epoll transport, see
+[transport.md](transport.md).
 
 ### Address validation, amplification and handshake floods
 
@@ -301,10 +302,11 @@ QUIC codec's per packet work in Java.
 Not chosen:
 
 - A BPF program that steers the packets to the socket by connection ID, as NGINX (`quic_bpf`) and
-  Envoy do: it needs the epoll transport and native code of our own; the dispatcher does it in
-  Java, at the cost of handing a packet to another loop when the kernel picked the wrong socket.
-- The epoll transport with GSO and GRO: parked in [NOT-YET.md](../../NOT-YET.md), it changes the
-  transport of the whole proxy, not only of QUIC.
+  Envoy do: it needs native code of our own; the dispatcher does it in Java, at the cost of
+  handing a packet to another loop when the kernel picked the wrong socket.
+
+The epoll transport with UDP GRO and GSO followed on 2026-12-01 as a change of its own, for the
+whole proxy, see [transport.md](transport.md).
 
 ### The QUIC contexts are built in `SslSetup`, next to the TCP ones
 
@@ -363,8 +365,6 @@ All read on 2026-11-29 unless stated.
 
 - **A QUIC library other than Netty's**: dropped. The edge is built on Netty, and Netty's codec
   shares the `HttpObject` model with the rest of the pipeline.
-- **The epoll transport**, for `SO_REUSEPORT`, GSO and GRO: parked, see "One UDP socket per event
-  loop".
 - **HTTP/2 first**: HTTP/2 over TLS is "planned, needs ALPN" in
   [encrypted-transport.md](encrypted-transport.md). The entry asked for HTTP/3.
 - **QUIC terminated in front of the edge** (a CDN or a load balancer): against the direct node
@@ -376,8 +376,8 @@ All read on 2026-11-29 unless stated.
 ## Limitations
 
 - A packet the kernel hands to another socket than its connection's, after a migration, is
-  passed to the other loop by `QuicCodecDispatcher`. No BPF steering, no GSO or GRO, see "One UDP
-  socket per event loop".
+  passed to the other loop by `QuicCodecDispatcher`. No BPF steering, see "One UDP socket per
+  event loop". GSO and GRO only on the epoll transport, see [transport.md](transport.md).
 - The send timeout of a stream sees completed writes only: a stream has no outbound buffer whose
   progress could be observed, see `IngressTimeoutHandler`. A write completes when QUIC took it
   within the flow control window.

@@ -33,6 +33,10 @@ jobs:
     - name: Build, test and check, with the excessive tests
       run: ./mvnw clean verify -Dexcessive
 
+    # the build uses epoll on Linux; keep the NIO transport working, see doc/design/transport.md
+    - name: All tests on the NIO transport
+      run: ./mvnw verify -Dfast -Dio.netty.transport.noNative=true
+
     - name: Upload test reports
       uses: actions/upload-artifact@v7
       if: failure()

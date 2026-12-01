@@ -4,14 +4,18 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
-import io.netty.channel.socket.nio.NioChannelOption;
-import io.netty.channel.socket.nio.NioDatagramChannel;
+import io.netty.channel.FixedRecvByteBufAllocator;
+import io.netty.channel.epoll.EpollChannelOption;
+import io.netty.channel.epoll.EpollDatagramChannel;
 import io.netty.handler.codec.http3.DefaultHttp3SettingsFrame;
 import io.netty.handler.codec.http3.Http3;
 import io.netty.handler.codec.http3.Http3ServerConnectionHandler;
 import io.netty.handler.codec.http3.Http3Settings;
+import io.netty.handler.codec.quic.EpollQuicUtils;
 import io.netty.handler.codec.quic.QuicChannel;
+import io.netty.handler.codec.quic.QuicChannelOption;
 import io.netty.handler.codec.quic.QuicCodecDispatcher;
 import io.netty.handler.codec.quic.QuicConnectionIdGenerator;
 import io.netty.handler.codec.quic.QuicServerCodecBuilder;
@@ -19,7 +23,6 @@ import io.netty.handler.codec.quic.QuicSslContext;
 import io.netty.handler.codec.quic.QuicSslContextBuilder;
 import io.netty.util.Mapping;
 import java.net.InetSocketAddress;
-import java.net.StandardSocketOptions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -56,6 +59,12 @@ final class QuicListener {
   /// The flow control window of a request stream in bytes, as in Netty's HTTP/3 example
   static final long INITIAL_MAX_STREAM_DATA = 1_000_000;
 
+  /// The receive buffer of a socket with UDP GRO, the most the kernel coalesces into one read
+  static final int MAX_GRO_READ = 65_536;
+
+  /// The datagrams of a connection sent in one GSO send at most, a proposal, not measured
+  static final int GSO_SEGMENTS = 10;
+
   /// The UDP sockets, one per event loop
   private final List<Channel> channels;
 
@@ -69,6 +78,7 @@ final class QuicListener {
 
   /// Binds the listener on `address` and [QuicConfig#port()], one socket per event loop
   ///
+  /// @param transport the transport of `group`; on epoll the sockets use UDP GRO and GSO
   /// @param sockets the number of sockets, the event loops of `group`; each bind takes the next
   ///   loop of the group
   /// @param hostToContext selects the QUIC context by server name, read on every handshake, so a
@@ -76,6 +86,7 @@ final class QuicListener {
   /// @param requestStreamHandler a sharable handler that sets up the pipeline of a request stream
   static QuicListener bind(
       EventLoopGroup group,
+      Transport transport,
       int sockets,
       String address,
       QuicConfig quic,
@@ -108,6 +119,8 @@ final class QuicListener {
                         true));
           }
         };
+    // GSO, several datagrams of a connection in one send, where the kernel supports it
+    boolean gso = transport.epoll() && EpollDatagramChannel.isSegmentedDatagramPacketSupported();
     // shared by the sockets of the port, see the class doc
     QuicCodecDispatcher dispatcher =
         new QuicCodecDispatcher() {
@@ -117,7 +130,7 @@ final class QuicListener {
             channel
                 .pipeline()
                 .addLast(
-                    codec(quic, connection, sslContext, connectionHandlers)
+                    codec(quic, connection, sslContext, connectionHandlers, gso)
                         .localConnectionIdLength(localConnectionIdLength)
                         .connectionIdAddressGenerator(ids)
                         .build());
@@ -127,9 +140,16 @@ final class QuicListener {
     Bootstrap bootstrap =
         new Bootstrap()
             .group(group)
-            .channel(NioDatagramChannel.class)
-            .option(NioChannelOption.of(StandardSocketOptions.SO_REUSEPORT), true)
+            .channel(transport.datagramChannel())
+            .option(transport.reusePort(), true)
             .handler(dispatcher);
+    if (transport.epoll()) {
+      // a read takes the datagrams of a flow the kernel coalesced, up to 64 KiB; a smaller buffer
+      // would truncate them
+      bootstrap
+          .option(EpollChannelOption.UDP_GRO, true)
+          .option(ChannelOption.RECVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(MAX_GRO_READ));
+    }
     List<Channel> channels = new ArrayList<>();
     for (int i = 0; i < sockets; i++) {
       channels.add(bootstrap.bind(bindAddress).sync().channel());
@@ -150,8 +170,15 @@ final class QuicListener {
       QuicConfig quic,
       ConnectionConfig connection,
       QuicSslContext sslContext,
-      ChannelHandler connectionHandlers) {
-    return Http3.newQuicServerCodecBuilder()
+      ChannelHandler connectionHandlers,
+      boolean gso) {
+    QuicServerCodecBuilder builder = Http3.newQuicServerCodecBuilder();
+    if (gso) {
+      builder.option(
+          QuicChannelOption.SEGMENTED_DATAGRAM_PACKET_ALLOCATOR,
+          EpollQuicUtils.newSegmentedAllocator(GSO_SEGMENTS));
+    }
+    return builder
         .sslContext(sslContext)
         .maxIdleTimeout(connection.receiveTimeoutSeconds(), TimeUnit.SECONDS)
         .initialMaxData(INITIAL_MAX_DATA)

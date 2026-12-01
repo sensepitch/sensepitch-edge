@@ -139,6 +139,27 @@
         <classifier>linux-aarch_64</classifier>
         <scope>runtime</scope>
     </dependency>
+    <!-- the epoll transport, used on Linux when its native library loads, NIO elsewhere; see
+         doc/design/transport.md. Only the Linux libraries of the image and the nodes. -->
+    <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-transport-classes-epoll</artifactId>
+        <version>${netty.version}</version>
+    </dependency>
+    <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-transport-native-epoll</artifactId>
+        <version>${netty.version}</version>
+        <classifier>linux-x86_64</classifier>
+        <scope>runtime</scope>
+    </dependency>
+    <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-transport-native-epoll</artifactId>
+        <version>${netty.version}</version>
+        <classifier>linux-aarch_64</classifier>
+        <scope>runtime</scope>
+    </dependency>
 
     <dependency>
       <groupId>org.projectlombok</groupId>
@@ -742,6 +763,14 @@
                     <exclude>META-INF/license/**</exclude>
                     <exclude>META-INF/maven/**</exclude>
                     <exclude>META-INF/native-image/**</exclude>
+                  </excludes>
+                </filter>
+                <!-- The native epoll jars ship the same Maven metadata (compared byte by byte for
+                     4.2.21.Final); keep the copy from linux-x86_64. -->
+                <filter>
+                  <artifact>io.netty:netty-transport-native-epoll:*:linux-aarch_64</artifact>
+                  <excludes>
+                    <exclude>META-INF/maven/**</exclude>
                   </excludes>
                 </filter>
                 <filter>

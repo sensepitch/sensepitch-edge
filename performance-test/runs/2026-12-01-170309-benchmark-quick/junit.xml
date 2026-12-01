@@ -1,0 +1,223 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="knockout.sh" tests="109" failures="0" errors="0" skipped="0" time="1927.370">
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 0b on 10 1)" time="8.459">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 0b on 10 1)" time="8.250">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 0b on 10 1)" time="11.882">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 0b on 10 1)" time="8.334">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 0b on 10 1)" time="8.189">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 0b on 10 1)" time="11.775">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 0b off 10 1)" time="7.003">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 0b off 10 1)" time="6.869">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 0b off 10 1)" time="11.706">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 0b off 10 1)" time="6.978">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 0b off 10 1)" time="6.883">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 0b off 10 1)" time="11.641">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 0b on 100 1)" time="8.975">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 0b on 100 1)" time="8.033">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 0b on 100 1)" time="11.919">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 0b on 100 1)" time="17.252">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 0b on 100 1)" time="8.018">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 0b on 100 1)" time="12.037">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 0b off 100 1)" time="31.820">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 0b off 100 1)" time="6.919">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 0b off 100 1)" time="11.724">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 0b off 100 1)" time="18.446">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 0b off 100 1)" time="6.953">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 0b off 100 1)" time="26.124">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 0b on 1000 1)" time="21.546">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 0b on 1000 1)" time="7.851">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 0b on 1000 1)" time="12.026">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 0b on 1000 1)" time="79.967">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 0b on 1000 1)" time="17.852">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 0b on 1000 1)" time="12.248">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 0b off 1000 1)" time="19.445">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 0b off 1000 1)" time="49.297">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 0b off 1000 1)" time="11.913">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 0b off 1000 1)" time="80.116">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 0b off 1000 1)" time="17.108">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 0b off 1000 1)" time="11.913">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 512b on 10 1)" time="27.834">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 512b on 10 1)" time="12.418">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 512b on 10 1)" time="24.212">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 512b on 10 1)" time="8.069">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 512b on 10 1)" time="8.113">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 512b on 10 1)" time="11.813">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 512b off 10 1)" time="7.011">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 512b off 10 1)" time="6.981">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 512b off 10 1)" time="11.962">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 512b off 10 1)" time="6.993">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 512b off 10 1)" time="6.962">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 512b off 10 1)" time="11.913">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 512b on 100 1)" time="8.457">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 512b on 100 1)" time="7.894">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 512b on 100 1)" time="11.895">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 512b on 100 1)" time="31.580">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 512b on 100 1)" time="7.884">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 512b on 100 1)" time="12.057">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 512b off 100 1)" time="19.447">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 512b off 100 1)" time="6.937">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 512b off 100 1)" time="11.707">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 512b off 100 1)" time="30.785">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 512b off 100 1)" time="6.892">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 512b off 100 1)" time="11.921">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 512b on 1000 1)" time="19.199">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 512b on 1000 1)" time="7.762">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 512b on 1000 1)" time="12.111">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 512b on 1000 1)" time="70.779">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 512b on 1000 1)" time="17.801">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 512b on 1000 1)" time="13.369">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 512b off 1000 1)" time="36.888">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 512b off 1000 1)" time="32.737">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 512b off 1000 1)" time="12.240">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 512b off 1000 1)" time="69.916">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 512b off 1000 1)" time="17.630">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 512b off 1000 1)" time="13.143">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 10kb on 10 1)" time="35.577">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 10kb on 10 1)" time="19.912">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 10kb on 10 1)" time="21.354">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 10kb on 10 1)" time="7.706">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 10kb on 10 1)" time="7.745">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 10kb on 10 1)" time="12.035">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 10kb off 10 1)" time="7.305">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 10kb off 10 1)" time="7.430">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 10kb off 10 1)" time="12.147">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 10kb off 10 1)" time="7.221">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 10kb off 10 1)" time="7.293">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 10kb off 10 1)" time="12.201">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 10kb on 100 1)" time="8.353">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 10kb on 100 1)" time="7.714">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 10kb on 100 1)" time="12.400">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 10kb on 100 1)" time="45.226">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 10kb on 100 1)" time="7.611">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 10kb on 100 1)" time="12.315">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 10kb off 100 1)" time="7.224">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 10kb off 100 1)" time="7.364">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 10kb off 100 1)" time="12.173">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 10kb off 100 1)" time="43.139">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 10kb off 100 1)" time="7.135">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 10kb off 100 1)" time="11.931">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 10kb on 1000 1)" time="10.814">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 10kb on 1000 1)" time="7.585">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 10kb on 1000 1)" time="12.361">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 10kb on 1000 1)" time="79.646">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 10kb on 1000 1)" time="18.035">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 10kb on 1000 1)" time="13.365">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h1 10kb off 1000 1)" time="7.450">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h1 10kb off 1000 1)" time="61.022">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h1 10kb off 1000 1)" time="12.144">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="nginx (h3 10kb off 1000 1)" time="79.801">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="haproxy (h3 10kb off 1000 1)" time="17.711">
+    </testcase>
+    <testcase classname="knockout-tests/10-steps.suite.sh" name="edge (h3 10kb off 1000 1)" time="13.450">
+    </testcase>
+    <testcase classname="knockout-tests/90-summary.sh" name="knockout-tests/90-summary.sh" time="0.149">
+    </testcase>
+  </testsuite>
+</testsuites>

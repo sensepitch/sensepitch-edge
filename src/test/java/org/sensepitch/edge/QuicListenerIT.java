@@ -540,7 +540,7 @@ class QuicListenerIT {
           exchange.close();
         });
     upstream.start();
-    port = Loopback.freePort();
+    port = Loopback.freeTcpAndUdpPort();
     Path countryDatabase = directory.resolve("country.mmdb");
     TinyMmdb.writeGeoLite2Country(countryDatabase, "DE");
     ListenConfig.Builder listenBuilder =

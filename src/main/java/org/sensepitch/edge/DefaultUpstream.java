@@ -10,7 +10,6 @@ import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoop;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.http.HttpClientCodec;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.Promise;
@@ -52,7 +51,7 @@ public class DefaultUpstream implements Upstream {
     }
     bootstrap =
         new Bootstrap()
-            .channel(NioSocketChannel.class)
+            .channel(ctx.transport().socketChannel())
             // deliberately no ChannelOption.ALLOCATOR, so this uses ByteBufAllocator.DEFAULT
             // like the ingress side does, see Proxy.start()
             .option(ChannelOption.SO_KEEPALIVE, true)
