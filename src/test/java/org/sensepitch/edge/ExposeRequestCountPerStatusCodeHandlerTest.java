@@ -17,7 +17,8 @@ class ExposeRequestCountPerStatusCodeHandlerTest {
 
   private static final String REQUEST_DURATION = "sensepitch_ingress_request_duration_seconds";
 
-  /// A client can send any token as method; each new one would be a new series
+  /// Any token as method would be a new series; in the proxy [SanitizeHostHandler] replaces an
+  /// unsupported method before, this handler bounds the label on its own
   @Test
   void unknownMethodsShareOneLabelValue() {
     ExposeRequestCountPerStatusCodeHandler handler = new ExposeRequestCountPerStatusCodeHandler();

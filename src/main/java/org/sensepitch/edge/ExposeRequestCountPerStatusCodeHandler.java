@@ -7,9 +7,10 @@ import io.prometheus.metrics.model.snapshots.Unit;
 import java.util.function.Consumer;
 
 /// The request metrics taken from the request log record: durations and sizes by ingress, the
-/// traffic type by country. Every label value is bounded: the ingress by the known hosts, the
-/// method by the known methods (any other is `_OTHER`, a client can send any token as method), the
-/// status code to 99..600, the traffic type and the country are the edge's own values.
+/// traffic type by country. Every label value is bounded: the ingress by the known hosts; the
+/// method by the known methods, any other is `_OTHER`, a second bound behind [SanitizeHostHandler],
+/// which replaces an unsupported method of the request before it reaches the request log; the
+/// status code to 99..600; the traffic type and the country are the edge's own values.
 ///
 /// @author Jens Wilke
 public class ExposeRequestCountPerStatusCodeHandler implements HasMultipleMetrics, RequestLogger {

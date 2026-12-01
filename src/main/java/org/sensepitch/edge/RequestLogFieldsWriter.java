@@ -36,9 +36,9 @@ public final class RequestLogFieldsWriter {
   static final Set<String> KNOWN_METHODS =
       Set.of("CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE");
 
-  /// The method if the conventions know it, otherwise [#OTHER_METHOD]: a client can send any token
-  /// as method, so it is bounded before it becomes a field or a label value, see
-  /// [ExposeRequestCountPerStatusCodeHandler]
+  /// The method if the conventions know it, otherwise [#OTHER_METHOD], so a field or a label value
+  /// stays bounded on its own, see [ExposeRequestCountPerStatusCodeHandler]; in the proxy
+  /// [SanitizeHostHandler] has replaced an unsupported method already
   static String knownMethod(String method) {
     return KNOWN_METHODS.contains(method) ? method : OTHER_METHOD;
   }
