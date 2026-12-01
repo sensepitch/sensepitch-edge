@@ -5,7 +5,7 @@
 #    against the JSON schemas in charts/kubeconform-schemas, never downloaded, and the render
 #    refused with a too short terminationGracePeriodSeconds.
 # 2. On a disposable single-node kind cluster, pinned kind and node image: builds the edge image
-#    once from the JAR in target/, loads it with `kind load docker-image`, installs the chart with
+#    once from the JAR in target/, loads it with `kind load image-archive`, installs the chart with
 #    `helm upgrade --install --wait` and `image.pullPolicy=Never`, then verifies
 #    - pod readiness and HTTPS through the Service, from a client pod inside the cluster,
 #    - a rotated TLS Secret reaches the running pods: each logs the certificate reload and the
@@ -75,7 +75,7 @@ work_dir=$(mktemp -d "${TMPDIR:-/tmp}/sensepitch-kind-test.XXXXXX")
 cluster_created=
 
 log() { printf '\n== %s\n' "$*"; }
-fail() { printf 'FAILED: %s\n' "$*" >&2; exit 1; }
+die() { printf 'FAILED: %s\n' "$*" >&2; exit 1; }
 
 cleanup() {
   local result=$?
@@ -97,7 +97,7 @@ trap cleanup EXIT
 
 # Downloads all schemas into the work directory first, so a failed download changes none
 update_schemas() {
-  command -v curl >/dev/null || fail "curl is not on PATH"
+  command -v curl >/dev/null || die "curl is not on PATH"
   local name staged=$work_dir/schemas
   for name in "${KUBERNETES_SCHEMAS[@]}"; do
     curl --silent --show-error --fail --create-dirs \
@@ -119,19 +119,19 @@ update_schemas() {
 case "${1-}" in
   "") ;;
   --update-schemas) update_schemas; exit 0 ;;
-  *) fail "usage: $0 [--update-schemas]" ;;
+  *) die "usage: $0 [--update-schemas]" ;;
 esac
 
 for tool in docker kind kubectl helm kubeconform openssl; do
-  command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+  command -v "$tool" >/dev/null || die "$tool is not on PATH"
 done
 kind version | grep -qF "kind $KIND_VERSION " \
-  || fail "kind $KIND_VERSION required, found: $(kind version)"
+  || die "kind $KIND_VERSION required, found: $(kind version)"
 shopt -s nullglob
 jars=("$project_dir"/target/sensepitch-edge-*-with-dependencies.jar)
 shopt -u nullglob
 [ "${#jars[@]}" -eq 1 ] \
-  || fail "expected one shaded JAR in target/, found ${#jars[@]}; run ./mvnw clean verify"
+  || die "expected one shaded JAR in target/, found ${#jars[@]}; run ./mvnw clean verify"
 
 # --- offline checks
 
@@ -148,15 +148,15 @@ for variant in "" "--set serviceMonitor.enabled=true"; do
       "$work_dir/rendered.yaml" >"$work_dir/kubeconform.txt"; then
     cat "$work_dir/kubeconform.txt"
     if grep -qF "could not find schema" "$work_dir/kubeconform.txt"; then
-      fail "schema missing: add it to the schema lists of this script, run $0 --update-schemas"
+      die "schema missing: add it to the schema lists of this script, run $0 --update-schemas"
     fi
-    fail "the rendered chart does not match the schemas"
+    die "the rendered chart does not match the schemas"
   fi
   cat "$work_dir/kubeconform.txt"
 done
 if helm template "$RELEASE" "$chart_dir" --set terminationGracePeriodSeconds=10 \
     >/dev/null 2>"$work_dir/refused.txt"; then
-  fail "the render accepted a grace period shorter than the shutdown timeout"
+  die "the render accepted a grace period shorter than the shutdown timeout"
 fi
 grep -F "must exceed config.shutdownTimeoutMillis" "$work_dir/refused.txt"
 
@@ -173,7 +173,14 @@ cluster_created=yes
 kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait "$CLUSTER_START_TIMEOUT" \
   --kubeconfig "$work_dir/kubeconfig"
 export KUBECONFIG=$work_dir/kubeconfig
-kind load docker-image --name "$CLUSTER" "$EDGE_IMAGE" "$CLIENT_IMAGE"
+# Only the platform of the Docker host: kind imports with `ctr images import --all-platforms`, which
+# fails with "content digest ... not found" on an image of Docker's containerd image store (the
+# default of the GitHub runners) that has the content of its local platform only, like the
+# multi-platform client image; `kind load docker-image` exports all platforms. kind issues 4050
+# (open) and 4224; kind main still imports so (pkg/cluster/nodeutils/util.go, 2026-12-01).
+platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
+docker save --platform "$platform" --output "$work_dir/images.tar" "$EDGE_IMAGE" "$CLIENT_IMAGE"
+kind load image-archive --name "$CLUSTER" "$work_dir/images.tar"
 
 # --- TLS Secret and install
 
@@ -208,7 +215,7 @@ kubectl --namespace "$NAMESPACE" wait pod --selector "$POD_SELECTOR" --for condi
   --timeout "$ROLLOUT_TIMEOUT"
 mapfile -t pods < <(kubectl --namespace "$NAMESPACE" get pods --selector "$POD_SELECTOR" \
   --output jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
-[ "${#pods[@]}" -ge 2 ] || fail "expected the default two replicas, found ${#pods[@]}"
+[ "${#pods[@]}" -ge 2 ] || die "expected the default two replicas, found ${#pods[@]}"
 printf 'ready: %s\n' "${pods[*]}"
 restarts_before=$(kubectl --namespace "$NAMESPACE" get pods --selector "$POD_SELECTOR" \
   --output jsonpath='{.items[*].status.containerStatuses[0].restartCount}')
@@ -230,8 +237,8 @@ https_request() {
 log "HTTPS through the Service $service_ip"
 response=$(https_request)
 printf '%s\n' "$response"
-[ "$(sed -n 1p <<<"$response")" = "$DEFAULT_SITE_TEXT" ] || fail "unexpected body"
-grep -qE "CN ?= ?edge-first\$" <<<"$response" || fail "not the first certificate"
+[ "$(sed -n 1p <<<"$response")" = "$DEFAULT_SITE_TEXT" ] || die "unexpected body"
+grep -qE "CN ?= ?edge-first\$" <<<"$response" || die "not the first certificate"
 
 # --- Secret rotation
 
@@ -253,19 +260,19 @@ apply_tls_secret edge-rotated
 rotated=$(date +%s)
 for pod in "${pods[@]}"; do
   await_log_line "$pod" "Certificates reloaded" "$SECRET_ROTATION_TIMEOUT" \
-    || fail "$pod did not reload the certificate within $SECRET_ROTATION_TIMEOUT s"
+    || die "$pod did not reload the certificate within $SECRET_ROTATION_TIMEOUT s"
   printf '%s reloaded %d s after the rotation\n' "$pod" "$(($(date +%s) - rotated))"
 done
 for _ in $(seq "$ROTATED_REQUESTS"); do
   response=$(https_request)
   grep -qE "CN ?= ?edge-rotated\$" <<<"$response" \
-    || fail "old certificate after the rotation: $response"
+    || die "old certificate after the rotation: $response"
 done
 printf 'all %d requests served the rotated certificate\n' "$ROTATED_REQUESTS"
 restarts_after=$(kubectl --namespace "$NAMESPACE" get pods --selector "$POD_SELECTOR" \
   --output jsonpath='{.items[*].status.containerStatuses[0].restartCount}')
 [ "$restarts_before" = "$restarts_after" ] \
-  || fail "restart counts changed from $restarts_before to $restarts_after"
+  || die "restart counts changed from $restarts_before to $restarts_after"
 
 # --- graceful shutdown
 
@@ -286,7 +293,7 @@ grep -F "Shutdown started" "$work_dir/terminated.log"
 # Logged as the last step of the shutdown hook; a SIGKILL at the end of the grace period
 # would have prevented it
 grep -F "Shutdown complete" "$work_dir/terminated.log" \
-  || fail "no completed shutdown in the log of ${pods[0]}"
+  || die "no completed shutdown in the log of ${pods[0]}"
 printf 'pod deleted after %d s, terminationGracePeriodSeconds %d\n' "$((end - start))" "$grace"
 
 log "PASSED"

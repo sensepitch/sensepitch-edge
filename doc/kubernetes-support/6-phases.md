@@ -98,8 +98,9 @@ The table groups work by area. After the standalone gate, build in this order:
    `Proxy` constructor, admin endpoint (`/healthz`, `/readyz`), Dockerfile.
 4. **Minimal controller.** Watch GatewayClass, Gateway and HTTPRoute; serve snapshots.
 5. **Extend kind for Gateway API.** Reuse the standalone setup script in local runs and CI.
-   Install pinned Gateway API standard-channel CRDs, load the controller image with
-   `kind load docker-image`, and deploy an echo backend. Add cloud-provider-kind for the
+   Install pinned Gateway API standard-channel CRDs, load the controller image into the node
+   the way the script loads the edge image (`docker save --platform`, `kind load image-archive`;
+   `kind load docker-image` fails on Docker's containerd image store), and deploy an echo backend. Add cloud-provider-kind for the
    LoadBalancer Service in the next item.
 6. **End-to-end routing.** The smallest working path, with one HTTP listener and one backend:
 
