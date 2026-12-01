@@ -153,6 +153,10 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
     event with swapped bytes" in the design document. Remove the workaround in
     `QuicConnectionHandler#reportedPeer` once a release fixes it.
   - On by default, once it ran in production.
+  - Performance, see [quic-performance.md](doc/design/quic-performance.md) "Planned
+    improvements": a lighter pipeline per QUIC stream; the request built directly from the
+    `Http3Headers`; Netty's leak detection off in production, on in the tests; a benchmark run of
+    all three proxies on a quiet machine.
 
 ## Evergreen / Cleanups
 

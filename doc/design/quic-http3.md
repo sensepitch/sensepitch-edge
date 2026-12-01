@@ -290,6 +290,9 @@ Smoke run of the benchmark, 2026-12-01, AMD Ryzen AI 7 PRO 360 (16 cores), 10 co
 responses, cold JVM, 1 s measured, so only the direction counts: the edge over h3 went from 2,844
 to 6,857 req/s, its cores from 4.0 to 12.2.
 
+The findings of all runs and profiles of the day are collected in
+[quic-performance.md](quic-performance.md).
+
 Quick run with several sockets, same machine and day
 (`performance-test/runs/2026-12-01-153049-benchmark-quick`, 108 steps, no errors): the edge over
 h3 reaches 31 to 47 % of the req/s of NGINX over h3 and 32 to 52 % of HAProxy, against 46 to 81 %
