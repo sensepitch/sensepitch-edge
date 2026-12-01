@@ -19,11 +19,30 @@ public final class Digests {
   /// SHA-256 of the input. Excluded from the coverage report: every JDK provides SHA-256
   /// (`MessageDigest` doc, "Every implementation of the Java platform is required to support"),
   /// so the `catch` cannot be reached.
-  @ExcludeFromJacocoGeneratedReport
   public static byte[] sha256(byte[] input) {
+    return newSha256().digest(input);
+  }
+
+  /// A new SHA-256 digest. Excluded from the coverage report: every JDK provides SHA-256, see
+  /// [#sha256], so the `catch` cannot be reached.
+  @ExcludeFromJacocoGeneratedReport
+  static MessageDigest newSha256() {
     try {
-      return MessageDigest.getInstance(SHA_256).digest(input);
+      return MessageDigest.getInstance(SHA_256);
     } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /// A copy of the digest with its state, see [PrecomputedHmacSha256]. Excluded from the coverage
+  /// report: the `catch` is reached only by a provider whose SHA-256 cannot be cloned, and
+  /// [PrecomputedHmacSha256] copies once when it is created, so such a provider fails there, at
+  /// configuration time, and never on a request.
+  @ExcludeFromJacocoGeneratedReport
+  static MessageDigest copy(MessageDigest digest) {
+    try {
+      return (MessageDigest) digest.clone();
+    } catch (CloneNotSupportedException e) {
       throw new IllegalStateException(e);
     }
   }

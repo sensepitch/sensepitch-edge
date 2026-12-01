@@ -6,6 +6,7 @@ their text, numbers and priorities from there. An entry moves back to `TODO.md` 
 need, e.g. a bug or a production requirement. Bugs and robustness issues are never parked here.
 
 - [ ] check position of detect crawler config, see IDEAS
+- [ ] don't mask IPs if its non human
 
 ## Match / filter rule for static responses
 
@@ -90,9 +91,13 @@ from the standalone chart. The numbers continue those of the Kubernetes section 
   breaks dashboards and alerts.
   - P3: decide ownership and migration/deprecation before renaming.
 - [ ] carry an admission to another domain, since cookies are host-only, e.g. a redirect that
-  sets the cookie there or a cookie on a common parent domain; see the limitations of the
-  [replay draft](doc/design/admission-replay-draft.md). Without it a browser solves once per
+  sets the cookie there or a cookie on a common parent domain; see the limitations of
+  [admission-replay.md](doc/design/admission-replay.md). Without it a browser solves once per
   domain, as today
+- [ ] make `v1` the default admission scheme and retire `legacy`, and with it
+  `serverIpv4Address`, which only feeds legacy tokens; see
+  [admission-replay.md](doc/design/admission-replay.md). A breaking change for setups without a
+  `scheme`.
 
 ## Request log
 

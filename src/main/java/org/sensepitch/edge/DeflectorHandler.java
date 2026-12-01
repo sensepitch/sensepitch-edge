@@ -77,12 +77,12 @@ public class DeflectorHandler implements ProtectionPlugin {
     } else if (request.uri().startsWith(Deflector.CHALLENGE_ANSWER_URL)) {
       request.headers().set(Deflector.TRAFFIC_TYPE_HEADER, Deflector.TRAFFIC_HUMAN);
       // reported before responding, the exchange is logged when the response is written
-      boolean correct = deflector.verifyChallengeAnswer(request);
+      Deflector.CorrectAnswer answer = deflector.verifyChallengeAnswer(request);
       DeflectorOutcome outcome =
-          correct ? DeflectorOutcome.ANSWER_ACCEPTED : DeflectorOutcome.ANSWER_REJECTED;
+          answer != null ? DeflectorOutcome.ANSWER_ACCEPTED : DeflectorOutcome.ANSWER_REJECTED;
       metrics.countDeflectorRequest(request, outcome);
       report(ctx, outcome);
-      deflector.respondToChallengeAnswer(ctx, request, correct, admission);
+      deflector.respondToChallengeAnswer(ctx, request, answer, admission);
     } else {
       request.headers().set(Deflector.TRAFFIC_TYPE_HEADER, Deflector.TRAFFIC_UNKNOWN);
       metrics.countDeflectorRequest(request, DeflectorOutcome.CHALLENGE_SENT);

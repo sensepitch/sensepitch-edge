@@ -9,9 +9,9 @@ This document describes the current flow and limitations, checked against the im
 2026-11-14; the browser side (hashing, difficulty, cookie check) on 2026-11-25. Implementation
 details belong in the JavaDoc of
 [`Deflector`](../../src/main/java/org/sensepitch/edge/Deflector.java),
-[`ChallengeGenerationAndVerification`](../../src/main/java/org/sensepitch/edge/ChallengeGenerationAndVerification.java)
+[`DefaultAdmissionTokenGenerator`](../../src/main/java/org/sensepitch/edge/DefaultAdmissionTokenGenerator.java)
 and
-[`DefaultAdmissionTokenGenerator`](../../src/main/java/org/sensepitch/edge/DefaultAdmissionTokenGenerator.java),
+[`SignedAdmissionTokenGenerator`](../../src/main/java/org/sensepitch/edge/SignedAdmissionTokenGenerator.java),
 and in the browser script [`script.js`](../../src/main/resources/challenge/files/script.js).
 
 ## Purpose and scope
@@ -35,7 +35,9 @@ is:
 4. Unadmitted GET requests to challenge resources, progress reporting and answer endpoints are
    handled locally. Other GET requests receive a non-cacheable 403 HTML challenge page.
 
-The page embeds a challenge and the configured hash prefix. It searches for a nonce such that
+The page embeds the configured hash prefix; the challenge comes in the `sensepitch-ch` cookie,
+which is not HttpOnly, so the page is the same for every visitor of a host and is rendered once
+per site. The script searches for a nonce such that
 the hexadecimal SHA-256 digest of `challenge + nonce` starts with that prefix. The default prefix
 is `8888`; a four-digit hexadecimal prefix takes about 65,536 attempts on average. Every browser
 uses the same synchronous JavaScript SHA-256, see
@@ -146,17 +148,22 @@ After an accepted answer the script reloads the page only if `document.cookie` s
 `sensepitch-tk` admission cookie, which is readable because it is not HttpOnly. Without it, the
 reload would get the challenge again, an endless loop without explanation for a visitor who
 blocks cookies. The script shows a message and reports `no-cookie` instead, and does the same
-before calculating if `navigator.cookieEnabled` is false. The cookie name reaches the script
+before calculating if `navigator.cookieEnabled` is false or the challenge cookie is missing. The cookie name reaches the script
 through the `{{TOKEN_COOKIE}}` placeholder from `Deflector.TOKEN_COOKIE_NAME`.
 
 ### Stateless challenge verification
+
+This section describes the `legacy` scheme, the default of `tokenGenerators[].scheme`. The `v1`
+scheme signs the challenge and derives the admission from it, so one solve yields one admission;
+it is described in [admission-replay.md](admission-replay.md).
 
 [`TimeBasedChallenge`](../../src/main/java/org/sensepitch/edge/TimeBasedChallenge.java) encodes the
 server's millisecond timestamp in base 23. Verification accepts a positive timestamp whose
 absolute difference from server time is less than five minutes, including future timestamps
 within that window. The challenge is not signed and is not tied to a particular browser, IP
-address or server. The `sensepitch-ch` cookie is issued with the page but is not checked when
-verifying an answer. Verification needs no record of issued challenges or previous answers.
+address or server. The script sends the challenge it read from the `sensepitch-ch` cookie with
+the answer, and the server verifies that value; it does not compare it with the cookie, so two
+tabs each answer their own challenge. Verification needs no record of issued challenges or previous answers.
 
 Admission tokens contain a generator prefix, creation time, a mixed identifier and a checksum
 derived from SHA-256 over the identifier (including its time) followed by the configured secret.
@@ -166,8 +173,8 @@ require the receiving server to have that address, and the token is not bound to
 
 ### Token generators support rotation
 
-The first entry in `tokenGenerators` issues new tokens. Verification selects an entry by the
-token's prefix, allowing old entries to remain while a new first entry issues tokens. Nodes that
+The first entry in `tokenGenerators` issues new challenges and tokens. Verification selects an
+entry by the token's prefix, allowing old entries to remain while a new first entry issues tokens. Nodes that
 need to accept each other's admissions must have matching verification prefixes and secrets.
 Removing an entry stops acceptance of its tokens; there is no individual token revocation list.
 
@@ -298,7 +305,6 @@ as a visitor either way, and GPUs keep their lead because the work still grows w
 
 ## Planned improvements
 
-Restrictions on admissions per solved challenge are researched in
-[admission-replay-draft.md](admission-replay-draft.md); abnormal-use detection remains a separate
-task in [TODO.md](../../TODO.md). This overview does not choose their enforcement or cluster
-coordination policies.
+One admission per solved challenge is the `v1` scheme, see
+[admission-replay.md](admission-replay.md); abnormal-use detection remains a separate task in
+[TODO.md](../../TODO.md).

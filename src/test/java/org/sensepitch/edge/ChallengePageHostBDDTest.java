@@ -29,7 +29,7 @@ class ChallengePageHostBDDTest {
   private static final String CONNECTING_TO = "Connecting to:";
 
   /// Placeholder text sent in a host, it must arrive verbatim, escaped after an `&`.
-  private static final String ESCAPED_HOST_PLACEHOLDER = "&amp;{{CHALLENGE}}";
+  private static final String ESCAPED_HOST_PLACEHOLDER = "&amp;{{PREFIX}}";
 
   private final Steps steps = new Steps();
 
@@ -70,7 +70,7 @@ class ChallengePageHostBDDTest {
   void hostIsEscapedWithoutSanitizing() {
     steps
         .given_no_host_sanitizing()
-        .when_challenge_is_requested("a.example\"><script>alert('x')</script>&{{CHALLENGE}}")
+        .when_challenge_is_requested("a.example\"><script>alert('x')</script>&{{PREFIX}}")
         .then_page_names_host(
             "a.example&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"
                 + ESCAPED_HOST_PLACEHOLDER)
@@ -155,15 +155,18 @@ class ChallengePageHostBDDTest {
       return this;
     }
 
-    /// No placeholder is left, apart from one a client sent in the host, no fixed host, and the
-    /// script constants name the right endpoints and cookie.
+    /// No placeholder is left, apart from one a client sent in the host, no fixed host, the
+    /// script constants name the right endpoints and cookies, and the challenge is not in the
+    /// page but in its cookie.
     private Steps then_page_is_complete() {
       assertThat(page)
           .doesNotContain("packingpanic")
           .contains("<div id=\"status\">")
           .contains("var STEP = '" + Deflector.CHALLENGE_STEP_URL + "';")
           .contains("var ENDPOINT = '" + Deflector.CHALLENGE_ANSWER_URL + "';")
-          .contains("var TOKEN_COOKIE = '" + Deflector.TOKEN_COOKIE_NAME + "';");
+          .contains("var TOKEN_COOKIE = '" + Deflector.TOKEN_COOKIE_NAME + "';")
+          .contains("var CHALLENGE_COOKIE = '" + Deflector.CHALLENGE_COOKIE_NAME + "';")
+          .doesNotContain("var CHALLENGE =");
       assertThat(page.replace(ESCAPED_HOST_PLACEHOLDER, ""))
           .doesNotContain("{{")
           .doesNotContain("}}");

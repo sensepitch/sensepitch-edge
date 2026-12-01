@@ -12,15 +12,16 @@ import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultHttpRequest;
+import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.codec.http.cookie.ClientCookieDecoder;
 import io.netty.handler.codec.http.cookie.Cookie;
 import io.netty.handler.codec.http.cookie.DefaultCookie;
-import io.netty.handler.codec.http.cookie.ServerCookieDecoder;
 import io.netty.handler.codec.http.cookie.ServerCookieEncoder;
 import io.prometheus.metrics.model.registry.PrometheusRegistry;
 import java.net.Inet4Address;
@@ -128,7 +129,7 @@ public class DeflectorHandlerTest {
     HttpResponse challengeResponse = (HttpResponse) messageWritten;
     String challenge = findCookieValue(challengeResponse, Deflector.CHALLENGE_COOKIE_NAME);
     assertThat(challenge).isNotNull();
-    String nonce = findNonce(challenge, cfg.hashTargetPrefix(), cfg.powMaxIterations());
+    String nonce = findNonce(challenge, cfg.hashTargetPrefix(), 0);
     DefaultHttpRequest answer =
         new DefaultHttpRequest(
             HttpVersion.HTTP_1_1,
@@ -160,6 +161,114 @@ public class DeflectorHandlerTest {
     assertThat(trafficType()).isEqualTo("human");
   }
 
+  /// With the `v1` generator first, the page carries a signed challenge, its cookie lives as long
+  /// as the challenge. Answering it again, with another nonce, or on another node that shares the
+  /// secret, with another address and the `v1` generator not yet first, yields the same token.
+  @Test
+  public void signedChallengeYieldsTheSameTokenOnReplayAndOnAnotherNode() throws Exception {
+    DeflectorConfig cfg = versionOneFirst();
+    init(cfg);
+    request("/default");
+    HttpResponse page = (HttpResponse) messageWritten;
+    String challenge = findCookieValue(page, Deflector.CHALLENGE_COOKIE_NAME);
+    assertThat(challenge).hasSize(SignedAdmissionTokenGenerator.CHALLENGE_CHARS).startsWith("V");
+    Cookie challengeCookie = findCookie(page, Deflector.CHALLENGE_COOKIE_NAME);
+    assertThat(challengeCookie.maxAge()).isEqualTo(300);
+    assertThat(challengeCookie.isHttpOnly()).as("read by the script").isFalse();
+    String nonce = findNonce(challenge, cfg.hashTargetPrefix(), 0);
+    String token = answer(challenge, nonce);
+    assertThat(token).startsWith("V");
+    String otherNonce = findNonce(challenge, cfg.hashTargetPrefix(), Integer.parseInt(nonce) + 1);
+    assertThat(answer(challenge, otherNonce)).isEqualTo(token);
+    init(
+        cfg.toBuilder()
+            .serverIpv4Address("192.0.2.1")
+            .tokenGenerators(cfg.tokenGenerators().reversed())
+            .build());
+    assertThat(answer(challenge, nonce)).isEqualTo(token);
+  }
+
+  /// The challenge travels in the cookie only: two pages for the same host have the same body and
+  /// different challenges.
+  @Test
+  public void challengePageIsTheSameForEveryVisitorOfAHost() throws Exception {
+    init(versionOneFirst());
+    request("/default");
+    FullHttpResponse first = (FullHttpResponse) messageWritten;
+    String firstBody = first.content().toString(StandardCharsets.UTF_8);
+    String firstChallenge = findCookieValue(first, Deflector.CHALLENGE_COOKIE_NAME);
+    request("/other");
+    FullHttpResponse second = (FullHttpResponse) messageWritten;
+    assertThat(second.content().toString(StandardCharsets.UTF_8)).isEqualTo(firstBody);
+    assertThat(findCookieValue(second, Deflector.CHALLENGE_COOKIE_NAME))
+        .isNotEqualTo(firstChallenge);
+    assertThat(firstBody).doesNotContain(firstChallenge);
+  }
+
+  /// Once the `v1` generator is first, an unsigned challenge is refused even with a correct
+  /// proof: the hard cut, the browser solves the new page.
+  @Test
+  public void unsignedChallengeIsRefusedWhenVersion1Issues() throws Exception {
+    DeflectorConfig cfg = versionOneFirst();
+    init(cfg);
+    String unsigned = TimeBasedChallenge.generateChallengeString(System.currentTimeMillis());
+    request(
+        Deflector.CHALLENGE_ANSWER_URL
+            + "?challenge="
+            + unsigned
+            + "&nonce="
+            + findNonce(unsigned, cfg.hashTargetPrefix(), 0));
+    expectStatus(400);
+  }
+
+  /// A signed challenge of an unknown generator, and one of `V` with a wrong proof, get 400.
+  @Test
+  public void signedChallengeOfUnknownGeneratorOrWithWrongProofIsRefused() throws Exception {
+    DeflectorConfig cfg = versionOneFirst();
+    init(cfg);
+    request("/default");
+    String challenge =
+        findCookieValue((HttpResponse) messageWritten, Deflector.CHALLENGE_COOKIE_NAME);
+    String nonce = findNonce(challenge, cfg.hashTargetPrefix(), 0);
+    request(
+        Deflector.CHALLENGE_ANSWER_URL
+            + "?challenge=W"
+            + challenge.substring(1)
+            + "&nonce="
+            + nonce);
+    expectStatus(400);
+    int wrong = Integer.parseInt(nonce) + 1;
+    while (sha256Hex(challenge + wrong).startsWith(cfg.hashTargetPrefix())) {
+      wrong++;
+    }
+    request(Deflector.CHALLENGE_ANSWER_URL + "?challenge=" + challenge + "&nonce=" + wrong);
+    expectStatus(400);
+  }
+
+  /// The `v1` generator `V` first, the legacy generator `X` second
+  private static DeflectorConfig versionOneFirst() {
+    DeflectorConfig cfg = getDeflectorConfig();
+    return cfg.toBuilder()
+        .tokenGenerators(
+            List.of(
+                AdmissionTokenGeneratorConfig.builder()
+                    .secret(SecretConfig.builder().value("asdf").build())
+                    .prefix("V")
+                    .scheme(SignedAdmissionTokenGenerator.SCHEME)
+                    .build(),
+                cfg.tokenGenerators().getFirst()))
+        .build();
+  }
+
+  /// Answers the challenge, expects status 200.
+  ///
+  /// @return the issued admission token
+  private String answer(String challenge, String nonce) throws Exception {
+    request(Deflector.CHALLENGE_ANSWER_URL + "?challenge=" + challenge + "&nonce=" + nonce);
+    expectStatus(200);
+    return findCookieValue((HttpResponse) messageWritten, Deflector.TOKEN_COOKIE_NAME);
+  }
+
   private String trafficType() {
     return lastRequest.headers().get(Deflector.TRAFFIC_TYPE_HEADER);
   }
@@ -176,7 +285,7 @@ public class DeflectorHandlerTest {
     request(Deflector.CHALLENGE_STEP_URL);
     request(Deflector.CHALLENGE_ANSWER_URL + "?challenge=garbage&nonce=0");
     request(Deflector.CHALLENGE_ANSWER_URL + "?nonce=1");
-    String nonce = findNonce(challenge, cfg.hashTargetPrefix(), cfg.powMaxIterations());
+    String nonce = findNonce(challenge, cfg.hashTargetPrefix(), 0);
     request(Deflector.CHALLENGE_ANSWER_URL + "?challenge=" + challenge + "&nonce=" + nonce);
     String token = findCookieValue((HttpResponse) messageWritten, Deflector.TOKEN_COOKIE_NAME);
     DefaultHttpRequest req =
@@ -228,7 +337,7 @@ public class DeflectorHandlerTest {
     expectResponseIsChallenge();
     String challenge =
         findCookieValue((HttpResponse) messageWritten, Deflector.CHALLENGE_COOKIE_NAME);
-    String nonce = findNonce(challenge, cfg.hashTargetPrefix(), cfg.powMaxIterations());
+    String nonce = findNonce(challenge, cfg.hashTargetPrefix(), 0);
     request(Deflector.CHALLENGE_ANSWER_URL + "?challenge=" + challenge + "&nonce=" + nonce);
     String token = findCookieValue((HttpResponse) messageWritten, Deflector.TOKEN_COOKIE_NAME);
     DefaultHttpRequest req =
@@ -397,19 +506,23 @@ public class DeflectorHandlerTest {
   }
 
   private String findCookieValue(HttpResponse response, String cookieName) {
+    Cookie cookie = findCookie(response, cookieName);
+    return cookie == null ? null : cookie.value();
+  }
+
+  private Cookie findCookie(HttpResponse response, String cookieName) {
     for (String header : response.headers().getAll(HttpHeaderNames.SET_COOKIE)) {
-      for (Cookie cookie : ServerCookieDecoder.STRICT.decode(header)) {
-        if (cookie.name().equals(cookieName)) {
-          return cookie.value();
-        }
+      Cookie cookie = ClientCookieDecoder.STRICT.decode(header);
+      if (cookie.name().equals(cookieName)) {
+        return cookie;
       }
     }
     return null;
   }
 
-  private String findNonce(String challenge, String targetPrefix, int maxIterations) {
-    int limit = maxIterations > 0 ? maxIterations : DeflectorConfig.DEFAULT_POW_MAX_ITERATIONS;
-    for (long nonce = 0; nonce < limit; nonce++) {
+  /// @param first the first nonce to try
+  private String findNonce(String challenge, String targetPrefix, int first) {
+    for (long nonce = first; nonce < DeflectorConfig.DEFAULT_POW_MAX_ITERATIONS; nonce++) {
       String hash = sha256Hex(challenge + nonce);
       if (hash.startsWith(targetPrefix)) {
         return Long.toString(nonce);

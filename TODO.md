@@ -152,22 +152,6 @@ decisions of the items are in [direct-node-ingress.md](doc/design/direct-node-in
   - Open steps, each leaves the edge working:
     - [ ] delivery in the chart, the same mechanism as the IP database (item 13)
       - BLOCKED: needs the init container and sidecar downloader of Kubernetes item 13.
-- [ ] restrict admissions per solved challenge; see the
-  [replay draft](doc/design/admission-replay-draft.md) and
-  [PoW admission design](doc/design/pow-admission.md)
-  - P2 Security issue, stays here as a security issue until implemented. With Option A, replaying an answer on
-    any node or site returns the same token, so replay no longer mints new admissions.
-  - Next steps:
-    - [ ] Freeze marker and token formats in the change that implements step 1 of the draft,
-    with test vectors, recorded in
-    [admission-replay-draft.md](doc/design/admission-replay-draft.md). The new scheme can be
-    rolled out by adding a second token prefix to the configuration and bind it to the advanced
-    scheme. Tokens don't need to carry difficulty or setup info in general. This can be derived
-    from the prefix. The admission configuration would be shared with all services that
-    accept it, anyways.
-    - [ ] Implement or define steps, if needed
-      - BLOCKED: sub-step 2a waits for the open choices of the split on branch
-        `claude-private/split-admission-replay-steps` (2a alone or folded into 2b).
 
 ## Ingress, HTTP
 

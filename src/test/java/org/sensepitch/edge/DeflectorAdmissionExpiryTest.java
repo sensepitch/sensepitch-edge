@@ -17,11 +17,22 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /// Server-side expiry of granted admission tokens. Tokens are built with a controlled creation
 /// time (the [AdmissionChecksumBDDTest] pattern) and checked against a supplied `nowMillis`, so
-/// the age and clock-skew boundaries are exact without real time.
+/// the age and clock-skew boundaries are exact without real time. Each boundary is checked for
+/// a token of the `legacy` scheme, prefix `X`, and of the `v1` scheme, prefix `V`, see
+/// [SignedAdmissionTokenGenerator].
 class DeflectorAdmissionExpiryTest {
+
+  /// The token scheme of a parameterized test
+  enum Format {
+    LEGACY,
+    V1
+  }
 
   private static final String SECRET = "secret";
   private static final long NOW_SECONDS = 123_456_789L;
@@ -45,6 +56,28 @@ class DeflectorAdmissionExpiryTest {
     assertThatThrownBy(() -> DeflectorConfig.builder().admissionMaxAgeMillis(-1).build())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("admissionMaxAgeMillis must be positive");
+  }
+
+  /// The browser and the server compare the target with a lowercase hex digest, so any other
+  /// value could never be solved; one with a `'` would also break the script literal of the page.
+  @ParameterizedTest
+  @ValueSource(strings = {"ABC", "xyz", "8'", "8 "})
+  void hashTargetPrefixMustBeLowercaseHex(String target) {
+    assertThatThrownBy(() -> DeflectorConfig.builder().hashTargetPrefix(target).build())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("hashTargetPrefix must be 0 to 64 lowercase hex digits [0-9a-f]");
+  }
+
+  @Test
+  void hashTargetPrefixLengthAndAbsence() {
+    String digits64 = "0123456789abcdef".repeat(4);
+    assertThat(DeflectorConfig.builder().hashTargetPrefix("").build().hashTargetPrefix()).isEmpty();
+    assertThat(DeflectorConfig.builder().hashTargetPrefix(digits64).build().hashTargetPrefix())
+        .isEqualTo(digits64);
+    assertThatThrownBy(() -> DeflectorConfig.builder().hashTargetPrefix(digits64 + "0").build())
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> DeflectorConfig.builder().hashTargetPrefix(null).build())
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
@@ -89,34 +122,61 @@ class DeflectorAdmissionExpiryTest {
     assertRejected(deflector, "Xforged", CREATION_MILLIS);
   }
 
-  @Test
-  void recentAdmissionIsAccepted() {
+  @ParameterizedTest
+  @EnumSource(Format.class)
+  void recentAdmissionIsAccepted(Format format) {
     Deflector deflector = newDeflector();
-    assertAccepted(deflector, createToken(NOW_SECONDS), CREATION_MILLIS + 1_000);
+    assertAccepted(deflector, createToken(format), CREATION_MILLIS + 1_000);
   }
 
-  @Test
-  void tokenAtMaxAgeBoundaryIsAccepted() {
+  @ParameterizedTest
+  @EnumSource(Format.class)
+  void tokenAtMaxAgeBoundaryIsAccepted(Format format) {
     Deflector deflector = newDeflector();
-    assertAccepted(deflector, createToken(NOW_SECONDS), CREATION_MILLIS + MAX_AGE);
+    assertAccepted(deflector, createToken(format), CREATION_MILLIS + MAX_AGE);
   }
 
-  @Test
-  void tokenJustPastMaxAgeIsRejected() {
+  @ParameterizedTest
+  @EnumSource(Format.class)
+  void tokenJustPastMaxAgeIsRejected(Format format) {
     Deflector deflector = newDeflector();
-    assertRejected(deflector, createToken(NOW_SECONDS), CREATION_MILLIS + MAX_AGE + 1);
+    assertRejected(deflector, createToken(format), CREATION_MILLIS + MAX_AGE + 1);
   }
 
-  @Test
-  void tokenAtSkewBoundaryIsAccepted() {
+  @ParameterizedTest
+  @EnumSource(Format.class)
+  void tokenAtSkewBoundaryIsAccepted(Format format) {
     Deflector deflector = newDeflector();
-    assertAccepted(deflector, createToken(NOW_SECONDS), CREATION_MILLIS - SKEW);
+    assertAccepted(deflector, createToken(format), CREATION_MILLIS - SKEW);
   }
 
-  @Test
-  void tokenTooFarInFutureIsRejected() {
+  @ParameterizedTest
+  @EnumSource(Format.class)
+  void tokenTooFarInFutureIsRejected(Format format) {
     Deflector deflector = newDeflector();
-    assertRejected(deflector, createToken(NOW_SECONDS), CREATION_MILLIS - SKEW - 1);
+    assertRejected(deflector, createToken(format), CREATION_MILLIS - SKEW - 1);
+  }
+
+  /// A token with a damaged tag or checksum is refused at an age that would be accepted.
+  @ParameterizedTest
+  @EnumSource(Format.class)
+  void damagedTagIsRejected(Format format) {
+    Deflector deflector = newDeflector();
+    String token = createToken(format);
+    char last = token.charAt(token.length() - 1);
+    String damaged = token.substring(0, token.length() - 1) + (last == 'A' ? 'B' : 'A');
+    assertRejected(deflector, damaged, CREATION_MILLIS + 1_000);
+  }
+
+  /// The scheme belongs to the prefix: a `v1` token named after the legacy generator `X` is
+  /// refused, as is a token with data after it.
+  @Test
+  void tokenOfAnotherSchemeIsRejected() {
+    Deflector deflector = newDeflector();
+    String valid = createToken(Format.V1);
+    assertRejected(deflector, 'X' + valid.substring(1), CREATION_MILLIS);
+    assertRejected(deflector, valid + "A", CREATION_MILLIS);
+    assertAccepted(deflector, valid, CREATION_MILLIS);
   }
 
   private static Deflector newDeflector() {
@@ -128,7 +188,9 @@ class DeflectorAdmissionExpiryTest {
                     AdmissionTokenGeneratorConfig.builder()
                         .prefix("X")
                         .secret(SecretConfig.builder().value(SECRET).build())
-                        .build()))
+                        .build(),
+                    SignedAdmissionTokenGeneratorTest.config(
+                        "V", SignedAdmissionTokenGenerator.SCHEME)))
             .build(),
         new ConfigFiles());
   }
@@ -149,6 +211,17 @@ class DeflectorAdmissionExpiryTest {
     HttpRequest request = requestWithCookie(cookieValue);
     assertThat(deflector.checkAdmissionCookie(request, nowMillis).accepted()).isFalse();
     assertThat(request.headers().contains(Deflector.ADMISSION_TOKEN_HEADER)).isFalse();
+  }
+
+  /// A valid token of the format created at [#CREATION_MILLIS].
+  private static String createToken(Format format) {
+    return format == Format.LEGACY ? createToken(NOW_SECONDS) : newVersion1Token();
+  }
+
+  /// A `v1` token created at [#CREATION_MILLIS], through its challenge.
+  private static String newVersion1Token() {
+    SignedAdmissionTokenGenerator v1 = new SignedAdmissionTokenGenerator('V', SECRET);
+    return v1.newAdmission(v1.verifyChallenge(v1.newChallenge(CREATION_MILLIS), CREATION_MILLIS));
   }
 
   /// Builds a token with the given 32-bit seconds value, like [AdmissionChecksumBDDTest].

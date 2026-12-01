@@ -2,13 +2,14 @@ package org.sensepitch.edge;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 
+/// The `legacy` scheme: a challenge of the issue time in base 23, see [TimeBasedChallenge], and
+/// a random admission token of 30 alphanumeric characters with a 4-byte checksum.
+///
 /// @author Jens Wilke
-public class DefaultAdmissionTokenGenerator implements AdmissionTokenGenerator {
+public class DefaultAdmissionTokenGenerator extends AbstractAdmissionTokenGenerator {
 
   private static final AtomicLong NEXT_THREAD_ID = new AtomicLong(0);
 
@@ -30,7 +31,6 @@ public class DefaultAdmissionTokenGenerator implements AdmissionTokenGenerator {
   }
 
   private final String secret;
-  private final char prefixChar;
 
   /// The encoding number base used, which is 62 using alphanumeric chars only. Encoding base 64
   /// would be more efficient since simple bit shifting can be used. However, efficiency of validity
@@ -54,27 +54,33 @@ public class DefaultAdmissionTokenGenerator implements AdmissionTokenGenerator {
   private final byte[] serverIp4address;
 
   public DefaultAdmissionTokenGenerator(byte[] serverIpv4Address, char prefixChar, String secret) {
-    this.prefixChar = prefixChar;
+    super(prefixChar, secret);
     this.secret = secret;
     this.serverIp4address = serverIpv4Address;
   }
 
-  /// Authenticates the original token and revisit count with a key specific to history cookies.
-  String signHistory(String payload) {
-    byte[] key = Digests.sha256(("admission0\0" + secret).getBytes(StandardCharsets.UTF_8));
-    return HexFormat.of()
-        .formatHex(Digests.hmacSha256(key, payload.getBytes(StandardCharsets.UTF_8)));
+  @Override
+  public String newChallenge(long nowMillis) {
+    return TimeBasedChallenge.generateChallengeString(nowMillis);
   }
 
-  /// Verifies a history signature before its token or count is used.
-  boolean verifyHistory(String payload, String signature) {
-    return MessageDigest.isEqual(
-        signHistory(payload).getBytes(StandardCharsets.US_ASCII),
-        signature.getBytes(StandardCharsets.US_ASCII));
+  /// @return the challenge with its issue time and no identifier, `null` if it is not a time in
+  ///   the range of [TimeBasedChallenge#verifyChallengeString(String, long)]
+  @Override
+  public VerifiedChallenge verifyChallenge(String challenge, long nowMillis) {
+    long issued = TimeBasedChallenge.verifyChallengeString(challenge, nowMillis);
+    return issued == 0 ? null : new VerifiedChallenge(issued, challenge);
   }
 
+  /// A random token; the challenge is not used.
+  @Override
+  public String newAdmission(VerifiedChallenge challenge) {
+    return newAdmission();
+  }
+
+  @Override
   public long checkAdmission(String token) {
-    if (token == null || token.length() != TOKEN_CHARS || token.charAt(0) != prefixChar) {
+    if (token.length() != TOKEN_CHARS || token.charAt(0) != prefix()) {
       return 0;
     }
     int offset = TIME_CHARS + MIXED_CHARS + 1;
@@ -111,7 +117,7 @@ public class DefaultAdmissionTokenGenerator implements AdmissionTokenGenerator {
   /// Map a character of [#ALPHABET] to its digit value, shared by the checksum and time decoding.
   ///
   /// @return the digit value, or -1 if the character is not part of the alphabet
-  private static int digitValue(char c) {
+  static int digitValue(char c) {
     if (c >= '0' && c <= '9') {
       return c - '0';
     } else if (c >= 'A' && c <= 'Z') {
@@ -145,7 +151,7 @@ public class DefaultAdmissionTokenGenerator implements AdmissionTokenGenerator {
     String uniqueId = timeChars + variationsChars;
     byte[] sha256 = Digests.sha256((uniqueId + secret).getBytes(StandardCharsets.ISO_8859_1));
     String checkSum = encodeChecksum(sha256);
-    return prefixChar + uniqueId + checkSum;
+    return prefix() + uniqueId + checkSum;
   }
 
   public static String encodeTime(byte[] bytes) {
@@ -195,7 +201,7 @@ public class DefaultAdmissionTokenGenerator implements AdmissionTokenGenerator {
     return sb.toString();
   }
 
-  private static final char[] ALPHABET =
+  static final char[] ALPHABET =
       "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".toCharArray();
 
   /// Encode a `byte[]` to a Base62 string (no padding). Leading zero‐bytes will be preserved as

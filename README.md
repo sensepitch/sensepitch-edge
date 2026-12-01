@@ -560,6 +560,36 @@ Without admission cookie or bypass, the deflector answers only GET with the chal
 other method, e.g. a webhook POST, gets an empty 403 and counts as `method_rejected`, so webhooks
 need a bypass.
 
+Each `tokenGenerators` entry has a `scheme`. `legacy`, the default, issues the challenge and
+admission token as before: the challenge is the time, the token random. `v1` signs the challenge
+and derives the admission token from it, so a solved challenge yields one admission on every node,
+however often it is answered; see [admission-replay.md](doc/design/admission-replay.md). A `v1`
+generator needs a prefix of `[0-9A-Za-z]`. The first generator issues the challenges, so switching
+is a key rotation:
+
+````yaml
+protection:
+  deflector:
+    tokenGenerators:
+      - prefix: V
+        scheme: v1
+        secret:
+          file: /etc/sensepitch-edge/secrets/admission-v1
+      - prefix: X
+        secret:
+          file: /etc/sensepitch-edge/secrets/admission
+````
+
+Add the `v1` entry behind the old one on every node first, then move it to the front; remove the
+old entry after `admissionMaxAgeMillis`, when its admissions have expired. From the switch on, the
+answer to a page loaded before gets 400 and the browser solves the new page. New on 2026-12-01,
+for both schemes: the challenge page carries no challenge, the script reads it from the
+`sensepitch-ch` cookie, which is no longer HttpOnly and lives 300 seconds instead of 30 days; a
+browser that does not store it gets the message to enable cookies. The challenge is checked with
+the same clock as the admission. A `hashTargetPrefix` that is not 0 to 64 lowercase hex digits
+`[0-9a-f]` is now rejected when the configuration is loaded; before, it loaded, and no visitor
+could solve the challenge.
+
 ### Crawler IP lists
 
 Known crawlers bypass the protection by their address or by their `User-Agent`, see

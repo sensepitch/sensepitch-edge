@@ -1,14 +1,16 @@
 package org.sensepitch.edge;
 
 import java.util.List;
+import java.util.regex.Pattern;
 import lombok.Builder;
 
 /// @param detectCrawler the crawler detection of the deflector; must not be set together with
 ///   `bypass.detectCrawler`, see [Deflector#detectCrawlerConfig]
 /// @param hashTargetPrefix the lowercase hex prefix the SHA-256 digest of challenge and nonce must
-///   start with; each digit multiplies the work by 16, default is {@value
-///   #DEFAULT_CHALLENGE_TARGET_PREFIX}, about 65,536 attempts, chosen for under 0.5 s on a 2024
-///   phone, see `doc/design/pow-admission.md`
+///   start with, 0 to 64 characters of `[0-9a-f]`; each digit multiplies the work by 16, only the
+///   length matters, empty means no work; default is {@value #DEFAULT_CHALLENGE_TARGET_PREFIX},
+///   about 65,536 attempts, chosen for under 0.5 s on a 2024 phone, see
+///   `doc/design/pow-admission.md`
 /// @param powMaxIterations maximum number of iterations for solving the PoW in the browser, default
 ///   is {@value #DEFAULT_POW_MAX_ITERATIONS}
 /// @param admissionMaxAgeMillis maximum age of a granted admission token; an older token is
@@ -42,9 +44,18 @@ public record DeflectorConfig(
   public static final long DEFAULT_ADMISSION_MAX_AGE_MILLIS = 5L * 24 * 60 * 60 * 1000;
   public static final long DEFAULT_ADMISSION_CLOCK_SKEW_MILLIS = 5_000;
 
-  /// @throws IllegalArgumentException if the admission maximum age is not positive or the clock
-  ///   skew allowance is negative
+  /// The form of `hashTargetPrefix`: the browser and the server compare it with a lowercase hex
+  /// SHA-256 digest, so any other value could never be solved.
+  private static final Pattern HASH_TARGET_PREFIX = Pattern.compile("[0-9a-f]{0,64}");
+
+  /// @throws IllegalArgumentException if the admission maximum age is not positive, the clock
+  ///   skew allowance is negative or the hash target prefix is no lowercase hex of at most 64
+  ///   digits
   public DeflectorConfig {
+    if (hashTargetPrefix == null || !HASH_TARGET_PREFIX.matcher(hashTargetPrefix).matches()) {
+      throw new IllegalArgumentException(
+          "hashTargetPrefix must be 0 to 64 lowercase hex digits [0-9a-f]");
+    }
     if (admissionMaxAgeMillis <= 0) {
       throw new IllegalArgumentException("admissionMaxAgeMillis must be positive");
     }

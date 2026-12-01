@@ -9,6 +9,7 @@ const source = readFileSync(resolve(__dirname, '../../main/resources/challenge/f
 const hash = text => createHash('sha256').update(text).digest('hex');
 const EXAMPLE_CHALLENGE = 'm849b8541';
 const TOKEN_COOKIE = 'sensepitch-tk';
+const CHALLENGE_COOKIE = 'sensepitch-ch';
 // Nonces per chunk of the PoW loop, `YIELD_EVERY` in script.js
 const YIELD_EVERY = 10000;
 // Bounds the fake timers `drain` runs for one challenge, a guard against a script that never stops.
@@ -55,7 +56,8 @@ function browser(options = {}) {
     const checkbox = { addEventListener(_event, handler) { click = handler; } };
     Object.defineProperty(status, 'innerHTML', { set() { gate = true; } });
     const document = {
-        cookie: options.cookie || '',
+        // the challenge cookie of the page, absent with `challenge: null`
+        cookie: options.challenge === null ? '' : CHALLENGE_COOKIE + '=' + (options.challenge ?? EXAMPLE_CHALLENGE),
         hidden: options.hidden || false,
         visibilityState: options.hidden ? 'hidden' : 'visible',
         getElementById(id) {
@@ -80,7 +82,7 @@ function browser(options = {}) {
     }
     const context = {
         document,
-        CHALLENGE: options.challenge ?? EXAMPLE_CHALLENGE,
+        CHALLENGE_COOKIE,
         TARGET_PREFIX: options.prefix ?? '888',
         TOKEN_COOKIE,
         MAX_ITERATIONS: options.maxIterations ?? 2000,
@@ -183,8 +185,19 @@ test("solves the server's example challenge and reloads only after acceptance", 
     assert.deepEqual(problems(page), []);
 });
 
+// The `v1` challenge vector of `SignedAdmissionTokenGeneratorTest`: the page solves it as an
+// opaque string; nonce 64 computed with Python's `hashlib`.
+test('solves a signed challenge of the v1 scheme', () => {
+    const challenge = 'V0V3zFhRI00JVb3WII0TH6XeQE7UcDNdkXeTDF8O';
+    const page = browser({ challenge, prefix: '88' });
+    page.drain();
+    const params = completion(page);
+    assert.equal(params.get('challenge'), challenge);
+    assert.equal(params.get('nonce'), '64');
+});
+
 // SHA-256 padding boundaries and multiple blocks; the full digest as prefix checks every word.
-for (const challenge of ['', 'a'.repeat(54), 'a'.repeat(55), 'a'.repeat(63), 'a'.repeat(64), 'a'.repeat(119), 'a'.repeat(128)]) {
+for (const challenge of ['a', 'a'.repeat(54), 'a'.repeat(55), 'a'.repeat(63), 'a'.repeat(64), 'a'.repeat(119), 'a'.repeat(128)]) {
     test(`SHA-256 vector of ${challenge.length} characters`, () => {
         const page = browser({ challenge, prefix: hash(challenge + '0'), maxIterations: 1 });
         page.drain();
@@ -244,6 +257,15 @@ for (const solveAt of [2, 3]) {
 
 test('disabled cookies show a message without calculating', () => {
     const page = browser({ cookieEnabled: false });
+    assert.equal(page.scheduledTimeouts, 0);
+    assert.equal(page.requests.some(request => request.url.includes('challenge=')), false);
+    assert.match(page.status.textContent, /enable cookies/);
+    assert.deepEqual(problems(page), ['no-cookie']);
+});
+
+// A browser that blocks cookies but does not say so has no challenge cookie.
+test('missing challenge cookie shows the cookie message without calculating', () => {
+    const page = browser({ challenge: null });
     assert.equal(page.scheduledTimeouts, 0);
     assert.equal(page.requests.some(request => request.url.includes('challenge=')), false);
     assert.match(page.status.textContent, /enable cookies/);

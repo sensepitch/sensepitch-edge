@@ -18,11 +18,14 @@ import io.netty.util.CharsetUtil;
 import java.net.Inet4Address;
 import java.net.SocketException;
 import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.LongSupplier;
+import org.sensepitch.edge.AdmissionTokenGenerator.VerifiedChallenge;
 
 /// @author Jens Wilke
 public class Deflector {
@@ -43,6 +46,10 @@ public class Deflector {
   public static final String TOKEN_COOKIE_NAME = "sensepitch-tk";
   public static final String CHALLENGE_COOKIE_NAME = "sensepitch-ch";
   private static final long COOKIE_MAX_AGE_SECONDS = 30L * 24 * 60 * 60;
+
+  /// The challenge cookie lives as long as a challenge is accepted, five minutes.
+  private static final long CHALLENGE_COOKIE_MAX_AGE_SECONDS = 5 * 60;
+
   private static final String HISTORY_COOKIE_NAME = "admission0";
   private static final ResourceFiles challengeFiles = new ResourceFiles("challenge/files/");
 
@@ -72,12 +79,21 @@ public class Deflector {
   /// Traffic type: not determined, e.g. a request of the challenge or a configured bypass
   public static final String TRAFFIC_UNKNOWN = "unknown";
 
-  private final ChallengeGenerationAndVerification challengeVerification;
+  /// The site's difficulty, see [DeflectorConfig#hashTargetPrefix]
+  private final String hashTargetPrefix;
+
   private final NoBypassCheck noBypassCheck;
   private final BypassCheck bypassCheck;
-  private final AdmissionTokenGenerator tokenGenerator;
-  private final Map<Character, DefaultAdmissionTokenGenerator> tokenGenerators = new HashMap<>();
-  private final int powMaxIterations;
+
+  /// The first generator, it issues the challenges of the challenge page
+  private final AdmissionTokenGenerator issuer;
+
+  /// The generators by the prefix of their challenges and tokens, see [#generatorOf]
+  private final Map<Character, AdmissionTokenGenerator> tokenGenerators = new HashMap<>();
+
+  /// The challenge page of this site without the host line, see [#renderChallengePage]
+  private final String challengePage;
+
   private final long admissionMaxAgeMillis;
   private final long admissionClockSkewMillis;
 
@@ -88,12 +104,11 @@ public class Deflector {
     this(cfg, files, System::currentTimeMillis);
   }
 
-  /// Uses a supplied clock for admission expiry checks.
+  /// Uses a supplied clock for challenges and admission expiry checks.
   Deflector(DeflectorConfig cfg, ConfigFiles files, LongSupplier admissionClock) {
     this.admissionClock = admissionClock;
-    challengeVerification =
-        new ChallengeGenerationAndVerification(new TimeBasedChallenge(), cfg.hashTargetPrefix());
-    powMaxIterations = cfg.powMaxIterations();
+    hashTargetPrefix = cfg.hashTargetPrefix();
+    challengePage = renderChallengePage(cfg.hashTargetPrefix(), cfg.powMaxIterations());
     admissionMaxAgeMillis = cfg.admissionMaxAgeMillis();
     admissionClockSkewMillis = cfg.admissionClockSkewMillis();
     if (cfg.noBypass() != null) {
@@ -126,14 +141,17 @@ public class Deflector {
     AdmissionTokenGenerator firstGenerator = null;
     for (AdmissionTokenGeneratorConfig tc : cfg.tokenGenerators()) {
       char prefix = tc.prefix().charAt(0);
-      DefaultAdmissionTokenGenerator generator =
-          new DefaultAdmissionTokenGenerator(serverIpv4Address, prefix, files.secret(tc.secret()));
+      String secret = files.secret(tc.secret());
+      AdmissionTokenGenerator generator =
+          tc.scheme().equals(SignedAdmissionTokenGenerator.SCHEME)
+              ? new SignedAdmissionTokenGenerator(prefix, secret)
+              : new DefaultAdmissionTokenGenerator(serverIpv4Address, prefix, secret);
       if (firstGenerator == null) {
         firstGenerator = generator;
       }
       tokenGenerators.put(prefix, generator);
     }
-    tokenGenerator = firstGenerator;
+    issuer = firstGenerator;
   }
 
   /// Looks up a public IPv4 address of the host, see [PublicIpv4Finder]
@@ -223,20 +241,28 @@ public class Deflector {
     ctx.writeAndFlush(response);
   }
 
+  /// The challenge page of a site, rendered once: everything but the host line. The challenge
+  /// itself travels in the [#CHALLENGE_COOKIE_NAME] cookie, so the page is the same for every
+  /// visitor of a host.
+  private static String renderChallengePage(String targetPrefix, int maxIterations) {
+    return htmlTemplate
+        .replaceAll("files/", CHALLENGE_RESOURCES_URL + "/")
+        .replace("{{ENDPOINT}}", CHALLENGE_ANSWER_URL)
+        .replace("{{STEP}}", CHALLENGE_STEP_URL)
+        .replace("{{PREFIX}}", targetPrefix)
+        .replace("{{MAX_ITERATIONS}}", Integer.toString(maxIterations))
+        .replace("{{TOKEN_COOKIE}}", TOKEN_COOKIE_NAME)
+        .replace("{{CHALLENGE_COOKIE}}", CHALLENGE_COOKIE_NAME);
+  }
+
+  /// Sends the challenge page with a new challenge of the issuer in the [#CHALLENGE_COOKIE_NAME]
+  /// cookie, readable by the script.
   void outputChallengeHtml(
       ChannelHandlerContext ctx, HttpRequest request, AdmissionCheck admission) {
-    String challenge = challengeVerification.generateChallenge();
-    String msg = htmlTemplate;
-    msg = msg.replaceAll("files/", CHALLENGE_RESOURCES_URL + "/");
-    msg = msg.replace("{{ENDPOINT}}", CHALLENGE_ANSWER_URL);
-    msg = msg.replace("{{STEP}}", CHALLENGE_STEP_URL);
-    msg = msg.replace("{{CHALLENGE}}", challenge);
-    msg = msg.replace("{{VERIFY_URL}}", CHALLENGE_ANSWER_URL);
-    msg = msg.replace("{{PREFIX}}", challengeVerification.getTargetPrefix());
-    msg = msg.replace("{{MAX_ITERATIONS}}", Integer.toString(powMaxIterations));
-    msg = msg.replace("{{TOKEN_COOKIE}}", TOKEN_COOKIE_NAME);
-    // last, so nothing of the host is taken for a placeholder or resource path
-    msg = msg.replace(CONNECTING_TO_PLACEHOLDER, connectingToLine(request));
+    String challenge = issuer.newChallenge(admissionClock.getAsLong());
+    // the only part that differs per request; the host is substituted after the placeholders, so
+    // nothing of it is taken for a placeholder or resource path
+    String msg = challengePage.replace(CONNECTING_TO_PLACEHOLDER, connectingToLine(request));
     // from the channel allocator, so the plaintext is already in direct memory for BoringSSL,
     // see the comment in ResourceFiles. buffer() rather than directBuffer() to keep honouring
     // -Dio.netty.noPreferDirect.
@@ -251,7 +277,7 @@ public class Deflector {
     response.headers().set(HttpHeaderNames.EXPIRES, "0");
     response.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/html; charset=UTF-8");
     response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, buf.readableBytes());
-    addCookie(response, CHALLENGE_COOKIE_NAME, challenge, true, COOKIE_MAX_AGE_SECONDS);
+    addCookie(response, CHALLENGE_COOKIE_NAME, challenge, false, CHALLENGE_COOKIE_MAX_AGE_SECONDS);
     if (admission.expiredToken() != null) {
       addHistoryCookie(response, request, admission);
       // A challenge page reload must not count the same expired admission again.
@@ -303,8 +329,7 @@ public class Deflector {
             : new History(history.originalToken(), history.revisits() + 1);
     setHistoryHeaders(request, next);
     String payload = next.originalToken() + "." + next.revisits();
-    String value =
-        payload + "." + tokenGenerators.get(next.originalToken().charAt(0)).signHistory(payload);
+    String value = payload + "." + generatorOf(next.originalToken()).signHistory(payload);
     addCookie(response, HISTORY_COOKIE_NAME, value, true, COOKIE_MAX_AGE_SECONDS);
   }
 
@@ -325,35 +350,67 @@ public class Deflector {
     response.headers().add(HttpHeaderNames.SET_COOKIE, ServerCookieEncoder.STRICT.encode(cookie));
   }
 
-  /// Sends the admission cookie for a correct answer or status 400.
-  ///
-  /// @return `true` if the answer is correct
+  /// A correct answer: the challenge as the generator that issued it verified it
+  record CorrectAnswer(AdmissionTokenGenerator generator, VerifiedChallenge challenge) {}
+
   /// Checks the challenge answer in the request, without responding, see
-  /// [#respondToChallengeAnswer]
+  /// [#respondToChallengeAnswer]. The challenge is verified by the generator it names, see
+  /// [#challengeGeneratorOf], and the proof against this site's target.
   ///
-  /// @return true, if the answer is correct
-  boolean verifyChallengeAnswer(HttpRequest req) {
+  /// @return the correct answer, `null` if it is not correct
+  CorrectAnswer verifyChallengeAnswer(HttpRequest req) {
     QueryStringDecoder decoder = new QueryStringDecoder(req.uri());
     Map<String, List<String>> params = decoder.parameters();
     String challenge = firstParameter(params, "challenge");
     String nonce = firstParameter(params, "nonce");
-    long t =
-        challenge == null || nonce == null
-            ? 0
-            : challengeVerification.verifyChallengeResponse(challenge, nonce);
-    return t > 0;
+    if (challenge == null || nonce == null) {
+      return null;
+    }
+    AdmissionTokenGenerator generator = challengeGeneratorOf(challenge);
+    VerifiedChallenge verified =
+        generator == null ? null : generator.verifyChallenge(challenge, admissionClock.getAsLong());
+    if (verified == null || !proofMatches(hashTargetPrefix, challenge, nonce)) {
+      return null;
+    }
+    return new CorrectAnswer(generator, verified);
+  }
+
+  /// The proof of work of an answer: the browser searched for a nonce so that the digest starts
+  /// with the site's target. ISO-8859-1 gives the bytes of the script's `charCodeAt` hashing.
+  ///
+  /// @return `true` if the lowercase hex SHA-256 of the ISO-8859-1 bytes of challenge and nonce
+  ///   starts with the target
+  static boolean proofMatches(String targetPrefix, String challenge, String nonce) {
+    byte[] hash = Digests.sha256((challenge + nonce).getBytes(StandardCharsets.ISO_8859_1));
+    return HexFormat.of().formatHex(hash).startsWith(targetPrefix);
+  }
+
+  /// A signed challenge names its generator by its first character, any other challenge is
+  /// verified by the issuer. So an unsigned challenge is accepted only while the issuer is of the
+  /// `legacy` scheme, and a signed one by every node that has its generator, in any position.
+  ///
+  /// @return the generator, `null` if the challenge names an unknown one
+  private AdmissionTokenGenerator challengeGeneratorOf(String challenge) {
+    return challenge.length() == SignedAdmissionTokenGenerator.CHALLENGE_CHARS
+        ? tokenGenerators.get(challenge.charAt(0))
+        : issuer;
   }
 
   /// Responds to a challenge answer: issues the admission cookie if it was correct, see
-  /// [#verifyChallengeAnswer]. The issued token is also set as [#ADMISSION_TOKEN_HEADER] on the
-  /// request, so the request log has it. An answer with an expired admission advances the history,
-  /// see [#checkAdmissionCookie(HttpRequest, long)].
+  /// [#verifyChallengeAnswer], with the generator of the challenge. The issued token is also set
+  /// as [#ADMISSION_TOKEN_HEADER] on the request, so the request log has it. An answer with an
+  /// expired admission advances the history, see [#checkAdmissionCookie(HttpRequest, long)].
+  ///
+  /// @param answer the correct answer, `null` for status 400
   void respondToChallengeAnswer(
-      ChannelHandlerContext ctx, HttpRequest request, boolean correct, AdmissionCheck admission) {
+      ChannelHandlerContext ctx,
+      HttpRequest request,
+      CorrectAnswer answer,
+      AdmissionCheck admission) {
     FullHttpResponse response;
-    if (correct) {
+    if (answer != null) {
       response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
-      String cookieValue = tokenGenerator.newAdmission();
+      String cookieValue = answer.generator().newAdmission(answer.challenge());
       request.headers().set(ADMISSION_TOKEN_HEADER, cookieValue);
       if (admission.expiredToken() != null) {
         addHistoryCookie(response, request, admission);
@@ -430,7 +487,7 @@ public class Deflector {
     if (admissionToken == null || admissionToken.isEmpty()) {
       return AdmissionCheck.REJECTED;
     }
-    AdmissionTokenGenerator generator = tokenGenerators.get(admissionToken.charAt(0));
+    AdmissionTokenGenerator generator = generatorOf(admissionToken);
     if (generator == null) {
       return AdmissionCheck.REJECTED;
     }
@@ -445,23 +502,31 @@ public class Deflector {
     return AdmissionCheck.ACCEPTED;
   }
 
+  /// The generator that issued a token, by its first character; the generator checks the rest.
+  ///
+  /// @return the generator, `null` if the token is empty or names an unknown prefix
+  private AdmissionTokenGenerator generatorOf(String token) {
+    return token.isEmpty() ? null : tokenGenerators.get(token.charAt(0));
+  }
+
   /// Parses an `admission0` cookie value, `original-token.count.tag`, and checks its signature
-  /// with the secret of the token generator its prefix names.
+  /// with the secret of the token generator the original token names. Tokens differ in length
+  /// per scheme, so the count and the tag are taken from the right.
   ///
   /// @return the history, `null` if malformed, forged or signed with a retired key
   private History verifyHistory(String value) {
-    int tokenEnd = DefaultAdmissionTokenGenerator.TOKEN_CHARS;
     int signatureStart = value.lastIndexOf('.');
-    if (signatureStart <= tokenEnd + 1 || value.charAt(tokenEnd) != '.') {
+    int countStart = value.lastIndexOf('.', signatureStart - 1);
+    if (countStart < 0) {
       return null;
     }
-    DefaultAdmissionTokenGenerator signer = tokenGenerators.get(value.charAt(0));
+    String token = value.substring(0, countStart);
+    AdmissionTokenGenerator signer = generatorOf(token);
     String payload = value.substring(0, signatureStart);
     if (signer == null || !signer.verifyHistory(payload, value.substring(signatureStart + 1))) {
       return null;
     }
-    return new History(
-        value.substring(0, tokenEnd), Long.parseLong(payload.substring(tokenEnd + 1)));
+    return new History(token, Long.parseLong(payload.substring(countStart + 1)));
   }
 
   /// @return `true` if the token is older than the configured maximum admission age

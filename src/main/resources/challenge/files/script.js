@@ -9,6 +9,9 @@
     var maxIterations = (typeof MAX_ITERATIONS === 'number' && MAX_ITERATIONS > 0)
         ? MAX_ITERATIONS
         : 0;
+    // The challenge comes in a cookie, so the page itself is the same for every visitor of a
+    // host; read once, so a challenge page in another tab cannot change it mid-calculation.
+    var challenge = cookieValue(CHALLENGE_COOKIE);
 
     // --- UTIL: visibility with vendor fallbacks ---
     function docHidden() {
@@ -165,7 +168,7 @@
                 if (maxIterations > 0 && nonce >= maxIterations) {
                     return done(new Error('max iterations exceeded'));
                 }
-                if (solves(CHALLENGE + nonce)) {
+                if (solves(challenge + nonce)) {
                     return done(null, nonce);
                 }
             }
@@ -262,7 +265,7 @@
             var durationMs = Math.max(0, now() - calculationStarted);
             var completedAt = new Date().getTime();
             status.textContent = 'Requesting access…';
-            var qs = 'challenge=' + encodeURIComponent(CHALLENGE)
+            var qs = 'challenge=' + encodeURIComponent(challenge)
                 + '&nonce=' + encodeURIComponent(nonce)
                 + '&completedAt=' + encodeURIComponent(completedAt)
                 + '&durationMs=' + encodeURIComponent(durationMs)
@@ -272,7 +275,7 @@
                 if (!ok) {
                     status.textContent = 'Verification failed. Please refresh or return to the tab and try again.';
                     reportProblem('answer-rejected');
-                } else if (!hasCookie(TOKEN_COOKIE)) {
+                } else if (cookieValue(TOKEN_COOKIE) === null) {
                     // a reload without the admission cookie would show the challenge again, endlessly
                     status.textContent = COOKIE_MESSAGE;
                     reportProblem('no-cookie');
@@ -284,10 +287,15 @@
         });
     }
 
-    // Whether the browser stored the named cookie, readable since the server does not set it
-    // HttpOnly.
-    function hasCookie(name) {
-        return ('; ' + (document.cookie || '')).indexOf('; ' + name + '=') !== -1;
+    // The value of the named cookie, `null` if the browser did not store it; readable since the
+    // server does not set the challenge and admission cookies HttpOnly.
+    function cookieValue(name) {
+        var cookies = (document.cookie || '').split(';');
+        for (var i = 0; i < cookies.length; i++) {
+            var cookie = cookies[i].replace(/^\s+/, '');
+            if (cookie.indexOf(name + '=') === 0) return cookie.substring(name.length + 1);
+        }
+        return null;
     }
 
     // Tells the server why a visitor got stuck; `event` is one of a fixed set of values, recorded
@@ -297,8 +305,9 @@
     }
 
     // --- Boot ---
-    // Without cookies the admission cannot be stored, so the calculation would be in vain.
-    if (self.navigator && self.navigator.cookieEnabled === false) {
+    // Without cookies the admission cannot be stored, so the calculation would be in vain; a
+    // browser that blocks cookies without saying so has no challenge cookie.
+    if ((self.navigator && self.navigator.cookieEnabled === false) || !challenge) {
         status.textContent = COOKIE_MESSAGE;
         reportProblem('no-cookie');
         return;

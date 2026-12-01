@@ -97,3 +97,8 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   an unsupported component type with its name, or dropping the null check, would close the two
   uncovered branches of `construct` and `createValueObject`. Developers, low importance. From the
   `cover-risky-missed-branches` turn, 2026-11-30.
+- Validate `tokenGenerators[].prefix` when the configuration is loaded: exactly one character,
+  unique within the list. Today only the first character is used, a missing prefix of a `legacy`
+  generator fails with a `NullPointerException` and two entries with the same first character
+  silently replace each other. Operators, low importance, a breaking change only for odd
+  prefixes. From the `accept-versioned-admission-tokens` turn, 2026-11-30.
