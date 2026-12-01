@@ -20,6 +20,15 @@ need, e.g. a bug or a production requirement. Bugs and robustness issues are nev
       respond:
         status: 403
   ````
+
+## Metrics
+
+- [ ] Metrics: strip and resolve in advance, see [metrics.md](doc/design/metrics.md).
+  - Decide the proposals 1 to 7 of the design document (maintainer).
+  - Resolve the data points of the request path in advance, no `labelValues` per request (decided
+    2026-12-01).
+  - Implement the decided removals and merges, README "Exposed metrics" with the date of each
+    incompatible change.
       
 ## Kubernetes, Gateway API controller
 

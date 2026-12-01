@@ -126,8 +126,7 @@ Sensepitch Edge is a low-latency, public-facing reverse proxy on Java 25 and Net
   are the exception. Production state lives as long as the proxy and is replaced by a reload, so
   the proxy or a state build creates it and passes it on.
 - Write no code that is not needed: no cache, wrapper or optimization in front of a library that
-  already does it (e.g. the Prometheus `Counter` keeps its data points, call `labelValues` per
-  event), and no feature nobody asked for. Check what the library does before adding to it. An
+  already does it, and no feature nobody asked for. Check what the library does before adding to it. An
   exception needs a clear justification, documented in the doc comment of the code, e.g. a
   measured hot path.
 - An exception to a rule or convention of this file is documented where it is made, in the doc
