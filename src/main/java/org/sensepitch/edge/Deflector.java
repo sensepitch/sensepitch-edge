@@ -89,7 +89,7 @@ public class Deflector {
   private final AdmissionTokenGenerator issuer;
 
   /// The generators by the prefix of their challenges and tokens, see [#generatorOf]
-  private final Map<Character, AdmissionTokenGenerator> tokenGenerators = new HashMap<>();
+  private final Map<Character, AdmissionTokenGenerator> generatorsByPrefix = new HashMap<>();
 
   /// The challenge page of this site without the host line, see [#renderChallengePage]
   private final String challengePage;
@@ -149,7 +149,7 @@ public class Deflector {
       if (firstGenerator == null) {
         firstGenerator = generator;
       }
-      tokenGenerators.put(prefix, generator);
+      generatorsByPrefix.put(prefix, generator);
     }
     issuer = firstGenerator;
   }
@@ -246,7 +246,7 @@ public class Deflector {
   /// visitor of a host.
   private static String renderChallengePage(String targetPrefix, int maxIterations) {
     return htmlTemplate
-        .replaceAll("files/", CHALLENGE_RESOURCES_URL + "/")
+        .replace("files/", CHALLENGE_RESOURCES_URL + "/")
         .replace("{{ENDPOINT}}", CHALLENGE_ANSWER_URL)
         .replace("{{STEP}}", CHALLENGE_STEP_URL)
         .replace("{{PREFIX}}", targetPrefix)
@@ -392,7 +392,7 @@ public class Deflector {
   /// @return the generator, `null` if the challenge names an unknown one
   private AdmissionTokenGenerator challengeGeneratorOf(String challenge) {
     return challenge.length() == SignedAdmissionTokenGenerator.CHALLENGE_CHARS
-        ? tokenGenerators.get(challenge.charAt(0))
+        ? generatorsByPrefix.get(challenge.charAt(0))
         : issuer;
   }
 
@@ -506,7 +506,7 @@ public class Deflector {
   ///
   /// @return the generator, `null` if the token is empty or names an unknown prefix
   private AdmissionTokenGenerator generatorOf(String token) {
-    return token.isEmpty() ? null : tokenGenerators.get(token.charAt(0));
+    return token.isEmpty() ? null : generatorsByPrefix.get(token.charAt(0));
   }
 
   /// Parses an `admission0` cookie value, `original-token.count.tag`, and checks its signature

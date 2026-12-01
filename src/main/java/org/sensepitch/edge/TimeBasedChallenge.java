@@ -6,9 +6,9 @@ package org.sensepitch.edge;
 /// @author Jens Wilke
 public final class TimeBasedChallenge {
 
-  static int VERIFY_RANGE_MINUTES = 5;
-  static long VERIFY_RANGE = 1000 * 60 * VERIFY_RANGE_MINUTES;
-  static int RADIX = 23;
+  static final int VERIFY_RANGE_MINUTES = 5;
+  static final long VERIFY_RANGE = 1000 * 60 * VERIFY_RANGE_MINUTES;
+  static final int RADIX = 23;
 
   private TimeBasedChallenge() {}
 

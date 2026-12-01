@@ -37,6 +37,8 @@ Sensepitch Edge is a low-latency, public-facing reverse proxy on Java 25 and Net
   `pom.xml` and the commit, see `doc/design/oci-image.md`; no other file names a version.
 - Keep the cardinality of metrics bounded: never use an untrusted value, e.g. a host header, a
   path or a client address, as a label value.
+- Compare tags, signatures and other values derived from a secret in constant time
+  (`MessageDigest.isEqual`), never with `equals`.
 
 ## Build, Test, and Development Commands
 
@@ -266,6 +268,11 @@ delay.
   7. `## Planned improvements`: short, the entries themselves live in `TODO.md` or `NOT-YET.md`.
 - State where facts come from: a measurement with date, machine and how it was taken, a library
   with its version, and say when something is inferred and not verified.
+- Mark only the maintainer's decisions as decided; a choice an agent made is a proposal for
+  review until the maintainer confirms it. A wire or data format starts from a list of
+  requirements in the document, and its choices follow from them.
+- A reference to another project, CVE or source explains the point it supports, checked against
+  the source; its name alone explains nothing.
 - Link sources relative to the document (`../../src/main/java/...`), wrap at 100 columns.
 - Keep the document current: a change that overturns a decision or a number updates the document
   in the same commit. `TODO.md` and `NOT-YET.md` link to the design document instead of
@@ -282,6 +289,11 @@ delay.
   `doc/design/`. Prefer the smallest change that solves the stated problem, and decide which
   observable behaviour and compatibility must stay unchanged. Do not refactor for novelty: a
   refactoring names its concrete improvement and its tradeoff, see below.
+- **Keep the requirements of what you replace**: read the requirements stated for the old
+  component (class docs, design docs) and keep them, or say in the design document why they no
+  longer hold.
+- **Find the case a check covers before removing it as redundant**, e.g. remove it and run the
+  tests; keep it if a case exists.
 - **Fix the siblings too**: when you fix a defect or rewrite a problematic shape, search the code
   base for the same shape (grep for the pattern, not the name) and fix the other instances in the
   same change or list them in `TODO.md`. A fix of one instance that leaves its siblings is not

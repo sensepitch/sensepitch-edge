@@ -36,20 +36,20 @@ public class DefaultAdmissionTokenGenerator extends AbstractAdmissionTokenGenera
   /// would be more efficient since simple bit shifting can be used. However, efficiency of validity
   /// check is most important, here the base does not matter much. Also, we want to avoid any
   /// special characters these might always give trouble when we want to cut and past and search.
-  public static int ENCODING_RADIX = 62;
+  public static final int ENCODING_RADIX = 62;
 
   public static final int SEQUENCE_BYTES = 2;
   public static final int TIME_BYTES = 4;
   public static final int TIME_CHARS = 6;
   public static final int RANDOM_BYTES = 5;
-  public static int MIXED_BYTES = 12;
+  public static final int MIXED_BYTES = 12;
 
-  public static long MILLIS_START_TIME = 1751509330799L;
-  public static int MIXED_CHARS = 17;
-  public static int CHECKSUM_BYTES = 4;
-  public static int CHECKSUM_CHARS = 6;
+  public static final long MILLIS_START_TIME = 1751509330799L;
+  public static final int MIXED_CHARS = 17;
+  public static final int CHECKSUM_BYTES = 4;
+  public static final int CHECKSUM_CHARS = 6;
 
-  public static int TOKEN_CHARS = 30;
+  public static final int TOKEN_CHARS = 30;
 
   private final byte[] serverIp4address;
 

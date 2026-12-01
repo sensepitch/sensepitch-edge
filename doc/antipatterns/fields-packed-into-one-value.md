@@ -59,6 +59,29 @@ split each feed on `:` …, decode vendor, list name and tags as UTF-8 form data
   checked when the release is read, and a release with a name that is not visible ASCII
   without whitespace, `,` or `/` is refused at load.
 
+## Second example: a cookie with positional fields
+
+The `admission0` history cookie holds the original admission token, a revisit count and a
+signature, separated by `.`:
+
+```text
+admission0=XxzO000M2QihLfB9VLB46000UISkx1.1.ffe73e71...
+```
+
+The reader took the token as the first 30 characters, the length of the only token format then:
+
+```java
+int tokenEnd = DefaultAdmissionTokenGenerator.TOKEN_CHARS;
+if (signatureStart <= tokenEnd + 1 || value.charAt(tokenEnd) != '.') {
+  return null;
+}
+```
+
+A second token format of another length broke it; the reader now takes the count and the tag from
+the right. The cookie keeps its format, since it lives in browsers and a new one would drop every
+history. A new cookie would carry each field in its own cookie, or a fixed-width layout whose
+length is checked as a whole.
+
 ## Related
 
 - `AGENTS.md`: "Treat network input as untrusted. Keep validation and resource cleanup".

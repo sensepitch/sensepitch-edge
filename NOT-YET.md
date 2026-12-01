@@ -97,7 +97,8 @@ from the standalone chart. The numbers continue those of the Kubernetes section 
 - [ ] make `v1` the default admission scheme and retire `legacy`, and with it
   `serverIpv4Address`, which only feeds legacy tokens; see
   [admission-replay.md](doc/design/admission-replay.md). A breaking change for setups without a
-  `scheme`.
+  `scheme`. It also removes the static thread state of `DefaultAdmissionTokenGenerator`
+  (`NEXT_THREAD_ID`, `THREAD_ID`, `TL_SEQUENCE`), shared state that `AGENTS.md` rules out.
 
 ## Request log
 
