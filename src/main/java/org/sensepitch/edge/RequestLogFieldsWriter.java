@@ -36,6 +36,13 @@ public final class RequestLogFieldsWriter {
   static final Set<String> KNOWN_METHODS =
       Set.of("CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE");
 
+  /// The method if the conventions know it, otherwise [#OTHER_METHOD]: a client can send any token
+  /// as method, so it is bounded before it becomes a field or a label value, see
+  /// [ExposeRequestCountPerStatusCodeHandler]
+  static String knownMethod(String method) {
+    return KNOWN_METHODS.contains(method) ? method : OTHER_METHOD;
+  }
+
   static final String SEC_CH_UA = "sec-ch-ua";
   static final String SEC_CH_UA_PLATFORM = "sec-ch-ua-platform";
   static final String SEC_CH_UA_MOBILE = "sec-ch-ua-mobile";
@@ -192,10 +199,10 @@ public final class RequestLogFieldsWriter {
   private static <E extends Exception> void writeRequestLine(
       RequestLogInfo info, RequestLogSink<E> sink) throws E {
     String method = info.method().name();
-    if (KNOWN_METHODS.contains(method)) {
-      sink.string(OtelLogFields.HTTP_REQUEST_METHOD, method);
-    } else {
-      sink.string(OtelLogFields.HTTP_REQUEST_METHOD, OTHER_METHOD);
+    String known = knownMethod(method);
+    sink.string(OtelLogFields.HTTP_REQUEST_METHOD, known);
+    // the constant itself, also when a client sent `_OTHER` as method
+    if (known == OTHER_METHOD) {
       sink.string(OtelLogFields.HTTP_REQUEST_METHOD_ORIGINAL, method);
     }
     sink.optionalString(OtelLogFields.SERVER_ADDRESS, info.requestHeaderHost());
