@@ -10,8 +10,8 @@
 # integration tests) and do not all start their test JVMs at once.
 #
 # A failed test does not stop a run and a failed run does not stop the others. Each run writes to
-# RUNS_DIR/run-N (numbered 1 to ROUNDS * PARALLEL): `maven.log`, `exit-code` and the Surefire and
-# Failsafe reports, the input of `flaky_report.py`.
+# RUNS_DIR/run-N (numbered 1 to ROUNDS * PARALLEL): `maven.log`, `exit-code`, the Surefire and
+# Failsafe reports and the JaCoCo coverage summary `jacoco.csv`, the input of `flaky_report.py`.
 #
 # Usage: flaky_runs.sh RUNS_DIR [MAVEN_ARG...]
 #   extra arguments are passed to every Maven run, e.g. `-Dfast` for a quick local check
@@ -69,6 +69,10 @@ run() {
       cp -r "$copy/$reports" "$dir/"
     fi
   done
+  # missing when coverage is skipped (-Dfast) or the build failed before the report
+  if [ -f "$copy/target/site/jacoco/jacoco.csv" ]; then
+    cp "$copy/target/site/jacoco/jacoco.csv" "$dir/"
+  fi
   echo "run $number: maven exit $code"
 }
 

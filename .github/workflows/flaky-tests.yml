@@ -4,8 +4,8 @@ name: Flaky tests
 # time to overload the CPU, which makes timing dependent tests fail more often
 # (`.github/scripts/flaky_runs.sh`). A test that fails in some runs and passes in others is flaky;
 # the report in the run summary lists each failed test with the number of runs it failed in, and
-# an overview per run. The job fails if any test failed, so GitHub notifies. 
-# The reports and logs of every run are kept as an artifact.
+# an overview per run with its line and branch coverage. The job fails if any test failed, so
+# GitHub notifies. The reports and logs of every run are kept as an artifact.
 #
 # To check and retrieve the outcomes via GitHub CLI do from upstream:
 #
