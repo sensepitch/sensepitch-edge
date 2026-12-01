@@ -67,11 +67,13 @@ built in or by a webhook, still to confirm.
 Not chosen: one token scoped to the main zone, as external-dns has (simpler, but cert-manager
 could then rewrite every record); a self-hosted acme-dns (one more service to run).
 
-### The IP database comes from a downloader sidecar
+### The edge downloads the IP database itself
 
-Decided before 2026-11-29 (item 13): option A of
-[ip-database-volume-draft.md](ip-database-volume-draft.md), an init container and a native sidecar
-that download into a shared `emptyDir`, renamed into place, read by the edge's watcher.
+Decided by the maintainer on 2026-12-01 (item 13): the edge downloads the database, and the
+crawler release, into a scratch directory, an `emptyDir` on the pod, see
+[common-scratchdir-and-automatic-refresh.md](common-scratchdir-and-automatic-refresh.md). It
+replaces option A of [ip-database-volume-draft.md](ip-database-volume-draft.md), decided before
+2026-11-29: an init container and a native sidecar downloading into a shared `emptyDir`.
 
 ### external-dns with a node source publishes the node addresses, TTL 60 s
 

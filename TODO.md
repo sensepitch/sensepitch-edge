@@ -83,23 +83,11 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
        Let's Encrypt staging with the production provider, not on kind.
 - [ ] 13. IP database on the pods: production reads the IPinfo database (`ipLookup.ipInfoPath`).
   - P1.
-  - An init container plus a native sidecar (`restartPolicy: Always`) download into a shared
-    `emptyDir`, see option A of
-    [ip-database-volume-draft.md](doc/design/ip-database-volume-draft.md). Standalone setups use
-    a host timer that writes the same way.
-  - Facts: IPinfo Lite `ipinfo_lite.mmdb` is 23.71 MB, updated daily, CC BY-SA 4.0, downloaded
-    with an account token; a Secret or ConfigMap holds at most 1 MiB. The reader memory-maps the
-    file, so the download goes to a temporary file in the same directory and is renamed into
-    place, never written in place; `ConfigFileWatcher` already reloads on the rename.
-  - Next:
-    - a pinned downloader image, or a small script on a minimal image
-    - the chart values block: enable, Secret name, URL, interval (daily); an HTTP validator
-      (`If-None-Match`/`ETag` or `If-Modified-Since`) in the script, if IPinfo supports it
-      (verify)
-    - verify on kind that the edge's watcher sees a rename made by the sidecar in the shared
-      `emptyDir` (inferred from inotify on a shared node directory, not tested; a rename in a
-      local directory is picked up, `ConfigReloadTest.renamedIpDatabaseIsReloadedByTheWatcher`)
-    - the operator documentation (item 15), with the host timer for standalone setups
+  - The edge downloads the database itself into a scratch directory (decided 2026-12-01, no
+    sidecar), see
+    [common-scratchdir-and-automatic-refresh.md](doc/design/common-scratchdir-and-automatic-refresh.md).
+  - Next: implement the downloads (with the crawler lists below); the chart mounts an `emptyDir`
+    as the scratch directory; verify the egress on kind; the operator documentation (item 15).
 - [ ] 14. draining with DNS spreading: external-dns with a node source publishes the labelled
   ingress nodes, TTL 60 s; a drain unlabels the node, waits the TTL and the sync interval, then
   drains.
@@ -135,28 +123,8 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
     read counts in `sensepitch_known_crawlers_rejected_total`. The deflector counts the requests
     of crawler addresses in `sensepitch_crawler_requests_total`.
   - Open steps, each leaves the edge working:
-    - [ ] delivery in the chart, the same mechanism as the IP database (item 13)
-      - BLOCKED: needs the init container and sidecar downloader of Kubernetes item 13.
-
-## Ingress, HTTP
-
-- [ ] QUIC support, HTTP/3 to the clients, the rest. Built on 2026-12-01 (opt-in with
-  `listen.quic.enable`), design and decisions in [quic-http3.md](doc/design/quic-http3.md).
-  - An adaptive Retry under resource pressure only, with a `QuicTokenHandler` of our own (Netty's
-    only one is insecure), once `sensepitch_quic_handshakes_pending` and
-    `sensepitch_quic_handshakes_total{outcome="rejected_limit"}` show the need.
-    - BLOCKED: needs production numbers.
-  - Chart: a UDP `containerPort` and `hostPort` 443 next to the TCP one (with Kubernetes item
-    9), `listen.quic.advertisedPort` 443, and the UDP firewall rule in the operator docs (item 15).
-  - Report to Netty: `SockaddrIn.setIPv4` writes the port in native byte order, so quiche's path
-    events carry it swapped on little-endian machines, see "Netty reports the port of a path
-    event with swapped bytes" in the design document. Remove the workaround in
-    `QuicConnectionHandler#reportedPeer` once a release fixes it.
-  - On by default, once it ran in production.
-  - Performance, see [quic-performance.md](doc/design/quic-performance.md) "Planned
-    improvements": a lighter pipeline per QUIC stream; the request built directly from the
-    `Http3Headers`; Netty's leak detection off in production, on in the tests; a benchmark run of
-    all three proxies on a quiet machine.
+    - [ ] the edge downloads the release itself into the scratch directory, see
+      [common-scratchdir-and-automatic-refresh.md](doc/design/common-scratchdir-and-automatic-refresh.md)
 
 ## Evergreen / Cleanups
 

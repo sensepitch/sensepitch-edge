@@ -131,10 +131,11 @@ missing directory; `POST /reload` picks it up.
 
 ### Delivery as for the IP database
 
-The zips reach the edge the way the IP database does, see "Decision" in
-[ip-database-volume-draft.md](ip-database-volume-draft.md): on Kubernetes an init container and a
-sidecar download the release into a shared volume, which the edge mounts read-only; standalone a
-host timer. Both write a temporary file in the same directory and rename it into place.
+The edge downloads the release itself into its scratch directory, together with the IP database,
+decided 2026-12-01, see
+[common-scratchdir-and-automatic-refresh.md](common-scratchdir-and-automatic-refresh.md). A
+configured directory is read as before, for zips delivered another way. Before, the zips were to
+reach the edge the way the IP database did, an init container and a sidecar.
 
 ### A crawler counter with the deciding match
 

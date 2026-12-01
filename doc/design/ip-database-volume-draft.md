@@ -198,6 +198,11 @@ each node. The interval is open:
 
 ## Decision
 
+Superseded on 2026-12-01: the maintainer decided that the edge downloads the database itself into
+a scratch directory, no sidecar, see
+[common-scratchdir-and-automatic-refresh.md](common-scratchdir-and-automatic-refresh.md). The
+options above stay as the record of what was compared.
+
 Decided by the maintainer on 2026-11-28, recorded in `TODO.md` item 13: **A**, the init container
 plus the native sidecar into a shared `emptyDir`. The edge mounts the volume read-only; the
 downloaders write a temporary file in the same directory and rename it into place, and the

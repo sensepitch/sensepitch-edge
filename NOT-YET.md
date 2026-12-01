@@ -29,6 +29,26 @@ need, e.g. a bug or a production requirement. Bugs and robustness issues are nev
     2026-12-01).
   - Implement the decided removals and merges, README "Exposed metrics" with the date of each
     incompatible change.
+
+## Ingress, HTTP
+
+- [ ] QUIC support, HTTP/3 to the clients, the rest. Built on 2026-12-01 (opt-in with
+  `listen.quic.enable`), design and decisions in [quic-http3.md](doc/design/quic-http3.md).
+  - An adaptive Retry under resource pressure only, with a `QuicTokenHandler` of our own (Netty's
+    only one is insecure), once `sensepitch_quic_handshakes_pending` and
+    `sensepitch_quic_handshakes_total{outcome="rejected_limit"}` show the need.
+    - BLOCKED: needs production numbers.
+  - Chart: a UDP `containerPort` and `hostPort` 443 next to the TCP one (with Kubernetes item
+    9), `listen.quic.advertisedPort` 443, and the UDP firewall rule in the operator docs (item 15).
+  - Report to Netty: `SockaddrIn.setIPv4` writes the port in native byte order, so quiche's path
+    events carry it swapped on little-endian machines, see "Netty reports the port of a path
+    event with swapped bytes" in the design document. Remove the workaround in
+    `QuicConnectionHandler#reportedPeer` once a release fixes it.
+  - On by default, once it ran in production.
+  - Performance, see [quic-performance.md](doc/design/quic-performance.md) "Planned
+    improvements": a lighter pipeline per QUIC stream; the request built directly from the
+    `Http3Headers`; Netty's leak detection off in production, on in the tests; a benchmark run of
+    all three proxies on a quiet machine.
       
 ## Kubernetes, Gateway API controller
 
@@ -213,6 +233,12 @@ Decisions, alternatives and limitations are in
 - [ ] Implement server-timing, https://www.w3.org/TR/server-timing/
   - P3: enable/disable forward of upstream Server-Timing info, log all of it, add own timing info,
     e.g. upstream connect latency
+
+## Downloads
+
+- [ ] Verify the automatic downloads by a signature or checksum: the crawler release publishes
+  none for consumers, IPinfo has a checksum endpoint. Parked 2026-12-01, see
+  [common-scratchdir-and-automatic-refresh.md](doc/design/common-scratchdir-and-automatic-refresh.md).
 
 ## Metrics, logging
 

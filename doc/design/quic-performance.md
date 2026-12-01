@@ -147,5 +147,3 @@ Proposals, with the estimate of their gain over HTTP/3 from the profiles; togeth
 - Netty's leak detection off in production, on in the tests (2 to 4 %, also HTTP/1.1);
 - fewer metrics per request, see [metrics.md](metrics.md) (about 1 % plus allocations);
 - a run of all three proxies on a quiet machine, to know the distance to NGINX and HAProxy.
-
-The entries are in `TODO.md`.
