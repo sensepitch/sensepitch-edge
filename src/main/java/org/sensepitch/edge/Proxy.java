@@ -29,6 +29,7 @@ import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.sensepitch.edge.config.KeyInjector;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.Yaml;
@@ -257,6 +258,9 @@ public class Proxy implements ProxyContext {
     this.ingressShutdownDelivered = ingressShutdownDelivered;
     this.requestLogOutput = requestLogOutput;
     config = KeyInjector.injectAllMapKeys(config);
+    // first, so the log shows the configuration before what is built from it, and next to the
+    // error of a configuration rejected at the start
+    dumpConfig(config);
     if (config.listen() == null) {
       throw new IllegalArgumentException("Missing listen configuration");
     }
@@ -282,13 +286,13 @@ public class Proxy implements ProxyContext {
     expose(SslSetup.metrics(() -> state.ssl()));
     trustTraceparent = config.traceContext() != null && config.traceContext().trustTraceparent();
     ConfigFiles files = new ConfigFiles();
-    downloads = expose(ScratchDownloads.create());
+    downloads = expose(ScratchDownloads.create(this::downloadArrived));
     List<DownloadSource> sources;
     EdgeState initial;
     try {
       sources = downloads.sources(config, files);
       downloads.downloadMissing(sources);
-      initial = EdgeState.build(this, config, null, files);
+      initial = EdgeState.build(this, config, null, files, missing(sources));
     } catch (RuntimeException e) {
       downloads.close();
       throw e;
@@ -320,8 +324,9 @@ public class Proxy implements ProxyContext {
   /// unchanged request log destinations are kept. Changes of settings that
   /// need a restart are logged as a warning and ignored. Requests on keep-alive connections use
   /// the new configuration from their next request on. A download of the scratch directory without
-  /// a copy, e.g. after `ipLookup.ipInfo.token` was added, runs first; if it fails, the reload is
-  /// rejected, see [ScratchDownloads].
+  /// a copy, e.g. after `ipLookup.ipInfo.token` was added, runs first; if it fails, the
+  /// configuration is applied without the data and the edge is not ready until it arrives, see
+  /// [#missingDownloads()].
   ///
   /// A reload and the start of the shutdown run one at a time: a shutdown waits for a running
   /// reload, a reload after the shutdown started is rejected.
@@ -345,7 +350,7 @@ public class Proxy implements ProxyContext {
         newConfig.checkShutdownBudget();
         sources = downloads.sources(newConfig, files);
         downloads.downloadMissing(sources);
-        next = EdgeState.build(this, newConfig, current, files);
+        next = EdgeState.build(this, newConfig, current, files, missing(sources));
         // last, nothing can fail after it, so the destinations it created are always applied
         requestLog = requestLogDestinations.prepare(newConfig.requestLog(), files);
       } catch (RuntimeException e) {
@@ -401,6 +406,33 @@ public class Proxy implements ProxyContext {
   /// The currently active state, for tests
   EdgeState state() {
     return state;
+  }
+
+  /// The downloads whose copy the active state lacks, by the name of their source, for the
+  /// readiness probe: the edge is not ready until every downloaded copy is read, see
+  /// [ScratchDownloads]. Read per call, so the state built after the arrival applies.
+  public Set<String> missingDownloads() {
+    return state.missingDownloads();
+  }
+
+  /// The names of the sources without a copy, for [EdgeState#build], after their download was
+  /// tried
+  private static Set<String> missing(List<DownloadSource> sources) {
+    return sources.stream()
+        .filter(source -> !source.present())
+        .map(DownloadSource::name)
+        .collect(Collectors.toUnmodifiableSet());
+  }
+
+  /// Reads a copy the active state lacks, called by [ScratchDownloads] on its thread after a new
+  /// copy arrived: the active configuration is reloaded. This is needed without a
+  /// [ConfigFileWatcher], with the configuration from the environment; with one, it may reload
+  /// a second time, without changes. Package-private, so a test calls it as the downloader does.
+  void downloadArrived(DownloadSource source) {
+    EdgeState active = state;
+    if (active.missingDownloads().contains(source.name())) {
+      reload(active.config());
+    }
   }
 
   /// The distinct network targets of the active state's upstreams, for the readiness probe. Read
@@ -511,7 +543,6 @@ public class Proxy implements ProxyContext {
       }
       listenersBound = bound;
     }
-    dumpConfig(config);
     bossGroup = new MultiThreadIoEventLoopGroup(1, transport.ioHandlerFactory());
     try {
       ChannelFuture f;

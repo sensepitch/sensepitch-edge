@@ -34,6 +34,8 @@ need, e.g. a bug or a production requirement. Bugs and robustness issues are nev
 
 - Problem: New functions that extend the request log need updates of various logging classes.
   Solution: Handler method that contributes to the log
+- Components should be able to contribute to the ready state and report problems without making 
+  the admin server a god class
 - There is too much glue code everywhere. Do a DI container that resolves things automatically
 
 ## Ingress, HTTP

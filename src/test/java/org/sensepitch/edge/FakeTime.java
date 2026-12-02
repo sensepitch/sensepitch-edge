@@ -1,6 +1,7 @@
 package org.sensepitch.edge;
 
 import io.netty.util.concurrent.Ticker;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ScheduledExecutorService;
@@ -43,5 +44,10 @@ final class FakeTime implements Ticker {
   /// The scheduler on this clock, for the timer seam of the code under test
   ScheduledExecutorService scheduler() {
     return scheduler;
+  }
+
+  /// The clock of [#scheduler()], for a time stamp seam of the code under test
+  Clock clock() {
+    return clock;
   }
 }

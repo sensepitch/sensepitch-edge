@@ -87,10 +87,10 @@ public final class ReleasedListsKnownCrawlerIpLookup implements KnownCrawlerIpLo
     return lists;
   }
 
-  /// Reads the crawler release downloaded into the default scratch directory, see
-  /// [ScratchDownloads], which may not be there yet: a directory that does not exist, because the
-  /// first download failed, gives no lists, see [#isEmpty()], like an empty one. The listing is
-  /// recorded nevertheless, so the zips renamed into place later reload the configuration.
+  /// Reads a crawler release downloaded into the scratch directory, see [ScratchDownloads], which
+  /// may not be there yet: a directory that does not exist, because the first download failed,
+  /// gives no lists, see [#isEmpty()], like an empty one. The listing is recorded nevertheless, so
+  /// the zips renamed into place later reload the configuration.
   ///
   /// @throws IOException as [#read(Path, ConfigFiles)] for a zip that is not valid
   static ReleasedListsKnownCrawlerIpLookup readDownloaded(Path directory, ConfigFiles files)

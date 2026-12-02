@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import net.serenitybdd.junit5.SerenityJUnit5Extension;
@@ -928,7 +929,8 @@ class ConfigReloadTest {
         lookup,
         null,
         new UpstreamRegistry((name, config) -> null, null),
-        null);
+        null,
+        Set.of());
   }
 
   /// An IP lookup whose close fails, for the close-replaced error path
@@ -997,10 +999,12 @@ class ConfigReloadTest {
     assertThat(SslSetupTest.hostsWithoutCertificate(steps.proxy.metricsRegistry())).isZero();
   }
 
+  /// The configuration is logged first, before what is built from it
   @Test
   void certificatesLoggedAtStartup() {
     logs.clear();
     new Proxy(CONFIG, new RequestLogCapture());
+    assertThat(logs.messages(Proxy.class)).first(STRING).startsWith("Configuration:\n");
     assertThat(logs.messages(Proxy.class))
         .anyMatch(
             m ->

@@ -7,14 +7,17 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /// Admin HTTP endpoint, by default on the loopback interface only, like the Caddy admin API.
 ///
 /// - `/healthz` always answers `200` while the admin server is running.
-/// - `/readyz` answers `200` while not shutting down and the readiness supplier reports `true`,
-///   `503` otherwise.
+/// - `/readyz` answers `200` while not shutting down and the [Readiness] reports no reason,
+///   `503` with the reason otherwise.
 /// - `POST /reload` reloads the configuration file, also if unchanged, which re-reads the
 ///   certificate files. Answers `200` if applied, `422` with the reason if rejected, and `409` if
 ///   the configuration does not come from a file.
@@ -32,7 +35,43 @@ public class AdminServer {
   private static final ProxyLogger LOG = ProxyLogger.get(AdminServer.class);
   private static final String CIRCUIT_BREAKERS_PATH = "/circuit-breakers/";
 
+  /// The body of `/readyz` once the shutdown started
+  static final String SHUTTING_DOWN = "Shutting down";
+
+  /// The body of `/readyz` while no upstream answers, see [UpstreamReadinessProbe]
+  static final String NO_UPSTREAM = "No upstream available";
+
+  /// The body of `/readyz` while a download is missing, followed by the sources, see
+  /// [Proxy#missingDownloads()]
+  static final String DOWNLOADS_INCOMPLETE = "Downloads incomplete: ";
+
   private final HttpServer server;
+
+  /// Whether the edge is ready to take traffic, for `/readyz`
+  @FunctionalInterface
+  public interface Readiness {
+
+    /// Always ready
+    Readiness READY = Optional::empty;
+
+    /// @return why the edge is not ready, the body of the `503`; empty if it is ready
+    Optional<String> notReadyReason();
+
+    /// The readiness of the edge: every download is read, then an upstream answers
+    ///
+    /// @param missingDownloads the sources whose copy the active state lacks, see
+    ///   [Proxy#missingDownloads()]
+    /// @param upstreamsReady the upstream probe, see [UpstreamReadinessProbe#isReady()]
+    static Readiness of(Supplier<Set<String>> missingDownloads, BooleanSupplier upstreamsReady) {
+      return () -> {
+        Set<String> missing = missingDownloads.get();
+        if (!missing.isEmpty()) {
+          return Optional.of(DOWNLOADS_INCOMPLETE + String.join(", ", new TreeSet<>(missing)));
+        }
+        return upstreamsReady.getAsBoolean() ? Optional.empty() : Optional.of(NO_UPSTREAM);
+      };
+    }
+  }
 
   private AdminServer(HttpServer server) {
     this.server = server;
@@ -45,18 +84,15 @@ public class AdminServer {
   public static AdminServer start(
       AdminConfig cfg, Supplier<ReloadResult> reload, BooleanSupplier shuttingDown)
       throws IOException {
-    return start(cfg, reload, shuttingDown, () -> true);
+    return start(cfg, reload, shuttingDown, Readiness.READY);
   }
 
   /// @param reload see [#start(AdminConfig, Supplier, BooleanSupplier)]
   /// @param shuttingDown see [#start(AdminConfig, Supplier, BooleanSupplier)]
-  /// @param ready whether `/readyz` answers `200` while not shutting down, e.g. the upstream
-  ///   readiness probe
+  /// @param ready whether `/readyz` answers `200` while not shutting down, or `503` with the
+  ///   reason, see [Readiness#of(Supplier, BooleanSupplier)]
   public static AdminServer start(
-      AdminConfig cfg,
-      Supplier<ReloadResult> reload,
-      BooleanSupplier shuttingDown,
-      BooleanSupplier ready)
+      AdminConfig cfg, Supplier<ReloadResult> reload, BooleanSupplier shuttingDown, Readiness ready)
       throws IOException {
     return start(cfg, reload, shuttingDown, ready, null);
   }
@@ -67,7 +103,7 @@ public class AdminServer {
       AdminConfig cfg,
       Supplier<ReloadResult> reload,
       BooleanSupplier shuttingDown,
-      BooleanSupplier ready,
+      Readiness ready,
       CircuitBreakerMetrics breakers)
       throws IOException {
     String address = cfg.address() != null ? cfg.address() : AdminConfig.DEFAULT_ADDRESS;
@@ -79,7 +115,7 @@ public class AdminServer {
   static AdminServer start(
       InetSocketAddress bind, Supplier<ReloadResult> reload, BooleanSupplier shuttingDown)
       throws IOException {
-    return start(bind, reload, shuttingDown, () -> true);
+    return start(bind, reload, shuttingDown, Readiness.READY);
   }
 
   /// @param bind address and port, port 0 picks a free port
@@ -87,7 +123,7 @@ public class AdminServer {
       InetSocketAddress bind,
       Supplier<ReloadResult> reload,
       BooleanSupplier shuttingDown,
-      BooleanSupplier ready)
+      Readiness ready)
       throws IOException {
     return start(bind, reload, shuttingDown, ready, null);
   }
@@ -97,7 +133,7 @@ public class AdminServer {
       InetSocketAddress bind,
       Supplier<ReloadResult> reload,
       BooleanSupplier shuttingDown,
-      BooleanSupplier ready,
+      Readiness ready,
       CircuitBreakerMetrics breakers)
       throws IOException {
     HttpServer server = HttpServer.create(bind, 0);
@@ -115,7 +151,7 @@ public class AdminServer {
       HttpExchange exchange,
       Supplier<ReloadResult> reload,
       BooleanSupplier shuttingDown,
-      BooleanSupplier ready,
+      Readiness ready,
       CircuitBreakerMetrics breakers)
       throws IOException {
     try (exchange) {
@@ -124,11 +160,13 @@ public class AdminServer {
       if (path.equals("/healthz")) {
         respond(exchange, 200, "OK");
       } else if (path.equals("/readyz")) {
-        boolean stopping = shuttingDown.getAsBoolean();
-        boolean readyNow = !stopping && ready.getAsBoolean();
-        int status = stopping || !readyNow ? 503 : 200;
-        String body = stopping ? "Shutting down" : readyNow ? "OK" : "No upstream available";
-        respond(exchange, status, body);
+        Optional<String> notReady =
+            shuttingDown.getAsBoolean() ? Optional.of(SHUTTING_DOWN) : ready.notReadyReason();
+        if (notReady.isPresent()) {
+          respond(exchange, 503, notReady.get());
+        } else {
+          respond(exchange, 200, "OK");
+        }
       } else if (uri.getRawPath().startsWith(CIRCUIT_BREAKERS_PATH)) {
         handleCircuitBreaker(exchange, uri.getRawPath(), breakers);
       } else if (!path.equals("/reload")) {

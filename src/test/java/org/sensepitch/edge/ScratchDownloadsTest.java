@@ -8,11 +8,17 @@ import static org.sensepitch.edge.ScratchDownloads.RETRY_INITIAL_MILLIS;
 import io.netty.handler.codec.DateFormatter;
 import io.prometheus.metrics.model.registry.PrometheusRegistry;
 import io.prometheus.metrics.model.snapshots.CounterSnapshot;
+import io.prometheus.metrics.model.snapshots.DataPointSnapshot;
+import io.prometheus.metrics.model.snapshots.GaugeSnapshot;
+import io.prometheus.metrics.model.snapshots.Unit;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -30,12 +36,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /// The downloads into the scratch directory against [FakeDownloadServer] on loopback, on the
 /// simulated clock of [FakeTime]: the refreshes run on the test thread when the test moves the
 /// clock, so no test waits real time. The jitter is always the largest, so the delays are the
-/// bounds of the design: the first refresh after [ScratchDownloads#REFRESH_JITTER_MILLIS], then
-/// every interval plus that jitter, the retries after 60, 120 and 240 seconds. The integration
+/// bounds of the design: a refresh every interval plus that jitter after the last successful
+/// check, also the first one after a download at the start, which stores the check in the
+/// [DownloadState]; without a state the first refresh after [ScratchDownloads#REFRESH_JITTER_MILLIS];
+/// the retries after 60, 120 and 240 seconds. The integration
 /// into the start and the reload is tested in `ScratchDirectoryProxyTest`, the configuration in
 /// `ScratchDirectoryConfigTest`.
 ///
@@ -44,6 +54,9 @@ class ScratchDownloadsTest {
 
   /// The largest value, see the class doc
   static final RandomNumberProvider LARGEST = bound -> bound - 1;
+
+  /// The delay of a refresh after a successful check, the interval plus the largest jitter
+  static final long REGULAR = REFRESH_INTERVAL_MILLIS + REFRESH_JITTER_MILLIS;
 
   static final String RELEASED = "Tue, 01 Dec 2026 19:00:00 GMT";
 
@@ -71,6 +84,9 @@ class ScratchDownloadsTest {
   KnownCrawlersDownload crawlers;
   IpInfoDownload ipInfo;
 
+  /// The sources the listener was told about, see [#newDownloads()]
+  List<String> arrivals = new ArrayList<>();
+
   @BeforeAll
   static void readFixtures() throws IOException {
     Path release = ReleasedListsKnownCrawlerIpLookupTest.fixtureDirectory();
@@ -94,7 +110,7 @@ class ScratchDownloadsTest {
   @BeforeEach
   void start() throws IOException {
     server = new FakeDownloadServer();
-    downloads = new ScratchDownloads(time.scheduler(), LARGEST, TestingParameters.EVENT_TIMEOUT);
+    downloads = newDownloads();
     crawlers =
         new KnownCrawlersDownload(
             KnownCrawlersDownload.directory(scratch), server.knownCrawlersUri());
@@ -129,6 +145,13 @@ class ScratchDownloadsTest {
             ReleasedListsKnownCrawlerIpLookup.read(crawlers.directory(), new ConfigFiles())
                 .allMatches(InetAddress.ofLiteral("192.0.2.64")))
         .isNotEmpty();
+    assertThat(logs.messages(ScratchDownloads.class))
+        .containsExactly(ScratchDownloads.NEW_COPY + KnownCrawlersDownload.SOURCE);
+    assertThat(arrivals).as("the caller of downloadMissing builds the state itself").isEmpty();
+    assertThat(gauge(ScratchDownloads.LAST_CHECK_METRIC, KnownCrawlersDownload.SOURCE))
+        .isEqualTo(now());
+    assertThat(gauge(ScratchDownloads.LAST_UPDATE_METRIC, KnownCrawlersDownload.SOURCE))
+        .isEqualTo(now());
   }
 
   /// A copy in place is used, a restart needs no network
@@ -142,25 +165,41 @@ class ScratchDownloadsTest {
   }
 
   /// The refresh asks with the release time of the copy; a `304` keeps it, the next refresh
-  /// follows after the interval plus the jitter
+  /// follows after the interval plus the jitter. The check is recorded, the update keeps the
+  /// time of the download.
   @Test
   void refreshIsConditionalAndRegular() {
     serveRelease(FakeDownloadServer.Reply::ok);
     downloads.downloadMissing(List.of(crawlers));
+    double downloaded = now();
     serveRelease(_ -> FakeDownloadServer.Reply.status(304));
     server.requests().clear();
+    logs.clear();
     downloads.refreshPeriodically(List.of(crawlers));
+    assertThat(logs.messages(ScratchDownloads.class))
+        .containsExactly(
+            ScratchDownloads.REFRESH_SCHEDULED
+                + KnownCrawlersDownload.SOURCE
+                + " in PT12H, then every PT11H plus up to PT1H");
 
-    time.advanceMillis(REFRESH_JITTER_MILLIS - 1);
+    time.advanceMillis(REGULAR - 1);
     assertThat(server.requests()).isEmpty();
     time.advanceMillis(1);
     assertThat(server.requests())
         .extracting(FakeDownloadServer.Request::ifModifiedSince)
         .containsExactly(RELEASED, RELEASED, RELEASED);
     assertThat(zip("tier1")).hasBinaryContent(zipsByTier.get("tier1"));
+    assertThat(logs.messages(ScratchDownloads.class))
+        .last()
+        .isEqualTo(ScratchDownloads.COPY_CURRENT + KnownCrawlersDownload.SOURCE);
+    assertThat(gauge(ScratchDownloads.LAST_CHECK_METRIC, KnownCrawlersDownload.SOURCE))
+        .isEqualTo(now())
+        .isGreaterThan(downloaded);
+    assertThat(gauge(ScratchDownloads.LAST_UPDATE_METRIC, KnownCrawlersDownload.SOURCE))
+        .isEqualTo(downloaded);
 
     server.requests().clear();
-    time.advanceMillis(REFRESH_INTERVAL_MILLIS + REFRESH_JITTER_MILLIS - 1);
+    time.advanceMillis(REGULAR - 1);
     assertThat(server.requests()).isEmpty();
     time.advanceMillis(1);
     assertThat(server.requests()).hasSize(TIERS.size());
@@ -175,11 +214,12 @@ class ScratchDownloadsTest {
     downloads.downloadMissing(List.of(crawlers));
     server.crawlerZip("tier1", FakeDownloadServer.Reply.ok(zipsByTier.get("tier2")));
     downloads.refreshPeriodically(List.of(crawlers));
-    time.advanceMillis(REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(zip("tier1")).hasBinaryContent(zipsByTier.get("tier2"));
     assertThat(Files.getLastModifiedTime(zip("tier1")).toMillis())
         .isGreaterThan(DateFormatter.parseHttpDate(RELEASED).getTime());
     assertThat(filesIn(crawlers.directory())).hasSize(TIERS.size());
+    assertThat(arrivals).containsExactly(KnownCrawlersDownload.SOURCE);
   }
 
   /// A failed download at the start is counted and logged with the status; the tier downloaded
@@ -202,18 +242,25 @@ class ScratchDownloadsTest {
 
   /// A downloaded zip the reader refuses is not renamed into place, the copy stays
   /// A refresh whose new tier 1 arrived but whose tier 2 failed keeps the old tier 1: the
-  /// directory never holds tiers of two releases
+  /// directory never holds tiers of two releases. A failure records neither a check nor an
+  /// update.
   @Test
   void failedRefreshKeepsTheWholeRelease() throws IOException {
     serveRelease(FakeDownloadServer.Reply::ok);
     downloads.downloadMissing(List.of(crawlers));
+    double downloaded = now();
     server.crawlerZip("tier1", FakeDownloadServer.Reply.ok(zipsByTier.get("tier3")));
     server.crawlerZip("tier2", FakeDownloadServer.Reply.status(503));
     downloads.refreshPeriodically(List.of(crawlers));
-    time.advanceMillis(REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(failures(KnownCrawlersDownload.SOURCE)).isOne();
     assertThat(zip("tier1")).hasBinaryContent(zipsByTier.get("tier1"));
     assertThat(filesIn(crawlers.directory())).hasSize(TIERS.size());
+    assertThat(now()).isGreaterThan(downloaded);
+    assertThat(gauge(ScratchDownloads.LAST_CHECK_METRIC, KnownCrawlersDownload.SOURCE))
+        .isEqualTo(downloaded);
+    assertThat(gauge(ScratchDownloads.LAST_UPDATE_METRIC, KnownCrawlersDownload.SOURCE))
+        .isEqualTo(downloaded);
   }
 
   @Test
@@ -222,11 +269,11 @@ class ScratchDownloadsTest {
     downloads.downloadMissing(List.of(crawlers));
     server.crawlerZip("tier1", FakeDownloadServer.Reply.ok("not a zip".getBytes()));
     downloads.refreshPeriodically(List.of(crawlers));
-    time.advanceMillis(REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(zip("tier1")).hasBinaryContent(zipsByTier.get("tier1"));
     assertThat(filesIn(crawlers.directory())).hasSize(TIERS.size());
     assertThat(failures(KnownCrawlersDownload.SOURCE)).isOne();
-    assertThat(logs.messages(ScratchDownloads.class))
+    assertThat(warnings())
         .singleElement(InstanceOfAssertFactories.STRING)
         .startsWith(
             "Download of known_crawlers failed: sensepitch-known-crawlers-tier1.zip rejected:");
@@ -240,7 +287,7 @@ class ScratchDownloadsTest {
     serveRelease(_ -> FakeDownloadServer.Reply.status(500));
     server.requests().clear();
     downloads.refreshPeriodically(List.of(crawlers));
-    time.advanceMillis(REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(server.requests()).hasSize(1);
     for (int retry = 0; retry < ScratchDownloads.MAX_RETRIES; retry++) {
       long backoff = RETRY_INITIAL_MILLIS << retry;
@@ -249,7 +296,7 @@ class ScratchDownloadsTest {
       time.advanceMillis(1);
       assertThat(server.requests()).as("retry %d", retry).hasSize(2 + retry);
     }
-    time.advanceMillis(REFRESH_INTERVAL_MILLIS + REFRESH_JITTER_MILLIS - 1);
+    time.advanceMillis(REGULAR - 1);
     assertThat(server.requests()).hasSize(1 + ScratchDownloads.MAX_RETRIES);
     time.advanceMillis(1);
     assertThat(server.requests()).hasSize(2 + ScratchDownloads.MAX_RETRIES);
@@ -270,11 +317,110 @@ class ScratchDownloadsTest {
     assertThat(crawlers.present()).isTrue();
   }
 
+  /// Without a copy the edge is not ready: the retries do not stop after
+  /// [ScratchDownloads#MAX_RETRIES], they go on at the cap of the backoff. The copy that arrives
+  /// is reported to the listener, so the proxy reads it.
+  @Test
+  void missingReleaseIsRetriedAtTheCap() {
+    downloads.downloadMissing(List.of(crawlers));
+    downloads.refreshPeriodically(List.of(crawlers));
+    int attempts = 1;
+    for (long backoff = RETRY_INITIAL_MILLIS;
+        backoff < ScratchDownloads.RETRY_MAX_MILLIS;
+        backoff <<= 1) {
+      time.advanceMillis(backoff);
+      attempts++;
+      assertThat(server.requests()).as("attempt %d", attempts).hasSize(attempts);
+    }
+    assertThat(attempts).isGreaterThan(ScratchDownloads.MAX_RETRIES + 1);
+    time.advanceMillis(ScratchDownloads.RETRY_MAX_MILLIS - 1);
+    assertThat(server.requests()).hasSize(attempts);
+    assertThat(arrivals).isEmpty();
+    serveRelease(FakeDownloadServer.Reply::ok);
+    time.advanceMillis(1);
+    assertThat(crawlers.present()).isTrue();
+    assertThat(arrivals).containsExactly(KnownCrawlersDownload.SOURCE);
+  }
+
+  // the state file
+
+  /// A restart finds the state: the gauges are there at once, and the next refresh comes the
+  /// interval plus the jitter after the stored check, not within the jitter
+  @Test
+  void restartRestoresGaugesAndSchedule() throws IOException {
+    serveRelease(FakeDownloadServer.Reply::ok);
+    downloads.downloadMissing(List.of(crawlers));
+    double downloaded = now();
+    Instant downloadedAt = time.clock().instant();
+    assertThat(DownloadState.read(crawlers.stateFile()))
+        .contains(new DownloadState(downloadedAt, downloadedAt));
+
+    // a new instance on the same clock is the restart; the first scheduled nothing
+    long stopped = TimeUnit.HOURS.toMillis(2);
+    time.advanceMillis(stopped);
+    downloads = newDownloads();
+    serveRelease(_ -> FakeDownloadServer.Reply.status(304));
+    server.requests().clear();
+    downloads.refreshPeriodically(List.of(crawlers));
+    assertThat(gauge(ScratchDownloads.LAST_CHECK_METRIC, KnownCrawlersDownload.SOURCE))
+        .isEqualTo(downloaded);
+    assertThat(gauge(ScratchDownloads.LAST_UPDATE_METRIC, KnownCrawlersDownload.SOURCE))
+        .isEqualTo(downloaded);
+    time.advanceMillis(REGULAR - stopped - 1);
+    assertThat(server.requests()).isEmpty();
+    time.advanceMillis(1);
+    assertThat(server.requests()).hasSize(TIERS.size());
+    assertThat(DownloadState.read(crawlers.stateFile()).orElseThrow().lastUpdate())
+        .as("a current copy keeps the time of the update")
+        .isEqualTo(downloadedAt);
+  }
+
+  /// A state whose check is overdue or unreadable gives the first refresh within the jitter, a
+  /// check in the future at most the regular delay
+  @ParameterizedTest
+  @CsvSource({
+    "{\"lastCheck\":\"2000-01-01T00:00:00Z\"}, 3600000, false",
+    "{\"lastCheck\":\"9999-01-01T00:00:00Z\"}, 43200000, false",
+    "{\"lastCheck\":\"yesterday\"}, 3600000, true",
+    "not json, 3600000, true"
+  })
+  void stateDecidesTheFirstRefresh(String state, long firstRefreshMillis, boolean warned)
+      throws IOException {
+    serveRelease(_ -> FakeDownloadServer.Reply.status(304));
+    placeRelease();
+    Files.writeString(crawlers.stateFile(), state);
+    downloads.refreshPeriodically(List.of(crawlers));
+    time.advanceMillis(firstRefreshMillis - 1);
+    assertThat(server.requests()).isEmpty();
+    time.advanceMillis(1);
+    assertThat(server.requests()).hasSize(TIERS.size());
+    assertThat(warnings())
+        .filteredOn(message -> message.startsWith(ScratchDownloads.STATE_UNREADABLE))
+        .hasSize(warned ? 1 : 0);
+    assertThat(DownloadState.read(crawlers.stateFile()).orElseThrow().lastCheck())
+        .isEqualTo(time.clock().instant());
+  }
+
+  /// A state that cannot be written is logged, the download counts as a success
+  @Test
+  void unwritableStateIsLogged() throws IOException {
+    Files.createDirectories(crawlers.stateFile().resolve("occupied"));
+    serveRelease(FakeDownloadServer.Reply::ok);
+    downloads.downloadMissing(List.of(crawlers));
+    assertThat(crawlers.present()).isTrue();
+    assertThat(failures(KnownCrawlersDownload.SOURCE)).isZero();
+    assertThat(warnings())
+        .singleElement(InstanceOfAssertFactories.STRING)
+        .startsWith(ScratchDownloads.STATE_NOT_WRITTEN + KnownCrawlersDownload.SOURCE);
+  }
+
   /// An equal source of a reload keeps its schedule, a removed one is cancelled, close stops all
   @Test
   void reloadKeepsAnEqualSourceAndCancelsARemovedOne() throws IOException {
     serveRelease(FakeDownloadServer.Reply::ok);
     downloads.downloadMissing(List.of(crawlers));
+    // copies without a state, as placed by hand: both are refreshed first within the jitter
+    Files.delete(crawlers.stateFile());
     Files.write(ipInfo.file(), database);
     server.requests().clear();
     serveRelease(_ -> FakeDownloadServer.Reply.status(304));
@@ -284,8 +430,12 @@ class ScratchDownloadsTest {
         List.of(new KnownCrawlersDownload(crawlers.directory(), crawlers.baseUri())));
     time.advanceMillis(1);
     assertThat(server.requests()).hasSize(TIERS.size());
+    assertThat(logs.messages(ScratchDownloads.class))
+        .filteredOn(message -> message.startsWith(ScratchDownloads.REFRESH_SCHEDULED))
+        .as("scheduled once per new source, an equal one keeps its schedule")
+        .hasSize(2);
     downloads.close();
-    time.advanceMillis(REFRESH_INTERVAL_MILLIS + REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(server.requests()).hasSize(TIERS.size());
   }
 
@@ -335,8 +485,12 @@ class ScratchDownloadsTest {
     // cancelled client still reads, so stopping the server does not wait for it
     server.crawlerZip("tier1", FakeDownloadServer.Reply.ok(new byte[] {1}).holdBodyOn(body));
     server.requests().clear();
+    // without a state the refresh comes within the jitter, at once with no jitter
+    Files.delete(crawlers.stateFile());
     ScheduledExecutorService thread = Executors.newSingleThreadScheduledExecutor();
-    ScratchDownloads running = new ScratchDownloads(thread, _ -> 0, TestingParameters.OUT_OF_REACH);
+    ScratchDownloads running =
+        new ScratchDownloads(
+            thread, _ -> 0, TestingParameters.OUT_OF_REACH, Clock.systemUTC(), this::arrived);
     try {
       running.refreshPeriodically(List.of(crawlers));
       server.awaitRequest();
@@ -363,7 +517,7 @@ class ScratchDownloadsTest {
         .containsExactly(
             "/" + IpInfoDownload.DATABASE_PATH + "?token=" + TOKEN,
             FakeDownloadServer.SIGNED_DATABASE_PATH);
-    assertThat(filesIn(scratch)).containsExactly(ipInfo.file());
+    assertThat(filesIn(scratch)).containsExactly(ipInfo.stateFile(), ipInfo.file());
   }
 
   /// An unchanged checksum costs no download, a changed one downloads the new database
@@ -373,15 +527,22 @@ class ScratchDownloadsTest {
     downloads.downloadMissing(List.of(ipInfo));
     server.requests().clear();
     downloads.refreshPeriodically(List.of(ipInfo));
-    time.advanceMillis(REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(server.requests())
         .extracting(FakeDownloadServer.Request::path)
         .containsExactly("/" + IpInfoDownload.CHECKSUMS_PATH + "?token=" + TOKEN);
+    assertThat(logs.messages(ScratchDownloads.class))
+        .last()
+        .isEqualTo(ScratchDownloads.COPY_CURRENT + IpInfoDownload.SOURCE);
 
     server.ipInfoDatabase(TOKEN, newerDatabase);
-    time.advanceMillis(REFRESH_INTERVAL_MILLIS + REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(ipInfo.file()).hasBinaryContent(newerDatabase);
     assertThat(server.requests()).hasSize(4);
+    assertThat(logs.messages(ScratchDownloads.class))
+        .last()
+        .isEqualTo(ScratchDownloads.NEW_COPY + IpInfoDownload.SOURCE);
+    assertThat(gauge(ScratchDownloads.LAST_UPDATE_METRIC, IpInfoDownload.SOURCE)).isEqualTo(now());
   }
 
   /// A failed checksum request is logged, the database is downloaded anyway
@@ -394,7 +555,7 @@ class ScratchDownloadsTest {
         "/" + IpInfoDownload.CHECKSUMS_PATH + "?token=" + TOKEN,
         FakeDownloadServer.Reply.status(500));
     downloads.refreshPeriodically(List.of(ipInfo));
-    time.advanceMillis(REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(ipInfo.file()).hasBinaryContent(newerDatabase);
     assertThat(logs.messages(IpInfoDownload.class))
         .containsExactly(IpInfoDownload.CHECKSUM_FAILED + "HTTP status 500");
@@ -410,7 +571,7 @@ class ScratchDownloadsTest {
         FakeDownloadServer.Reply.ok("{\"checksums\": {\"sha256\": \"xyz\"}}".getBytes()));
     server.requests().clear();
     downloads.refreshPeriodically(List.of(ipInfo));
-    time.advanceMillis(REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(server.requests()).hasSize(3);
     assertThat(logs.messages(IpInfoDownload.class))
         .containsExactly(IpInfoDownload.CHECKSUM_FAILED + IllegalArgumentException.class.getName());
@@ -423,11 +584,11 @@ class ScratchDownloadsTest {
     downloads.downloadMissing(List.of(ipInfo));
     server.ipInfoDatabase(TOKEN, "not a database".getBytes());
     downloads.refreshPeriodically(List.of(ipInfo));
-    time.advanceMillis(REFRESH_JITTER_MILLIS);
+    time.advanceMillis(REGULAR);
     assertThat(ipInfo.file()).hasBinaryContent(database);
-    assertThat(filesIn(scratch)).containsExactly(ipInfo.file());
+    assertThat(filesIn(scratch)).containsExactly(ipInfo.stateFile(), ipInfo.file());
     assertThat(failures(IpInfoDownload.SOURCE)).isOne();
-    assertThat(logs.messages(ScratchDownloads.class))
+    assertThat(warnings())
         .singleElement(InstanceOfAssertFactories.STRING)
         .startsWith("Download of ipinfo failed: database rejected:");
   }
@@ -445,6 +606,24 @@ class ScratchDownloadsTest {
   }
 
   // helpers
+
+  /// The downloads on the simulated clock, the listener records the new copies in [#arrivals]
+  private ScratchDownloads newDownloads() {
+    return new ScratchDownloads(
+        time.scheduler(), LARGEST, TestingParameters.EVENT_TIMEOUT, time.clock(), this::arrived);
+  }
+
+  private void arrived(DownloadSource source) {
+    arrivals.add(source.name());
+  }
+
+  /// The release fixture in the directory, as a download leaves it, without a state
+  private void placeRelease() throws IOException {
+    Files.createDirectories(crawlers.directory());
+    for (String tier : TIERS) {
+      Files.write(zip(tier), zipsByTier.get(tier));
+    }
+  }
 
   /// Serves each tier zip with `reply`, with the release time
   private void serveRelease(Function<byte[], FakeDownloadServer.Reply> reply) {
@@ -473,12 +652,41 @@ class ScratchDownloadsTest {
 
   /// The value of `sensepitch_download_failures_total` for `source`
   private static double failures(ScratchDownloads downloads, String source) {
+    return points(downloads, ScratchDownloads.FAILURES_METRIC, source)
+        .mapToDouble(point -> ((CounterSnapshot.CounterDataPointSnapshot) point).getValue())
+        .sum();
+  }
+
+  /// The value of a time stamp gauge for `source`, `null` if it has no series yet
+  private Double gauge(String metric, String source) {
+    return points(downloads, metric, source)
+        .map(point -> ((GaugeSnapshot.GaugeDataPointSnapshot) point).getValue())
+        .findFirst()
+        .orElse(null);
+  }
+
+  /// The data points of `metric` for `source`
+  private static Stream<? extends DataPointSnapshot> points(
+      ScratchDownloads downloads, String metric, String source) {
     PrometheusRegistry registry = new PrometheusRegistry();
     downloads.registerCollectors(registry::register);
     return registry.scrape().stream()
+        .filter(snapshot -> metric.equals(snapshot.getMetadata().getName()))
         .flatMap(snapshot -> snapshot.getDataPoints().stream())
-        .filter(point -> source.equals(point.getLabels().get("source")))
-        .mapToDouble(point -> ((CounterSnapshot.CounterDataPointSnapshot) point).getValue())
-        .sum();
+        .filter(point -> source.equals(point.getLabels().get(ScratchDownloads.SOURCE_LABEL)));
+  }
+
+  /// The time of the simulated clock, as the gauges record it
+  private double now() {
+    return Unit.millisToSeconds(time.clock().instant().toEpochMilli());
+  }
+
+  /// The warnings of [ScratchDownloads], the failures without the lines of the successes
+  private List<String> warnings() {
+    return logs.entries().stream()
+        .filter(entry -> entry.info().level() == System.Logger.Level.WARNING)
+        .filter(entry -> ScratchDownloads.class.getName().equals(entry.source()))
+        .map(LogCapture.Entry::message)
+        .toList();
   }
 }

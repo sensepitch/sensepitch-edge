@@ -12,8 +12,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -43,7 +46,7 @@ class AdminServerTest {
             new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
             reload,
             () -> false,
-            () -> false,
+            () -> Optional.of(AdminServer.NO_UPSTREAM),
             breakers);
   }
 
@@ -93,31 +96,43 @@ class AdminServerTest {
     assertThat(send("GET", "/healthz/other").statusCode()).isEqualTo(404);
   }
 
+  /// Missing downloads come first and need no upstream probe, then the upstreams, the shutdown
+  /// overrides both
   @Test
   void readyzReflectsReadiness() throws Exception {
     AtomicBoolean shuttingDown = new AtomicBoolean();
     AtomicBoolean ready = new AtomicBoolean(true);
     AtomicInteger probeCalls = new AtomicInteger();
+    AtomicReference<Set<String>> missing =
+        new AtomicReference<>(Set.of(KnownCrawlersDownload.SOURCE, IpInfoDownload.SOURCE));
     server =
         AdminServer.start(
             new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
             null,
             shuttingDown::get,
-            () -> {
-              probeCalls.incrementAndGet();
-              return ready.get();
-            });
+            AdminServer.Readiness.of(
+                missing::get,
+                () -> {
+                  probeCalls.incrementAndGet();
+                  return ready.get();
+                }));
+    var downloading = send("GET", "/readyz");
+    assertThat(downloading.statusCode()).isEqualTo(503);
+    assertThat(downloading.body())
+        .isEqualTo(AdminServer.DOWNLOADS_INCOMPLETE + "ipinfo, known_crawlers\n");
+    assertThat(probeCalls).hasValue(0);
+    missing.set(Set.of());
     assertThat(send("GET", "/readyz").statusCode()).isEqualTo(200);
     ready.set(false);
     var notReady = send("GET", "/readyz");
     assertThat(notReady.statusCode()).isEqualTo(503);
-    assertThat(notReady.body()).isEqualTo("No upstream available\n");
+    assertThat(notReady.body()).isEqualTo(AdminServer.NO_UPSTREAM + "\n");
     // Shutdown returns immediately without probing upstreams.
     ready.set(true);
     shuttingDown.set(true);
     var stopping = send("GET", "/readyz");
     assertThat(stopping.statusCode()).isEqualTo(503);
-    assertThat(stopping.body()).isEqualTo("Shutting down\n");
+    assertThat(stopping.body()).isEqualTo(AdminServer.SHUTTING_DOWN + "\n");
     assertThat(probeCalls).hasValue(2);
   }
 
@@ -131,7 +146,9 @@ class AdminServerTest {
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
                 () -> ReloadResult.APPLIED,
                 proxy::isShuttingDown,
-                new UpstreamReadinessProbe(proxy::upstreamTargets)::isReady);
+                AdminServer.Readiness.of(
+                    proxy::missingDownloads,
+                    new UpstreamReadinessProbe(proxy::upstreamTargets)::isReady));
         assertThat(send("GET", "/readyz").statusCode()).isEqualTo(200);
         live.close();
         assertThat(send("GET", "/readyz").statusCode()).isEqualTo(503);

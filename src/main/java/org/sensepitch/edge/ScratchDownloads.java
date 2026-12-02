@@ -1,11 +1,15 @@
 package org.sensepitch.edge;
 
 import io.prometheus.metrics.core.metrics.Counter;
+import io.prometheus.metrics.core.metrics.Gauge;
 import io.prometheus.metrics.model.registry.Collector;
+import io.prometheus.metrics.model.snapshots.Unit;
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,24 +27,33 @@ import java.util.stream.Stream;
 /// and the IPinfo Lite database, [IpInfoDownload], with `ipLookup.ipInfo.token`.
 ///
 /// - Start and reload: a source without a copy is downloaded before the configuration is built,
-///   see [#downloadMissing(List)], on the calling thread. If that fails, the configuration finds
-///   no copy: the start fails or the reload is rejected, as with a missing configured file;
-///   only the crawler release in the default scratch directory of the host may be missing, see
-///   [EdgeState], and the refresh retries it soon. A copy in place is used, so a restart needs
-///   no network.
+///   see [#downloadMissing(List)], on the calling thread. If that fails, the configuration is
+///   built without the data and the edge is not ready until the copy arrives, see [EdgeState];
+///   the refresh retries it soon. A copy in place is used, so a restart needs no network.
 /// - Refresh: once the configuration is active, [#refreshPeriodically(List)] schedules each source
-///   on the download thread, first after a random delay of up to one hour
-///   ([#REFRESH_JITTER_MILLIS]), then every 11 hours ([#REFRESH_INTERVAL_MILLIS]) plus up to that
-///   jitter after the last attempt, so the instances of a fleet do not download at the same
-///   moment. A reload keeps the schedule of an equal source, cancels a removed one.
+///   on the download thread, every 11 hours ([#REFRESH_INTERVAL_MILLIS]) plus a random delay of
+///   up to one hour ([#REFRESH_JITTER_MILLIS]) after the last successful check, so the instances
+///   of a fleet do not download at the same moment. The time of that check is kept in a
+///   [DownloadState] next to the copy, so the schedule survives a restart; without one, or when
+///   overdue, the first refresh comes within the jitter. A reload keeps the schedule of an equal
+///   source, cancels a removed one.
 /// - Failure: the copy in place stays; a retry follows with a [Backoff] from 60 seconds
 ///   ([#RETRY_INITIAL_MILLIS]) up to one hour ([#RETRY_MAX_MILLIS]), at most [#MAX_RETRIES] in a
-///   row, then the regular interval. Each failure is counted in
+///   row, then the regular interval. A source without a copy keeps retrying at the cap of the
+///   backoff, the edge is not ready without it. Each failure is counted in
 ///   `sensepitch_download_failures_total{source}` and logged with the source and the HTTP
 ///   status, the reason of the rejection or the exception class, never the URL.
+/// - Success: every successful attempt sets `sensepitch_download_last_check_timestamp_seconds`,
+///   whether it found a new copy or a current one, so a stalled refresh shows as an old check;
+///   a new copy also sets `sensepitch_download_last_update_timestamp_seconds`, the age of the
+///   data in use. Both are restored from the [DownloadState] at the start. A new copy is logged
+///   at `INFO`, a current one at `DEBUG`; the first refresh of a source is logged at `INFO` when
+///   it is scheduled.
 ///
-/// A new copy is renamed into place, [ConfigFileWatcher] notices it and reloads. Downloads run
-/// one at a time, a download on the calling thread waits for one on the download thread.
+/// A new copy is renamed into place; [ConfigFileWatcher] notices it and reloads, and the listener
+/// of the proxy reloads when the active configuration lacked the copy, also without a watcher.
+/// Downloads run one at a time, a download on the calling thread waits for one on the download
+/// thread.
 ///
 /// @author Jens Wilke
 public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable {
@@ -67,16 +80,59 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
 
   static final String THREAD_NAME = "scratch-downloads";
 
+  /// Logged with the source when a new copy was renamed into place
+  static final String NEW_COPY = "New copy downloaded: ";
+
+  /// Logged with the source when the copy in place is current
+  static final String COPY_CURRENT = "Copy is current: ";
+
+  /// Logged with the source and the delay when the first refresh of a source is scheduled
+  static final String REFRESH_SCHEDULED = "Refresh scheduled: ";
+
+  /// Logged with the source and the reason when its [DownloadState] cannot be read
+  static final String STATE_UNREADABLE =
+      "Download state unreadable, refreshing within the jitter: ";
+
+  /// Logged with the source and the exception when its [DownloadState] cannot be written
+  static final String STATE_NOT_WRITTEN = "Download state not written: ";
+
+  /// Ends the name of the [DownloadSource#stateFile()], after the name of the source
+  static final String STATE_SUFFIX = ".state.json";
+
+  static final String SOURCE_LABEL = "source";
+
+  static final String FAILURES_METRIC = "sensepitch_download_failures";
+
+  static final String LAST_CHECK_METRIC = "sensepitch_download_last_check_timestamp_seconds";
+
+  static final String LAST_UPDATE_METRIC = "sensepitch_download_last_update_timestamp_seconds";
+
   private final ScheduledExecutorService scheduler;
   private final RandomNumberProvider random;
   private final Backoff retryBackoff;
   private final Duration timeout;
+  private final Clock clock;
+  private final Consumer<DownloadSource> newCopyListener;
 
   private final Counter failures =
       Counter.builder()
-          .name("sensepitch_download_failures")
+          .name(FAILURES_METRIC)
           .help("Failed downloads into the scratch directory by source, the active copy stays")
-          .labelNames("source")
+          .labelNames(SOURCE_LABEL)
+          .build();
+
+  private final Gauge lastCheck =
+      Gauge.builder()
+          .name(LAST_CHECK_METRIC)
+          .help("Time of the last successful download attempt by source, new or current copy")
+          .labelNames(SOURCE_LABEL)
+          .build();
+
+  private final Gauge lastUpdate =
+      Gauge.builder()
+          .name(LAST_UPDATE_METRIC)
+          .help("Time a new copy was last renamed into place by source")
+          .labelNames(SOURCE_LABEL)
           .build();
 
   /// Held during a download, so the calling thread of [#downloadMissing] and the download thread
@@ -93,23 +149,38 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
   private HttpClient client;
 
   /// The production setup: one daemon thread, jitter from [RandomNumberProvider#THREAD_LOCAL],
-  /// requests bounded by [#DOWNLOAD_TIMEOUT]
-  static ScratchDownloads create() {
+  /// requests bounded by [#DOWNLOAD_TIMEOUT], the system clock for the time stamps
+  ///
+  /// @param newCopyListener see [#ScratchDownloads]
+  static ScratchDownloads create(Consumer<DownloadSource> newCopyListener) {
     return new ScratchDownloads(
         Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().name(THREAD_NAME).daemon().factory()),
         RandomNumberProvider.THREAD_LOCAL,
-        DOWNLOAD_TIMEOUT);
+        DOWNLOAD_TIMEOUT,
+        Clock.systemUTC(),
+        newCopyListener);
   }
 
   /// @param scheduler runs the refreshes, one thread; tests pass a simulated clock, see `FakeTime`
   /// @param random the jitter of the interval and of the retries
   /// @param timeout bound of one request, see [DownloadClient]
+  /// @param clock the time stamps of the gauges and the [DownloadState], the clock of `scheduler`
+  ///   in tests
+  /// @param newCopyListener called on the download thread after a refresh renamed a new copy into
+  ///   place, without a lock of this class held, so the proxy can read a copy it lacks; not by
+  ///   [#downloadMissing], whose caller builds the configuration afterwards
   ScratchDownloads(
-      ScheduledExecutorService scheduler, RandomNumberProvider random, Duration timeout) {
+      ScheduledExecutorService scheduler,
+      RandomNumberProvider random,
+      Duration timeout,
+      Clock clock,
+      Consumer<DownloadSource> newCopyListener) {
     this.scheduler = scheduler;
     this.random = random;
     this.timeout = timeout;
+    this.clock = clock;
+    this.newCopyListener = newCopyListener;
     retryBackoff = new Backoff(RETRY_INITIAL_MILLIS, RETRY_MAX_MILLIS, random);
   }
 
@@ -178,14 +249,55 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
                 return true;
               });
       for (DownloadSource source : sources) {
-        refreshesBySource.computeIfAbsent(
-            source,
-            _ ->
-                source.present()
-                    ? scheduleRefresh(source, random.random(REFRESH_JITTER_MILLIS + 1), 0)
-                    : scheduleRefresh(source, retryBackoff.delayMillis(0, 0), 1));
+        refreshesBySource.computeIfAbsent(source, _ -> scheduleFirstRefresh(source));
       }
     }
+  }
+
+  /// Schedules the first refresh of a new source and logs when it comes, a helper of
+  /// [#refreshPeriodically], so the log shows that a source is refreshed at all
+  private ScheduledFuture<?> scheduleFirstRefresh(DownloadSource source) {
+    boolean present = source.present();
+    long delayMillis =
+        present
+            ? restoreState(source) + random.random(REFRESH_JITTER_MILLIS + 1)
+            : retryBackoff.delayMillis(0, 0);
+    LOG.info(
+        REFRESH_SCHEDULED
+            + source.name()
+            + " in "
+            + Duration.ofSeconds(TimeUnit.MILLISECONDS.toSeconds(delayMillis))
+            + ", then every "
+            + Duration.ofMillis(REFRESH_INTERVAL_MILLIS)
+            + " plus up to "
+            + Duration.ofMillis(REFRESH_JITTER_MILLIS));
+    return scheduleRefresh(source, delayMillis, present ? 0 : 1);
+  }
+
+  /// Sets the gauges from the [DownloadState] of a source with a copy, so they survive a restart,
+  /// a helper of [#scheduleFirstRefresh]
+  ///
+  /// @return the delay until the regular refresh after the stored check, before the jitter:
+  ///   `0` without a state or when overdue, at most [#REFRESH_INTERVAL_MILLIS] for a check in
+  ///   the future
+  private long restoreState(DownloadSource source) {
+    Optional<DownloadState> state;
+    try {
+      state = DownloadState.read(source.stateFile());
+    } catch (IOException | RuntimeException e) {
+      LOG.warn(STATE_UNREADABLE + source.name() + ": " + e.getMessage());
+      return 0;
+    }
+    if (state.isEmpty()) {
+      return 0;
+    }
+    DownloadState restored = state.get();
+    lastCheck.labelValues(source.name()).set(seconds(restored.lastCheck()));
+    if (restored.lastUpdate() != null) {
+      lastUpdate.labelValues(source.name()).set(seconds(restored.lastUpdate()));
+    }
+    long dueMillis = restored.lastCheck().toEpochMilli() + REFRESH_INTERVAL_MILLIS - clock.millis();
+    return Math.clamp(dueMillis, 0, REFRESH_INTERVAL_MILLIS);
   }
 
   /// Stops the refreshes, interrupts a running download and releases the client. A download
@@ -210,6 +322,8 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
   @Override
   public void registerCollectors(Consumer<Collector> consumer) {
     consumer.accept(failures);
+    consumer.accept(lastCheck);
+    consumer.accept(lastUpdate);
   }
 
   // the refresh on the download thread
@@ -218,11 +332,13 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
   ///
   /// @param retry the retries before this attempt, `0` for a regular one
   private void refresh(DownloadSource source, int retry) {
+    boolean updated;
     try {
-      download(source);
+      updated = download(source);
     } catch (IOException | RuntimeException e) {
       countFailure(source, e);
-      boolean retrying = retry < MAX_RETRIES;
+      // without a copy the edge is not ready, so it keeps retrying at the cap of the backoff
+      boolean retrying = retry < MAX_RETRIES || !source.present();
       scheduleNext(
           source,
           retrying ? retryBackoff.delayMillis(retry, 0) : regularDelayMillis(),
@@ -234,6 +350,11 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
       return;
     }
     scheduleNext(source, regularDelayMillis(), 0);
+    // outside the download lock: the listener may reload, which holds the lock of the proxy and
+    // may wait for the download lock in downloadMissing
+    if (updated) {
+      newCopyListener.accept(source);
+    }
   }
 
   /// Schedules the next refresh after an attempt, unless the proxy closed or a reload removed the
@@ -253,11 +374,56 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
     return REFRESH_INTERVAL_MILLIS + random.random(REFRESH_JITTER_MILLIS + 1);
   }
 
-  /// Downloads one source, one download at a time, see [#downloadLock]
-  private void download(DownloadSource source) throws IOException, InterruptedException {
+  /// Downloads one source, one download at a time, see [#downloadLock], and records the success
+  /// in the log, the gauges and the [DownloadState]
+  ///
+  /// @return `true` if a new copy was renamed into place
+  private boolean download(DownloadSource source) throws IOException, InterruptedException {
     synchronized (downloadLock) {
-      source.refresh(new DownloadClient(client(), timeout));
+      boolean updated = source.refresh(new DownloadClient(client(), timeout));
+      Instant now = clock.instant();
+      lastCheck.labelValues(source.name()).set(seconds(now));
+      if (updated) {
+        lastUpdate.labelValues(source.name()).set(seconds(now));
+        LOG.info(NEW_COPY + source.name());
+      } else {
+        LOG.log(
+            LogInfo.builder()
+                .level(System.Logger.Level.DEBUG)
+                .message(COPY_CURRENT + source.name())
+                .build());
+      }
+      writeState(source, now, updated);
+      return updated;
     }
+  }
+
+  /// Stores the times of a successful attempt, for [#restoreState] after a restart, a helper of
+  /// [#download]. A failure is logged only: the download succeeded, a restart without the state
+  /// refreshes within the jitter.
+  private void writeState(DownloadSource source, Instant now, boolean updated) {
+    try {
+      new DownloadState(now, updated ? now : previousUpdate(source)).write(source.stateFile());
+    } catch (IOException | RuntimeException e) {
+      LOG.warn(STATE_NOT_WRITTEN + source.name() + ": " + e);
+    }
+  }
+
+  /// The update time a current copy keeps, a helper of [#writeState]
+  ///
+  /// @return `null` without a readable state, which was logged when it was restored; the state
+  ///   written replaces it
+  private static Instant previousUpdate(DownloadSource source) {
+    try {
+      return DownloadState.read(source.stateFile()).map(DownloadState::lastUpdate).orElse(null);
+    } catch (IOException | RuntimeException e) {
+      return null;
+    }
+  }
+
+  /// A time stamp as the gauges record it, seconds since the epoch
+  private static double seconds(Instant instant) {
+    return Unit.millisToSeconds(instant.toEpochMilli());
   }
 
   /// Counts a failed download in `sensepitch_download_failures_total` and logs it, for the

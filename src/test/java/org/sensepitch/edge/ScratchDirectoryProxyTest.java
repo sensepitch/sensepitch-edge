@@ -1,7 +1,6 @@
 package org.sensepitch.edge;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -17,9 +16,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 
 /// The scratch directory in the [Proxy]: the copies in it are read like configured files, and a
-/// copy missing after a failed download fails the start, except the crawler release in the
-/// default directory of the host. The downloads themselves, at the start, on a reload and as
-/// refreshes, are tested in `ScratchDownloadsTest` against a server on loopback.
+/// copy missing after a failed download leaves the edge serving without it and not ready, until
+/// it arrives. The downloads themselves, at the start, on a reload and as refreshes, are tested
+/// in `ScratchDownloadsTest` against a server on loopback.
 ///
 /// Nothing here reaches the network: either the copies are in place, or the download fails before
 /// its first request, because the scratch directory cannot be written; that needs a user file
@@ -79,36 +78,51 @@ class ScratchDirectoryProxyTest {
             IpInfoDownload.file(scratch).toAbsolutePath());
   }
 
-  /// A failed download is logged by the downloader; the configuration then finds no lists in the
-  /// configured scratch directory and the edge does not start
+  /// Failed downloads are logged by the downloader; the edge starts without the data, with a
+  /// warning per source, and is not ready. Once the copies arrive, the downloader tells the proxy,
+  /// which reloads its active configuration, also without a watcher, and is ready.
   @Test
-  void failedDownloadFailsTheStart() throws Exception {
+  void failedDownloadStartsNotReady() throws Exception {
     makeScratchReadOnly();
-    assertThatThrownBy(
-            () ->
-                new Proxy(
-                    config(false), new RequestLogCapture(), ScratchDirectoryConfigTest.NO_DEFAULT))
-        .hasMessageContaining(KnownCrawlersDownload.DIRECTORY);
+    proxy = new Proxy(config(true), new RequestLogCapture(), ScratchDirectoryConfigTest.NO_DEFAULT);
     assertThat(logs.messages(ScratchDownloads.class))
-        .containsExactly("Download of known_crawlers failed: java.nio.file.AccessDeniedException");
-  }
-
-  /// In the default scratch directory of the host the release may be missing: a failed download
-  /// starts the edge without the lists, with a warning; once the zips are in place, a reload, as
-  /// the watcher runs it after the rename, reads them
-  @Test
-  void defaultDirectoryStartsWithoutTheRelease() throws Exception {
-    makeScratchReadOnly();
-    ProxyEnvironment host = new ProxyEnvironment(1, scratch.toString());
-    proxy = new Proxy(config(false), new RequestLogCapture(), host);
-    assertThat(proxy.state().ipTraitsLookup().lookup(CRAWLER).crawler()).isNull();
+        .filteredOn(message -> message.startsWith("Download of"))
+        .containsExactly(
+            "Download of known_crawlers failed: java.nio.file.AccessDeniedException",
+            "Download of ipinfo failed: java.nio.file.AccessDeniedException");
+    assertThat(proxy.missingDownloads())
+        .containsExactlyInAnyOrder(KnownCrawlersDownload.SOURCE, IpInfoDownload.SOURCE);
     assertThat(logs.messages(EdgeState.class))
-        .contains(EdgeState.CRAWLER_LISTS_NOT_DOWNLOADED_WARNING);
+        .contains(
+            KnownCrawlersDownload.SOURCE + EdgeState.NOT_DOWNLOADED_WARNING,
+            IpInfoDownload.SOURCE + EdgeState.NOT_DOWNLOADED_WARNING);
+    assertThat(proxy.state().ipTraitsLookup().lookup(CRAWLER).crawler()).isNull();
+    assertThat(proxy.state().ipTraitsLookup().lookup(BELGIAN).isoCountry()).isNull();
+    assertThat(proxy.referencedFiles()).containsKey(IpInfoDownload.file(scratch).toAbsolutePath());
 
     makeScratchWritable();
     placeRelease();
-    assertThat(proxy.reload(config(false)).applied()).isTrue();
+    Files.write(IpInfoDownload.file(scratch), database);
+    String configId = proxy.state().configId();
+    proxy.downloadArrived(sourceNamed(IpInfoDownload.SOURCE));
+    assertThat(proxy.missingDownloads()).isEmpty();
+    assertThat(proxy.state().configId()).isEqualTo(configId);
     assertThat(proxy.state().ipTraitsLookup().lookup(CRAWLER).crawler()).isNotNull();
+    assertThat(proxy.state().ipTraitsLookup().lookup(BELGIAN).isoCountry()).isEqualTo("BE");
+
+    // a copy the active state already has needs no reload
+    EdgeState complete = proxy.state();
+    proxy.downloadArrived(sourceNamed(KnownCrawlersDownload.SOURCE));
+    assertThat(proxy.state()).isSameAs(complete);
+  }
+
+  /// The source of the test configuration with the name
+  private DownloadSource sourceNamed(String name) {
+    return new ScratchDownloads(null, null, null, null, null)
+        .sources(config(true), new ConfigFiles()).stream()
+            .filter(source -> source.name().equals(name))
+            .findFirst()
+            .orElseThrow();
   }
 
   /// A token added by a reload with the database in place applies, the lookup reads it

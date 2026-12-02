@@ -83,9 +83,14 @@ record IpInfoDownload(Path file, String token, URI baseUri) implements DownloadS
   }
 
   @Override
-  public void refresh(DownloadClient client) throws IOException, InterruptedException {
+  public Path stateFile() {
+    return file.resolveSibling(SOURCE + ScratchDownloads.STATE_SUFFIX);
+  }
+
+  @Override
+  public boolean refresh(DownloadClient client) throws IOException, InterruptedException {
     if (present() && checksumMatches(client)) {
-      return;
+      return false;
     }
     Path temporary = file.resolveSibling(file.getFileName() + ScratchDownloads.TEMPORARY_SUFFIX);
     // the default scratch directory is created by the first download
@@ -103,6 +108,7 @@ record IpInfoDownload(Path file, String token, URI baseUri) implements DownloadS
       }
       Files.move(
           temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      return true;
     } finally {
       // a rejected or failed download; renamed, it is gone
       Files.deleteIfExists(temporary);

@@ -77,6 +77,7 @@ README's "Exposed metrics".
 | `sensepitch_request_log_*` (dropped, export_failed, sent_records, sent_bytes, export_retries, post_duration_seconds, buffered_bytes, queued) | counter, histogram, gauge | destination | D, D × 17 | per batch | yes |
 | `sensepitch_request_log_errors`, `sensepitch_ip_lookup_errors`, `sensepitch_known_crawlers_rejected` | counter | – | 1 each | per event | yes |
 | `sensepitch_download_failures` | counter | source | 2 | per failed download, at most a few a day | yes |
+| `sensepitch_download_last_check_timestamp_seconds`, `…_last_update_timestamp_seconds` | gauge | source | 2 each | per successful download attempt, about twice a day | yes |
 | `sensepitch_circuitbreaker_*` | counter, gauge | component, name (, kind, from, to, reason, error) | per breaker × kinds | per call and event | yes |
 | `sensepitch_tls_hosts_without_certificate`, `sensepitch_edge_server_live`, `sensepitch_netty_allocator_used_memory_bytes` | gauge | (ingress) | 1, H, few | at scrape | yes |
 | JVM metrics of the Prometheus client | various | various | about 100 | at scrape | yes (memory) |

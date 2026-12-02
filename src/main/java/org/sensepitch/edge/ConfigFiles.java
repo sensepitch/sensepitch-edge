@@ -207,6 +207,12 @@ public final class ConfigFiles {
     }
   }
 
+  /// Records a file that may not exist yet, e.g. a download whose first attempt failed, see
+  /// [ScratchDownloads], so the file appearing later reloads the configuration
+  void recordOptional(Path path) {
+    recordAbsolute(path.toAbsolutePath());
+  }
+
   /// Lists the regular files in a directory whose names end with `suffix`, following symbolic
   /// links, in the order of the names, and records the listing as `<directory>/*<suffix>`. Its
   /// fingerprint covers the listed files and theirs, so a file added, removed or replaced changes

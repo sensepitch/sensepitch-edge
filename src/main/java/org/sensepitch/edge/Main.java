@@ -90,7 +90,9 @@ public class Main {
                     config.admin(),
                     watcher != null ? watcher::forceReload : null,
                     proxy::isShuttingDown,
-                    new UpstreamReadinessProbe(proxy::upstreamTargets)::isReady,
+                    AdminServer.Readiness.of(
+                        proxy::missingDownloads,
+                        new UpstreamReadinessProbe(proxy::upstreamTargets)::isReady),
                     proxy.circuitBreakers())
                 : null;
       } catch (Exception e) {

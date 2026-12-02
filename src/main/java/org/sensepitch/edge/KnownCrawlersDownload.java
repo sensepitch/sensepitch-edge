@@ -64,14 +64,6 @@ record KnownCrawlersDownload(Path directory, URI baseUri) implements DownloadSou
     return scratchDirectory.resolve(DIRECTORY);
   }
 
-  /// Whether `directory` is the release in the default scratch directory of the host, which the
-  /// edge starts without, see [EdgeState]. A directory configured to the default path counts as
-  /// the default.
-  static boolean inDefaultScratchDirectory(Path directory, ProxyEnvironment environment) {
-    return environment.defaultScratchDirectory() != null
-        && directory.equals(directory(Path.of(environment.defaultScratchDirectory())));
-  }
-
   @Override
   public String name() {
     return SOURCE;
@@ -83,13 +75,20 @@ record KnownCrawlersDownload(Path directory, URI baseUri) implements DownloadSou
     return TIERS.stream().allMatch(tier -> Files.isRegularFile(zip(tier)));
   }
 
+  @Override
+  public Path stateFile() {
+    return directory.resolveSibling(SOURCE + ScratchDownloads.STATE_SUFFIX);
+  }
+
   /// Downloads the tiers one after the other into temporary files, stops at the first failure,
   /// and renames the new ones into place only when every tier succeeded: the directory holds a
   /// complete release, never tiers of two releases, and a failed first download leaves no zip.
   /// The renames are separate moves; a reload between them reads the old and the new release for
   /// a moment, each zip complete on its own.
+  ///
+  /// @return `true` if at least one tier is new
   @Override
-  public void refresh(DownloadClient client) throws IOException, InterruptedException {
+  public boolean refresh(DownloadClient client) throws IOException, InterruptedException {
     Files.createDirectories(directory);
     List<Path> newZips = new ArrayList<>();
     try {
@@ -106,6 +105,7 @@ record KnownCrawlersDownload(Path directory, URI baseUri) implements DownloadSou
             StandardCopyOption.ATOMIC_MOVE,
             StandardCopyOption.REPLACE_EXISTING);
       }
+      return !newZips.isEmpty();
     } finally {
       // a rejected or failed download, the empty body of a 304, or the new tiers of a release
       // that failed in another tier; renamed, it is gone

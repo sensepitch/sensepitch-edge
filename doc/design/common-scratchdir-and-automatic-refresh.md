@@ -60,9 +60,8 @@ top-level key of 2026-12-01:
   (read-only root file system) have no writable default;
 - `process.disableAutomaticDownloads: true` switches the downloads off; an explicit `null` cannot,
   the configuration loader keeps the default for an empty value;
-- in the default directory a failed first download of the crawler release does not fail the
-  start, see "Start, failures, metrics". The test JVMs run with an empty `HOME` (`pom.xml`), so no
-  test downloads from the internet.
+- a failed first download does not fail the start, see "Start, failures, metrics". The test JVMs
+  run with an empty `HOME` (`pom.xml`), so no test downloads from the internet.
 
 ### A configured path is used as it is
 
@@ -87,8 +86,9 @@ so the instances of a fleet do not download at the same moment. A download is co
 `ETag` (`If-None-Match`) or `If-Modified-Since`, depending on what the source supports. No
 additional validation by signature or checksum, see `NOT-YET.md`.
 
-The interval is measured from the last attempt of a source; the jitter comes from
-`RandomNumberProvider`, so a test fixes it.
+The interval is measured from the last successful check of a source; the jitter comes from
+`RandomNumberProvider`, so a test fixes it. The time of that check survives a restart, see "A
+state file per source".
 
 ### Conditional requests per source
 
@@ -96,8 +96,8 @@ Decided when splitting, from the sources below:
 
 - **Crawler release:** `If-Modified-Since` with the `Last-Modified` of the copy. The edge sets
   the response's `Last-Modified` as the modification time of the renamed file and reads it from
-  there, so the validator survives a restart with a kept scratch directory and needs no state
-  file. A `304` changes nothing.
+  there, so the validator survives a restart with a kept scratch directory without the state
+  file, which holds only the times of the checks. A `304` changes nothing.
 - **IPinfo:** IPinfo documents no validator, but a checksum endpoint whose requests do not count
   toward the download cap. The edge asks
   `https://ipinfo.io/data/ipinfo_lite.mmdb/checksums?token=<token>` first and downloads only when
@@ -107,14 +107,19 @@ Decided when splitting, from the sources below:
 
 ### Start, failures, metrics
 
-Decided when splitting, the proposals of 2026-12-01 taken as they were:
+Decided when splitting, the proposals of 2026-12-01 taken as they were, the start changed by the
+maintainer on 2026-12-02:
 
 - start: a copy already in the scratch directory is used, so a restart needs no network; a
-  missing copy is downloaded before the edge serves, and a failed first download fails the start
-  (except for the crawler release in the default directory, decided 2026-12-02: the edge starts
-  without the lists, with a warning, and retries after the first retry delay; a directory
-  configured to the default path counts as the default),
-  as a missing configured file does today (the same rule for every source of data);
+  missing copy is downloaded before the edge serves. Every download is optional (decided
+  2026-12-02): if the first download fails, the edge starts without the data, with a warning per
+  source, and `/readyz` answers `503 Downloads incomplete: <sources>` until the active state has
+  every copy. The same holds for a reload that adds a source. Before, a failed first download
+  failed the start, as a missing configured file does, except for the crawler release in the
+  default directory;
+- a missing copy that arrives is read at once: the downloader tells the proxy, which reloads its
+  active configuration, so this works also with the configuration from environment variables,
+  which has no `ConfigFileWatcher` (decided 2026-12-02);
 - a later failure keeps the active copy, as the crawler release's README asks ("Keep the
   previously loaded lists when a new archive fails to load or validate"); a retry with the existing
   [`Backoff`](../../src/main/java/org/sensepitch/edge/Backoff.java), from 60 seconds up to one
@@ -131,13 +136,12 @@ Decided when splitting, the proposals of 2026-12-01 taken as they were:
   redirects (`Redirect.NORMAL`, needed for IPinfo's `302`), so no event loop waits; the rename
   into place is noticed by `ConfigFileWatcher`, which reloads as for any configured file.
 
-Which downloads may be missing, as built on 2026-12-02:
+Which downloads may be missing, as built on 2026-12-02, the same for every source (IPinfo with a
+token, the crawler release in a configured or the default scratch directory):
 
-| Source | No copy, first download fails | Refresh fails later |
-|---|---|---|
-| IPinfo database (token set) | start fails, reload rejected | active copy stays, retried |
-| Crawler release, configured `process.scratchDirectory` | start fails, reload rejected | active copy stays, retried |
-| Crawler release, default `$HOME/.cache/sensepitch` | edge starts without lists, warning, retried after the first retry delay | active copy stays, retried |
+| No copy, first download fails | Refresh fails later |
+|---|---|
+| edge serves without the data, warning, not ready; retried after the first retry delay, then at the cap of the backoff until the copy arrives, which is read at once | active copy stays, retried |
 
 ### Proposals of the implementation
 
@@ -154,22 +158,24 @@ Made on 2026-12-02 while building steps 13a and 13b, for the maintainer's review
 - **The sources follow the applied configuration.** A reload may add, remove or change a source
   (e.g. a rotated token file, which is recorded and so reloads); an equal source keeps its
   schedule. A source added without a copy is downloaded before the new configuration is built,
-  and a failure rejects the reload, the same rule as at the start.
+  and a failure applies it without the data, the same rule as at the start.
 - **A missing copy is downloaded on the calling thread,** the thread that starts the edge or runs
   the reload (configuration watcher, admin endpoint), never an event loop; a lock makes it wait
   for a download running on the download thread, so no two downloads write the same file. Only
   the refreshes run on the download thread. Handing the start's download to the download thread
   and waiting for it would add a future and its unreachable error paths and change nothing.
-- **The read decides whether a copy may be missing, not the download.** `downloadMissing` only
-  downloads, counting and logging a failure; the configuration that reads the copy fails on a
-  missing file as for any configured file, except the crawler release in the default directory,
-  which `EdgeState` reads as no lists. So the rule has one owner, and the sources carry facts
-  only, no start policy.
-- **A token makes the IPinfo download mandatory,** also in the default directory: the operator
-  asked for the database explicitly, so the edge does not start without it.
-- **The first refresh comes within the jitter, up to one hour after the start,** not after the
-  interval: the time of the last attempt before a restart is not stored, and an edge restarted
-  more often than every 11 hours would never refresh. It costs a `304` or a checksum request.
+- **The state decides what is missing, not the download.** `downloadMissing` only downloads,
+  counting and logging a failure; `Proxy` then passes the sources without a copy to
+  `EdgeState.build`, which leaves their data out and records them for the readiness. A
+  downloaded copy is "a source of `ScratchDownloads.sources`", the rule that decides what is
+  downloaded, so the special case of the default directory is gone.
+- **A missing copy keeps retrying at the cap of the backoff,** once an hour, not after three
+  retries at the regular interval: the edge is not ready without it. That is at most about 24
+  attempts a day; a refused IPinfo request is assumed not to count toward its cap, not verified.
+- **The proxy reloads itself when a missing copy arrives,** through a listener of
+  `ScratchDownloads` called on the download thread after the download lock is released
+  (`Proxy.reload` holds the proxy's lock and may wait for the download lock). With a
+  configuration file the watcher reloads too, a second reload without changes.
 - **Each request with its complete response is bounded by 10 minutes**
   (`ScratchDownloads.DOWNLOAD_TIMEOUT`): the timeout of the JDK `HttpRequest` ends with the
   headers, a stalled body would hold the download thread for good.
@@ -183,6 +189,43 @@ Made on 2026-12-02 while building steps 13a and 13b, for the maintainer's review
   and the database is downloaded anyway.
 - **The HTTP client is created with the first download,** so an edge without a scratch directory
   starts no client thread.
+
+Made on 2026-12-02 after the maintainer found no trace of a successful refresh in the log, for
+review:
+
+- **A success is visible, in the log and in two gauges.** Before, only failures were logged and
+  counted; a new copy showed only as a reload with `Configuration reloaded, no changes`. A new
+  copy is logged at `INFO`, a current one (`304`, matching checksum) at `DEBUG`, and the first
+  refresh of a source at `INFO` when it is scheduled. The success lines are process level
+  events, a few a day, so `INFO` keeps to the levels of `ProxyLogger`.
+- **Two time stamps, the last check and the last update.**
+  `sensepitch_download_last_check_timestamp_seconds{source}` is set by every successful attempt,
+  so an alert on its age finds a refresh that stopped or keeps failing, which the failure counter
+  shows only as a rate. `sensepitch_download_last_update_timestamp_seconds{source}` is set only
+  by a new copy and shows how old the data in use is. A failure sets neither. Neither series
+  exists before the first success: a `0` would read as a time stamp. The time comes from a
+  `Clock` passed to `ScratchDownloads`, so the tests read it from the simulated clock.
+
+### A state file per source
+
+Decided by the maintainer on 2026-12-02, replacing "the first refresh comes within the jitter, up
+to one hour after the start", which held because the time of the last attempt was not stored.
+Without it the gauges above were absent after a restart until the first success, and never
+appeared while the refresh kept failing, so an alert on their age could not fire.
+
+- **One file per source,** `<scratchDirectory>/<source>.state.json`
+  ([`DownloadState`](../../src/main/java/org/sensepitch/edge/DownloadState.java)), with the
+  ISO-8601 times of the last check and the last update, readable by an operator. Per source, so
+  no entries are merged and each source carries its path. It lies outside `known-crawlers/` and
+  is neither a zip nor a database, so `ConfigFiles` records no fingerprint of it and a write does
+  not reload.
+- **Written after every successful attempt,** to a temporary file renamed into place; a failed
+  write is logged, the download counts as a success.
+- **Read when a source is first scheduled,** only with a copy in place: the gauges are set from
+  it, and the first refresh comes the interval plus the jitter after the stored check. Overdue,
+  without a state or with an unreadable one (logged), it comes within the jitter, as before; a
+  check in the future waits at most the regular delay. An edge restarted often keeps its
+  schedule instead of checking within an hour of every start.
 
 ## The sources
 
@@ -235,9 +278,10 @@ every six hours; "The CDN may serve the previous release until its short cache t
   reload between the renames reads tiers of the old and the new release for a moment, each zip
   complete on its own. An atomic swap would need a versioned directory and a symbolic link.
 - With the configuration from environment variables there is no `ConfigFileWatcher`: a refreshed
-  copy is read at the next start.
-- A reload that adds a source without a copy, and whose download fails, stays rejected until the
-  configuration or a file it reads changes again; the downloader does not retry it.
+  copy of a source the active state has is read at the next start; only a missing copy that
+  arrives is read at once.
+- `/readyz` gates the traffic only with `admin` configured; without it the edge serves without
+  the missing data and nothing waits for it.
 - A shutdown waits for a running reload, see `Proxy`, also for the download of a source the
   reload added, at most `ScratchDownloads.DOWNLOAD_TIMEOUT`. The refreshes on the download thread
   do not delay it, the shutdown interrupts them.

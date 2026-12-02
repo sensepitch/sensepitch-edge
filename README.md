@@ -410,6 +410,16 @@ Failed downloads into the `process.scratchDirectory`, see
 reason the file was rejected or the exception class. The active copy stays, the download is
 retried. Worth an alert when it keeps growing: the data goes stale.
 
+### `sensepitch_download_last_check_timestamp_seconds{source="..."}` and `sensepitch_download_last_update_timestamp_seconds{source="..."}`
+
+The time, in seconds since the epoch, of the last successful download attempt by `source`, and
+of the last one that brought a new copy. A check that finds the copy current (crawler zips not
+modified, IPinfo checksum unchanged) sets only the first. A series appears with the first
+success. Worth an alert when `time() - sensepitch_download_last_check_timestamp_seconds` exceeds
+a day: the refresh runs every 11 to 12 hours, so the data is no longer refreshed. The log shows
+a new copy at `INFO` (`New copy downloaded: <source>`), a current one at `DEBUG`, and when the
+first refresh of a source is scheduled.
+
 ### `sensepitch_tls_hosts_without_certificate`
 
 Known hosts of `listen.letsEncrypt` whose key or certificate file is missing, in the active
@@ -717,14 +727,16 @@ ipLookup:
 - A configured `ipLookup.knownCrawlers.directory` or `ipLookup.ipInfo.path` is read as before and
   not downloaded, for data downloaded another way.
 - At the start a copy in the scratch directory is used, so a restart needs no network; a missing
-  copy is downloaded before the edge serves, and if that fails, the edge does not start. A reload
-  that adds a source downloads it first and is rejected if that fails. Exception: the crawler
-  release in the default directory. If its first download fails, the edge starts without the
-  lists, logs a warning, detects crawlers by their `User-Agent` only, and retries within a
-  minute; the zips renamed into place later reload the configuration. A directory configured to
-  the default path counts as the default.
-- The copies are refreshed on a thread of their own: first within an hour of the start, then
-  every 11 hours plus up to one hour. The crawler zips are requested with `If-Modified-Since`;
+  copy is downloaded before the edge serves. If that fails, the edge starts without the data
+  (crawlers detected by their `User-Agent` only, no country and ASN from IPinfo), logs a warning
+  per source, and `/readyz` answers `503 Downloads incomplete: <sources>`. It retries within a
+  minute, then up to once an hour, and reads the copy as soon as it arrives, also with the
+  configuration from environment variables. A reload that adds a source does the same.
+- The copies are refreshed on a thread of their own, every 11 hours plus up to one hour after
+  the last successful check. The times of the last check and the last update of each source are
+  kept in `<scratchDirectory>/<source>.state.json`, so a restart keeps the schedule and the
+  metrics below; without that file the first refresh comes within an hour of the start. The
+  crawler zips are requested with `If-Modified-Since`;
   for IPinfo the edge asks the checksum endpoint first and downloads only a changed database. A
   new file is written under a temporary name, checked (a zip the reader refuses, a database the
   MaxMind reader cannot open) and renamed into place, which reloads the configuration; the
@@ -732,7 +744,9 @@ ipLookup:
   [Configuration reload](#configuration-reload); with the configuration from environment
   variables there is no reload, a new copy is read at the next start.
 - A failed download keeps the active copy, is retried within 1, 2 and 4 minutes, then at the
-  next interval, and is counted in `sensepitch_download_failures_total`.
+  next interval, and is counted in `sensepitch_download_failures_total`. A successful one is
+  logged and recorded in `sensepitch_download_last_check_timestamp_seconds` and, with a new copy,
+  `sensepitch_download_last_update_timestamp_seconds`.
 - The edge needs egress to `data.sensepitch.org`, and for IPinfo to `ipinfo.io` and the hosts it
   redirects to (`dl.assets.ipinfo.io`, `dl.ipinfo.io`, `storage.googleapis.com`); an egress proxy
   is not supported.
@@ -744,6 +758,11 @@ so the lists admitted by `detectCrawler` bypass the protection; it needs egress 
 `User-Agent` only. Set `process.disableAutomaticDownloads: true` to keep that. The container
 image has no writable home, and the chart mounts the root file system read-only, so neither
 downloads without a configured `process.scratchDirectory`.
+
+Upgrading: since 2026-12-02 a failed first download no longer stops the start or rejects a
+reload, also for the IPinfo database and a configured `process.scratchDirectory`. The edge serves
+without the data, and with `admin` configured `/readyz` answers `503` until every download is in
+place, so a deployment that probes it routes no traffic to the edge before.
 
 
 ## Headers sent to the upstream
@@ -1197,10 +1216,12 @@ curl -X POST http://127.0.0.1:9401/reload
 ````
 
 `/healthz` answers `200` while the admin server runs. `/readyz` answers `200` while not
-shutting down and at least one configured network upstream accepts a plain TCP connection (the
-probe short-circuits on the first success), and `503` otherwise; it does not wait for the proxy
-listener to start. A configuration with only static-response sites has no network upstream and is
-ready immediately.
+shutting down, every [download into the scratch directory](#downloads-into-the-scratch-directory)
+is in place, and at least one configured network upstream accepts a plain TCP connection (the
+probe short-circuits on the first success), and `503` with the reason otherwise
+(`Shutting down`, `Downloads incomplete: <sources>`, `No upstream available`); it does not wait
+for the proxy listener to start. A configuration with only static-response sites has no network
+upstream and is ready immediately.
 
 `POST /reload` answers `200` if the configuration was applied, `422` with the reason if it was
 rejected (invalid configuration, missing `#END`), and `409` if the configuration comes from

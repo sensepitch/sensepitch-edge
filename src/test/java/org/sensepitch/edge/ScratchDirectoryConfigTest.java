@@ -22,7 +22,7 @@ class ScratchDirectoryConfigTest {
 
   static final ScratchDownloads DOWNLOADS =
       new ScratchDownloads(
-          null, RandomNumberProvider.THREAD_LOCAL, ScratchDownloads.DOWNLOAD_TIMEOUT);
+          null, RandomNumberProvider.THREAD_LOCAL, ScratchDownloads.DOWNLOAD_TIMEOUT, null, null);
 
   /// An environment without a default scratch directory, as in the test JVMs
   static final ProxyEnvironment NO_DEFAULT = new ProxyEnvironment(1);
@@ -91,8 +91,7 @@ class ScratchDirectoryConfigTest {
     assertThat(files.snapshot().files()).containsOnlyKeys(tokenFile.toAbsolutePath());
   }
 
-  /// The default scratch directory of the host comes with the loaders' builder; the crawler
-  /// release there may be missing at the start, see [EdgeState], a configured directory may not
+  /// The default scratch directory of the host comes with the loaders' builder
   @Test
   void defaultScratchDirectoryOfTheHost() {
     ProxyEnvironment host = new ProxyEnvironment(1, SCRATCH);
@@ -101,13 +100,6 @@ class ScratchDirectoryConfigTest {
     assertThat(config.ipLookup().knownCrawlers().directory())
         .isEqualTo(SCRATCH + "/known-crawlers");
     assertThat(ProxyConfig.builder().build().process().scratchDirectory()).isNull();
-    Path crawlers = Path.of(SCRATCH, "known-crawlers");
-    assertThat(KnownCrawlersDownload.inDefaultScratchDirectory(crawlers, host)).isTrue();
-    assertThat(
-            KnownCrawlersDownload.inDefaultScratchDirectory(
-                Path.of("/data/scratch/known-crawlers"), host))
-        .isFalse();
-    assertThat(KnownCrawlersDownload.inDefaultScratchDirectory(crawlers, NO_DEFAULT)).isFalse();
   }
 
   /// Disabled downloads derive nothing, also with a scratch directory, and refuse a token
