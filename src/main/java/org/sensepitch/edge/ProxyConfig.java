@@ -1,5 +1,6 @@
 package org.sensepitch.edge;
 
+import java.nio.file.Path;
 import java.util.Map;
 import lombok.Builder;
 
@@ -13,17 +14,8 @@ import lombok.Builder;
 ///   set in a built record.
 /// @param upstreamHeaders which groups of request headers are sent to the upstream, see
 ///   [UpstreamHeadersConfig]. Always set in a built record.
-/// @param shutdownTimeoutMillis upper limit of the time a shutdown takes, e.g. after `SIGTERM`.
-///   The shutdown first keeps accepting for `shutdownAcceptGraceMillis`, then stops accepting
-///   connections, waits for the requests in flight, then sends the request log, and ends as soon
-///   as all is done. The last part, [RequestLogConfig#drainTimeoutMillis()], is reserved for
-///   sending the log. Defaults to {@value #DEFAULT_SHUTDOWN_TIMEOUT_MILLIS}, must be positive. Read
-///   at shutdown, so a reload changes it.
-/// @param shutdownAcceptGraceMillis time the proxy keeps accepting and serving connections after
-///   the shutdown started and readiness became false (`/readyz` answers `503`), before the
-///   listener closes. It gives endpoint updates and load balancer probes time to notice. Default
-///   `0`, the listener closes at once. Part of `shutdownTimeoutMillis`: together with the
-///   reserved request log time it must fit into it. Read at shutdown, so a reload changes it.
+/// @param process settings of the edge process: the scratch directory and the shutdown, see
+///   [ProcessConfig]. Always set in a built record.
 /// @author Jens Wilke
 @Builder(toBuilder = true)
 public record ProxyConfig(
@@ -41,14 +33,19 @@ public record ProxyConfig(
     RequestLogConfig requestLog,
     TraceContextConfig traceContext,
     Map<String, SiteConfig> sites,
-    long shutdownTimeoutMillis,
-    long shutdownAcceptGraceMillis) {
+    ProcessConfig process) {
 
-  public static final long DEFAULT_SHUTDOWN_TIMEOUT_MILLIS = 5_000;
-
-  /// Builder with the defaults preset, the derived ones are set by [Builder#build()]
+  /// Builder with the defaults preset, without a scratch directory, e.g. for tests; the derived
+  /// values are set by [Builder#build()]
   public static Builder builder() {
-    return new Builder().shutdownTimeoutMillis(DEFAULT_SHUTDOWN_TIMEOUT_MILLIS);
+    return new Builder().process(ProcessConfig.builder().build());
+  }
+
+  /// Builder with the defaults preset, the scratch directory from the environment, see
+  /// [ProcessConfig#builder(ProxyEnvironment)]; the configuration loaders prefer it, so an
+  /// omitted `process` block gets the default too
+  public static Builder builder(ProxyEnvironment environment) {
+    return new Builder().process(ProcessConfig.builder(environment).build());
   }
 
   /// Rejects a shutdown budget the shutdown cannot keep. Called by the [Proxy] on start and
@@ -58,26 +55,30 @@ public record ProxyConfig(
   ///   the drain timeout exceeds the shutdown timeout, or the accept grace leaves less than the
   ///   reserved log time
   void checkShutdownBudget() {
-    long total = shutdownTimeoutMillis;
+    long total = process.shutdown().timeoutMillis();
+    long acceptGrace = process.shutdown().acceptGraceMillis();
     long drain = requestLog.drainTimeoutMillis();
     if (total <= 0) {
-      throw new IllegalArgumentException("shutdownTimeoutMillis must be positive");
+      throw new IllegalArgumentException("process.shutdown.timeoutMillis must be positive");
     }
     if (drain <= 0) {
       throw new IllegalArgumentException("requestLog.drainTimeoutMillis must be positive");
     }
-    if (shutdownAcceptGraceMillis < 0) {
-      throw new IllegalArgumentException("shutdownAcceptGraceMillis must not be negative");
+    if (acceptGrace < 0) {
+      throw new IllegalArgumentException("process.shutdown.acceptGraceMillis must not be negative");
     }
     if (drain > total) {
       throw new IllegalArgumentException(
-          "requestLog.drainTimeoutMillis " + drain + " exceeds shutdownTimeoutMillis " + total);
+          "requestLog.drainTimeoutMillis "
+              + drain
+              + " exceeds process.shutdown.timeoutMillis "
+              + total);
     }
     // subtract instead of adding the two configured values, which could overflow
-    if (shutdownAcceptGraceMillis > total - drain) {
+    if (acceptGrace > total - drain) {
       throw new IllegalArgumentException(
-          "shutdownAcceptGraceMillis plus requestLog.drainTimeoutMillis exceeds"
-              + " shutdownTimeoutMillis "
+          "process.shutdown.acceptGraceMillis plus requestLog.drainTimeoutMillis exceeds"
+              + " process.shutdown.timeoutMillis "
               + total);
     }
   }
@@ -88,7 +89,13 @@ public record ProxyConfig(
     /// Builds the record with the derived defaults: an omitted
     /// [RequestLogConfig#drainTimeoutMillis()] is a third of the shutdown timeout, at least 1 ms,
     /// so a short shutdown timeout does not end up with a drain timeout of zero. It crosses
-    /// records, so it is set here and not by the [RequestLogConfig.Builder].
+    /// records, so it is set here and not by the [RequestLogConfig.Builder]. The paths of the
+    /// downloads into [ProcessConfig#scratchDirectory()] are set in `ipLookup`, see
+    /// [#ipLookupWithDownloads()].
+    ///
+    /// @throws IllegalArgumentException if [IpLookupConfig#ipInfoToken()] is set without
+    ///   downloads, or with an `ipInfoPath` other than the derived one: the token would download
+    ///   nothing
     public ProxyConfig build() {
       RequestLogConfig log = requestLog != null ? requestLog : RequestLogConfig.DEFAULT;
       FingerprintConfig fingerprints =
@@ -96,6 +103,7 @@ public record ProxyConfig(
       UpstreamHeadersConfig headers =
           upstreamHeaders != null ? upstreamHeaders : UpstreamHeadersConfig.DEFAULT;
       if (log.drainTimeoutMillis() == null) {
+        long shutdownTimeoutMillis = process.shutdown().timeoutMillis();
         log = log.toBuilder().drainTimeoutMillis(Math.max(1, shutdownTimeoutMillis / 3)).build();
       }
       return new ProxyConfig(
@@ -103,7 +111,7 @@ public record ProxyConfig(
           admin,
           listen,
           unservicedHost,
-          ipLookup,
+          ipLookupWithDownloads(),
           fingerprints,
           headers,
           fallback,
@@ -113,8 +121,42 @@ public record ProxyConfig(
           log,
           traceContext,
           sites,
-          shutdownTimeoutMillis,
-          shutdownAcceptGraceMillis);
+          process);
+    }
+
+    /// The IP lookup with the destinations of the downloads, for [#build()]: the known crawler
+    /// directory unless one is configured, the IPinfo database with a token. So the IP lookup
+    /// reads the downloaded copies like configured files, and the dumped configuration loads
+    /// again to the same record.
+    private IpLookupConfig ipLookupWithDownloads() {
+      Path scratch = ScratchDownloads.downloadDirectory(process);
+      if (scratch == null) {
+        if (ipLookup != null && ipLookup.ipInfoToken() != null) {
+          throw new IllegalArgumentException(
+              "ipLookup.ipInfoToken needs process.scratchDirectory, the destination of the"
+                  + " download, and automatic downloads");
+        }
+        return ipLookup;
+      }
+      IpLookupConfig given = ipLookup != null ? ipLookup : IpLookupConfig.EMPTY;
+      IpLookupConfig.Builder completed = given.toBuilder();
+      if (given.knownCrawlers() == null) {
+        completed.knownCrawlers(
+            KnownCrawlersConfig.builder()
+                .directory(KnownCrawlersDownload.directory(scratch).toString())
+                .build());
+      }
+      if (given.ipInfoToken() != null) {
+        String derived = IpInfoDownload.file(scratch).toString();
+        if (given.ipInfoPath() != null && !given.ipInfoPath().equals(derived)) {
+          throw new IllegalArgumentException(
+              "ipLookup.ipInfoToken downloads to "
+                  + derived
+                  + ", remove ipLookup.ipInfoPath or the token");
+        }
+        completed.ipInfoPath(derived);
+      }
+      return completed.build();
     }
   }
 }

@@ -52,10 +52,10 @@ class ProxyRejectedConfigBDDTest {
         rejected(
             "request log drain longer than the shutdown",
             upstreamSite.toBuilder()
-                .shutdownTimeoutMillis(1_000)
+                .process(ProcessConfigs.shutdown(s -> s.timeoutMillis(1_000)))
                 .requestLog(RequestLogConfig.builder().drainTimeoutMillis(2_000L).build())
                 .build(),
-            "requestLog.drainTimeoutMillis 2000 exceeds shutdownTimeoutMillis 1000"),
+            "requestLog.drainTimeoutMillis 2000 exceeds process.shutdown.timeoutMillis 1000"),
         rejected(
             "negative request log drain timeout",
             upstreamSite.toBuilder()
@@ -70,12 +70,16 @@ class ProxyRejectedConfigBDDTest {
             "requestLog.drainTimeoutMillis must be positive"),
         rejected(
             "negative shutdown timeout",
-            upstreamSite.toBuilder().shutdownTimeoutMillis(-1).build(),
-            "shutdownTimeoutMillis must be positive"),
+            upstreamSite.toBuilder()
+                .process(ProcessConfigs.shutdown(s -> s.timeoutMillis(-1)))
+                .build(),
+            "process.shutdown.timeoutMillis must be positive"),
         rejected(
             "zero shutdown timeout, no placeholder for the default",
-            upstreamSite.toBuilder().shutdownTimeoutMillis(0).build(),
-            "shutdownTimeoutMillis must be positive"),
+            upstreamSite.toBuilder()
+                .process(ProcessConfigs.shutdown(s -> s.timeoutMillis(0)))
+                .build(),
+            "process.shutdown.timeoutMillis must be positive"),
         rejected(
             "no sites",
             ProxyConfig.builder().listen(SSL_LISTEN).metrics(NO_METRICS).build(),

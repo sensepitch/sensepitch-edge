@@ -185,7 +185,7 @@ class ProxyShutdownIT {
                                 .build()))
                     .build())
             .metrics(MetricsConfig.builder().disabled(true).build())
-            .shutdownTimeoutMillis(shutdownTimeoutMillis)
+            .process(ProcessConfigs.shutdown(s -> s.timeoutMillis(shutdownTimeoutMillis)))
             .build();
     proxy =
         new Proxy(
@@ -511,7 +511,12 @@ class ProxyShutdownIT {
         Proxy::awaitUninterruptibly);
     assertThat(
             proxy
-                .reload(config.toBuilder().shutdownAcceptGraceMillis(graceMillis).build())
+                .reload(
+                    config.toBuilder()
+                        .process(
+                            ProcessConfigs.shutdown(
+                                config.process(), s -> s.acceptGraceMillis(graceMillis)))
+                        .build())
                 .applied())
         .isTrue();
     AdminServer admin =

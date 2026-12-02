@@ -242,6 +242,25 @@ public class ReleasedListsKnownCrawlerIpLookupTest {
         .hasMessage("No known crawler lists in " + dir + ", expected *.zip");
   }
 
+  /// The release in the default scratch directory, not downloaded yet: a missing or empty
+  /// directory is no error but no lists, and the listing is recorded, so the zips renamed in
+  /// later reload the configuration; once there, the lists are read
+  @Test
+  void downloadedReleaseMayBeMissing() throws IOException {
+    Path missing = dir.resolve("known-crawlers");
+    ConfigFiles files = new ConfigFiles();
+    assertThat(ReleasedListsKnownCrawlerIpLookup.readDownloaded(missing, files).isEmpty()).isTrue();
+    assertThat(files.snapshot().files()).containsOnlyKeys(missing.resolve("*.zip"));
+    Files.createDirectory(missing);
+    assertThat(
+            ReleasedListsKnownCrawlerIpLookup.readDownloaded(missing, new ConfigFiles()).isEmpty())
+        .isTrue();
+    assertThat(
+            ReleasedListsKnownCrawlerIpLookup.readDownloaded(fixtureDirectory(), new ConfigFiles())
+                .isEmpty())
+        .isFalse();
+  }
+
   /// Each zip is valid except for one entry, `null` removes it
   static Stream<Arguments> rejectedZips() {
     return Stream.of(

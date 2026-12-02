@@ -86,8 +86,11 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
   - The edge downloads the database itself into a scratch directory (decided 2026-12-01, no
     sidecar), see
     [common-scratchdir-and-automatic-refresh.md](doc/design/common-scratchdir-and-automatic-refresh.md).
-  - Next: implement the downloads (with the crawler lists below); the chart mounts an `emptyDir`
-    as the scratch directory; verify the egress on kind; the operator documentation (item 15).
+  - The downloads are built (13a, 13b), the decisions and proposals are in the design document.
+    Open:
+    - [ ] 13c. the chart mounts an `emptyDir` as `process.scratchDirectory` and takes the IPinfo token
+      from a Secret; the kind deployment test checks that the edge downloads the crawler release
+      through the pod's egress. The operator documentation is item 15.
 - [ ] 14. draining with DNS spreading: external-dns with a node source publishes the labelled
   ingress nodes, TTL 60 s; a drain unlabels the node, waits the TTL and the sync interval, then
   drains.
@@ -107,24 +110,6 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
   - P1: shows early what the chart or the edge lacks.
 
 ## Protection, admission
-
-- [ ] Crawler detection from the Sensepitch Known Crawlers release: replace the embedded IP lists
-  (removed) by the release zips read from a directory. Decisions and
-  the operator-visible changes are in
-  [known-crawlers-draft.md](doc/design/known-crawlers-draft.md).
-  - P2: the embedded lists go stale between releases. Breaking change allowed.
-  - Done: `ReleasedListsKnownCrawlerIpLookup` reads the zips and returns every matching list in
-    order, checked against the fixture's `expectations.json`; the IP lookup keeps the most
-    relevant one. The
-    `Sp-Crawler-*` headers and `sensepitch.crawler.*` fields report it. `detectCrawler`
-    (`admittedTierLevel`, `excludeTypes`) decides whether it bypasses, for requests with a
-    User-Agent. See the README for migration. A zip
-    added, removed or renamed into the directory reloads through `ConfigFileWatcher`, a rejected
-    read counts in `sensepitch_known_crawlers_rejected_total`. The deflector counts the requests
-    of crawler addresses in `sensepitch_crawler_requests_total`.
-  - Open steps, each leaves the edge working:
-    - [ ] the edge downloads the release itself into the scratch directory, see
-      [common-scratchdir-and-automatic-refresh.md](doc/design/common-scratchdir-and-automatic-refresh.md)
 
 ## Evergreen / Cleanups
 

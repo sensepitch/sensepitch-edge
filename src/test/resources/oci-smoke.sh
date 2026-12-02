@@ -14,8 +14,10 @@ metrics:
   prometheus:
     port: 9400
 # Keep readiness observable even if the test is descheduled during shutdown.
-shutdownTimeoutMillis: 25000
-shutdownAcceptGraceMillis: 12000
+process:
+  shutdown:
+    timeoutMillis: 25000
+    acceptGraceMillis: 12000
 protection:
   disable: true
 sites:

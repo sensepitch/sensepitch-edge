@@ -17,7 +17,7 @@ hit every request. Such an event can repeat thousands of times per second. It mu
 observable without flooding the log.
 
 `SIGTERM` is the normal end of the proxy on Kubernetes. The graceful shutdown then takes up to
-`shutdownTimeoutMillis` and reports what it could not finish (requests still in flight, request
+`process.shutdown.timeoutMillis` and reports what it could not finish (requests still in flight, request
 log records not sent). These reports must reach standard error.
 
 The JVM starts all shutdown hooks at once and runs them concurrently ([`Runtime#addShutdownHook`

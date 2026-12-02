@@ -19,7 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
-/// [ProxyConfig#shutdownAcceptGraceMillis()] on a fake clock: budget validation, reload, spurious
+/// [ShutdownConfig#acceptGraceMillis()] on a fake clock: budget validation, reload, spurious
 /// wakeups and concurrent callers. Real listener and request log behaviour is covered by
 /// [ProxyShutdownIT].
 class ProxyAcceptGraceTest {
@@ -48,21 +48,22 @@ class ProxyAcceptGraceTest {
   void validatesTheBudget(Long total, Long drain, long grace, boolean valid) {
     ProxyConfig.Builder builder =
         COMMON_CONFIG.toBuilder()
-            .shutdownAcceptGraceMillis(grace)
+            .process(ProcessConfigs.shutdown(s -> s.acceptGraceMillis(grace)))
             .requestLog(RequestLogConfig.builder().drainTimeoutMillis(drain).build());
     if (total != null) {
-      builder.shutdownTimeoutMillis(total);
+      builder.process(
+          ProcessConfigs.shutdown(s -> s.acceptGraceMillis(grace).timeoutMillis(total)));
     }
     ProxyConfig cfg = builder.build();
     if (valid) {
       cfg.checkShutdownBudget();
-      long expectedTotal = total != null ? total : ProxyConfig.DEFAULT_SHUTDOWN_TIMEOUT_MILLIS;
+      long expectedTotal = total != null ? total : ShutdownConfig.DEFAULT_TIMEOUT_MILLIS;
       assertThat(cfg.requestLog().drainTimeoutMillis())
           .isEqualTo(drain != null ? drain : expectedTotal / 3);
     } else {
       assertThatThrownBy(() -> new Proxy(cfg, new RequestLogCapture()))
           .isInstanceOf(IllegalArgumentException.class)
-          .hasMessageContaining("shutdownAcceptGraceMillis");
+          .hasMessageContaining("process.shutdown.acceptGraceMillis");
     }
   }
 
@@ -96,14 +97,27 @@ class ProxyAcceptGraceTest {
     try {
       ProxyConfig next =
           COMMON_CONFIG.toBuilder()
-              .shutdownAcceptGraceMillis(4000)
-              .shutdownTimeoutMillis(6000)
+              .process(ProcessConfigs.shutdown(s -> s.acceptGraceMillis(4000).timeoutMillis(6000)))
               .build();
       assertThat(proxy.reload(next).applied()).isTrue();
       assertThat(logs.messages(Proxy.class)).noneMatch(m -> m.contains("needs a restart"));
-      assertThat(proxy.reload(next.toBuilder().shutdownTimeoutMillis(5000).build()).applied())
+      assertThat(
+              proxy
+                  .reload(
+                      next.toBuilder()
+                          .process(
+                              ProcessConfigs.shutdown(next.process(), s -> s.timeoutMillis(5000)))
+                          .build())
+                  .applied())
           .isFalse();
-      assertThat(proxy.reload(next.toBuilder().shutdownAcceptGraceMillis(-1).build()).applied())
+      assertThat(
+              proxy
+                  .reload(
+                      next.toBuilder()
+                          .process(
+                              ProcessConfigs.shutdown(next.process(), s -> s.acceptGraceMillis(-1)))
+                          .build())
+                  .applied())
           .isFalse();
       proxy.shutdown();
       assertThat(waited.get()).isEqualTo(TimeUnit.MILLISECONDS.toNanos(4000));
@@ -133,7 +147,10 @@ class ProxyAcceptGraceTest {
   void spuriousWakeupAndInterruptDoNotShortenTheGrace() {
     AtomicLong now = new AtomicLong(Long.MAX_VALUE - TimeUnit.SECONDS.toNanos(1));
     AtomicInteger calls = new AtomicInteger();
-    ProxyConfig cfg = COMMON_CONFIG.toBuilder().shutdownAcceptGraceMillis(2000).build();
+    ProxyConfig cfg =
+        COMMON_CONFIG.toBuilder()
+            .process(ProcessConfigs.shutdown(s -> s.acceptGraceMillis(2000)))
+            .build();
     Proxy proxy =
         new Proxy(
             cfg,
@@ -159,7 +176,7 @@ class ProxyAcceptGraceTest {
           .containsSubsequence(
               Proxy.SHUTDOWN_STARTED
                   + ", accept grace 2000 ms, timeout "
-                  + ProxyConfig.DEFAULT_SHUTDOWN_TIMEOUT_MILLIS
+                  + ShutdownConfig.DEFAULT_TIMEOUT_MILLIS
                   + " ms, connections 0, requests in flight 0, unsent request log records 0",
               Proxy.SHUTDOWN_COMPLETE + " after 2000 ms");
     } finally {
@@ -173,7 +190,10 @@ class ProxyAcceptGraceTest {
     AtomicLong now = new AtomicLong();
     CountDownLatch waiting = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
-    ProxyConfig cfg = COMMON_CONFIG.toBuilder().shutdownAcceptGraceMillis(1000).build();
+    ProxyConfig cfg =
+        COMMON_CONFIG.toBuilder()
+            .process(ProcessConfigs.shutdown(s -> s.acceptGraceMillis(1000)))
+            .build();
     Proxy proxy =
         new Proxy(
             cfg,

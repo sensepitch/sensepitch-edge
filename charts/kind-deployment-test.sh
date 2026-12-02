@@ -158,7 +158,7 @@ if helm template "$RELEASE" "$chart_dir" --set terminationGracePeriodSeconds=10 
     >/dev/null 2>"$work_dir/refused.txt"; then
   die "the render accepted a grace period shorter than the shutdown timeout"
 fi
-grep -F "must exceed config.shutdownTimeoutMillis" "$work_dir/refused.txt"
+grep -F "must exceed config.process.shutdown.timeoutMillis" "$work_dir/refused.txt"
 
 # --- images and cluster
 

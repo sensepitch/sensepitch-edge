@@ -160,6 +160,15 @@ public class ConfigTest {
         .hasMessage("number must be >= 0, was: -1");
   }
 
+  /// The shutdown keys moved into `process.shutdown` on 2026-12-02, the old top level keys are
+  /// refused, so an old configuration does not start with the defaults unnoticed
+  @Test
+  public void formerTopLevelShutdownKeyIsRefused() {
+    assertThatThrownBy(() -> Main.parseConfig("shutdownTimeoutMillis: 10000\n"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("shutdownTimeoutMillis");
+  }
+
   /// A value a nested record refuses names the record, the line of its mapping and the reason of
   /// the record, not the reflection that built it
   @Test
@@ -167,10 +176,10 @@ public class ConfigTest {
     assertThatThrownBy(
             () ->
                 Main.parseConfig(
-                    "shutdownTimeoutMillis: 10000\nlisten:\n  connection:\n"
+                    "process:\n  shutdown:\n    timeoutMillis: 10000\nlisten:\n  connection:\n"
                         + "    maxHeaderSize: 0\n"))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Invalid ConnectionConfig in line 4: maxHeaderSize must be at least 1, was 0")
+        .hasMessage("Invalid ConnectionConfig in line 6: maxHeaderSize must be at least 1, was 0")
         .hasStackTraceContaining("ConnectionConfig.<init>")
         .hasMessageNotContaining("InvocationTargetException");
   }

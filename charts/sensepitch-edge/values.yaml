@@ -88,7 +88,7 @@ podDisruptionBudget:
   # Set this instead of maxUnavailable when you need an absolute guarantee.
   minAvailable: ""
 
-# Must exceed config.shutdownTimeoutMillis by at least 5 seconds. The chart
+# Must exceed config.process.shutdown.timeoutMillis by at least 5 seconds. The chart
 # fails to render when the margin is smaller. The default shutdown takes at
 # most 10 seconds, leaving 20 seconds for scheduling and kubelet bookkeeping.
 terminationGracePeriodSeconds: 30
@@ -128,7 +128,9 @@ config:
   metrics:
     prometheus:
       port: 9400
-  shutdownTimeoutMillis: 10000
-  shutdownAcceptGraceMillis: 5000
+  process:
+    shutdown:
+      timeoutMillis: 10000
+      acceptGraceMillis: 5000
   requestLog:
     drainTimeoutMillis: 3000

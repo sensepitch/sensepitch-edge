@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -80,10 +81,30 @@ public final class ReleasedListsKnownCrawlerIpLookup implements KnownCrawlerIpLo
       KnownCrawlersConfig config, ConfigFiles files) throws IOException {
     Path directory = Path.of(config.directory());
     ReleasedListsKnownCrawlerIpLookup lists = read(directory, files);
-    if (lists.crawlers.isEmpty()) {
+    if (lists.isEmpty()) {
       throw new IOException("No known crawler lists in " + directory + ", expected *" + ZIP_SUFFIX);
     }
     return lists;
+  }
+
+  /// Reads the crawler release downloaded into the default scratch directory, see
+  /// [ScratchDownloads], which may not be there yet: a directory that does not exist, because the
+  /// first download failed, gives no lists, see [#isEmpty()], like an empty one. The listing is
+  /// recorded nevertheless, so the zips renamed into place later reload the configuration.
+  ///
+  /// @throws IOException as [#read(Path, ConfigFiles)] for a zip that is not valid
+  static ReleasedListsKnownCrawlerIpLookup readDownloaded(Path directory, ConfigFiles files)
+      throws IOException {
+    try {
+      return read(directory, files);
+    } catch (NoSuchFileException e) {
+      return new ReleasedListsKnownCrawlerIpLookup(Map.of());
+    }
+  }
+
+  /// @return `true` if no list was read, so no address is a crawler
+  boolean isEmpty() {
+    return crawlers.isEmpty();
   }
 
   /// Reads every `*.zip` file in `directory`, in the order of the file names. Other files, e.g. a
@@ -100,16 +121,32 @@ public final class ReleasedListsKnownCrawlerIpLookup implements KnownCrawlerIpLo
     ObjectMapper mapper = new ObjectMapper();
     Map<KnownCrawler, List<String>> prefixesByCrawler = new LinkedHashMap<>();
     for (Path zip : zips) {
-      try (ZipFile zipFile = new ZipFile(zip.toFile())) {
-        readZip(mapper, zipFile, prefixesByCrawler);
-      } catch (IOException | RuntimeException e) {
-        throw new IOException("Cannot read known crawler zip " + zip + ": " + e.getMessage(), e);
-      }
+      readZipFile(mapper, zip, prefixesByCrawler);
     }
     return new ReleasedListsKnownCrawlerIpLookup(prefixesByCrawler);
   }
 
-  /// Adds the lists of one zip, a helper of [#read(Path, ConfigFiles)]
+  /// Reads one zip as [#read(Path, ConfigFiles)] does and drops the lists, so a downloaded zip is
+  /// checked before it is renamed into the directory, see [KnownCrawlersDownload].
+  ///
+  /// @throws IOException as [#read(Path, ConfigFiles)] for a zip that is not valid
+  static void check(Path zip) throws IOException {
+    readZipFile(new ObjectMapper(), zip, new LinkedHashMap<>());
+  }
+
+  /// Adds the lists of one zip file, naming the file in the exception, for
+  /// [#read(Path, ConfigFiles)] and [#check(Path)]
+  private static void readZipFile(
+      ObjectMapper mapper, Path zip, Map<KnownCrawler, List<String>> prefixesByCrawler)
+      throws IOException {
+    try (ZipFile zipFile = new ZipFile(zip.toFile())) {
+      readZip(mapper, zipFile, prefixesByCrawler);
+    } catch (IOException | RuntimeException e) {
+      throw new IOException("Cannot read known crawler zip " + zip + ": " + e.getMessage(), e);
+    }
+  }
+
+  /// Adds the lists of one zip, a helper of [#readZipFile]
   private static void readZip(
       ObjectMapper mapper, ZipFile zipFile, Map<KnownCrawler, List<String>> prefixesByCrawler)
       throws IOException {

@@ -37,7 +37,7 @@ class ConfigRoundTripBDDTest {
     new Steps()
         .givenYaml("listen:\n  httpsPort: 8443\n")
         .whenLoaded()
-        .thenTheDumpContains("shutdownTimeoutMillis: 5000", "drainTimeoutMillis: 1666")
+        .thenTheDumpContains("timeoutMillis: 5000", "drainTimeoutMillis: 1666")
         .thenTheDumpLoadsAsAnEqualRecord();
   }
 
@@ -67,12 +67,49 @@ class ConfigRoundTripBDDTest {
         .givenYaml(
             OTLP_DESTINATION
                 + "        batchBytes: 131072\n"
-                + "shutdownTimeoutMillis: 9000\n"
-                + "shutdownAcceptGraceMillis: 1000\n")
+                + "process:\n"
+                + "  shutdown:\n"
+                + "    timeoutMillis: 9000\n"
+                + "    acceptGraceMillis: 1000\n")
         .whenLoaded()
         .thenTheOtlpLimitsAre(3, 2L * 3 * 131072)
         .thenTheDrainTimeoutIs(3000)
         .thenTheDumpLoadsAsAnEqualRecord();
+  }
+
+  /// The destinations of the downloads are derived into `ipLookup`, see
+  /// [ProcessConfig#scratchDirectory()]
+  @Test
+  void scratchDirectoryDerivesTheDownloadPaths() {
+    new Steps()
+        .givenYaml(
+            "process:\n"
+                + "  scratchDirectory: /var/lib/sensepitch\n"
+                + "ipLookup:\n"
+                + "  ipInfoToken:\n"
+                + "    file: /etc/sensepitch-edge/ipinfo-token\n")
+        .whenLoaded()
+        .thenTheDumpContains(
+            "directory: /var/lib/sensepitch/known-crawlers",
+            "ipInfoPath: /var/lib/sensepitch/ipinfo_lite.mmdb")
+        .thenTheDumpLoadsAsAnEqualRecord();
+  }
+
+  /// On a host with a writable home the scratch directory defaults to it, also with a `process`
+  /// block that sets other values, and the crawler release is downloaded there; the dump names
+  /// the directory, so it loads to the same record
+  @Test
+  void scratchDirectoryDefaultsToTheHost() throws Exception {
+    new Steps()
+        .givenAHostWithTheScratchDirectory("/home/edge/.cache/sensepitch")
+        .givenYaml("process:\n  shutdown:\n    acceptGraceMillis: 1000\n")
+        .whenLoaded()
+        .thenTheDumpContains(
+            "scratchDirectory: /home/edge/.cache/sensepitch",
+            "directory: /home/edge/.cache/sensepitch/known-crawlers")
+        .thenTheDumpLoadsAsAnEqualRecord()
+        .thenEnvironmentVariablesGiveTheSameRecord(
+            Map.of("XX_PROCESS_SHUTDOWN_ACCEPT_GRACE_MILLIS", "1000"));
   }
 
   @Test
@@ -112,6 +149,13 @@ class ConfigRoundTripBDDTest {
   static class Steps {
     String yaml;
     ProxyConfig config;
+    ProxyEnvironment environment = THREE_EVENT_LOOPS;
+
+    @Step("Given a host whose default scratch directory is {0}")
+    Steps givenAHostWithTheScratchDirectory(String directory) {
+      environment = new ProxyEnvironment(THREE_EVENT_LOOPS.eventLoopThreads(), directory);
+      return this;
+    }
 
     @Step("Given the YAML configuration {0}")
     Steps givenYaml(String value) {
@@ -121,7 +165,7 @@ class ConfigRoundTripBDDTest {
 
     @Step("Loaded with an environment of three event loops")
     Steps whenLoaded() {
-      config = Main.parseConfig(yaml, THREE_EVENT_LOOPS);
+      config = Main.parseConfig(yaml, environment);
       return this;
     }
 
@@ -154,7 +198,7 @@ class ConfigRoundTripBDDTest {
     @Step("The dumped configuration, loaded again, gives an equal record")
     Steps thenTheDumpLoadsAsAnEqualRecord() {
       String dump = Proxy.toYaml(config);
-      ProxyConfig reloaded = Main.parseConfig(dump, THREE_EVENT_LOOPS);
+      ProxyConfig reloaded = Main.parseConfig(dump, environment);
       assertThat(reloaded).isEqualTo(config);
       assertThat(Proxy.toYaml(reloaded)).isEqualTo(dump);
       return this;
@@ -162,7 +206,8 @@ class ConfigRoundTripBDDTest {
 
     @Step("The environment variables {0} give the same record")
     Steps thenEnvironmentVariablesGiveTheSameRecord(Map<String, String> env) throws Exception {
-      assertThat(EnvInjector.injectFromEnv("XX_", env, THREE_EVENT_LOOPS, ProxyConfig.builder()))
+      assertThat(
+              EnvInjector.injectFromEnv("XX_", env, environment, ProxyConfig.builder(environment)))
           .isEqualTo(config);
       return this;
     }

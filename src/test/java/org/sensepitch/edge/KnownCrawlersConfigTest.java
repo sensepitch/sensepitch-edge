@@ -24,6 +24,8 @@ class KnownCrawlersConfigTest {
   void directoryIsRequired() {
     assertThatThrownBy(() -> KnownCrawlersConfig.builder().build())
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("ipLookup.knownCrawlers.directory is missing");
+        .hasMessage(
+            "ipLookup.knownCrawlers.directory is missing; to download the release, omit"
+                + " ipLookup.knownCrawlers and set process.scratchDirectory");
   }
 }

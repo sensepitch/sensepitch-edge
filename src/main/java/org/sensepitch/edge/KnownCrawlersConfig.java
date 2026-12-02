@@ -10,7 +10,9 @@ import lombok.Builder;
 /// [KnownCrawlerIpLookup] for the format.
 ///
 /// @param directory the directory with the release's zip files, e.g.
-///   `sensepitch-known-crawlers-tier1.zip`; other files in it are ignored. Required. The start is
+///   `sensepitch-known-crawlers-tier1.zip`; other files in it are ignored. Required; without
+///   `ipLookup.knownCrawlers` and with [ProcessConfig#scratchDirectory()] set, the edge downloads
+///   the release into `<scratchDirectory>/known-crawlers`, see [ScratchDownloads]. The start is
 ///   refused if the directory is missing, holds no list, a broken zip or a zip of an unknown
 ///   format version; a reload with such a directory is rejected and the active lists stay.
 /// @author Jens Wilke
@@ -23,7 +25,9 @@ public record KnownCrawlersConfig(String directory) {
     /// @throws IllegalArgumentException if `directory` is missing
     public KnownCrawlersConfig build() {
       if (directory == null) {
-        throw new IllegalArgumentException("ipLookup.knownCrawlers.directory is missing");
+        throw new IllegalArgumentException(
+            "ipLookup.knownCrawlers.directory is missing; to download the release, omit"
+                + " ipLookup.knownCrawlers and set process.scratchDirectory");
       }
       return new KnownCrawlersConfig(directory);
     }

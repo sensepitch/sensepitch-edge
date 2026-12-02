@@ -2,11 +2,11 @@
 {{- if not (hasKey $config "admin") -}}
 {{- fail "config.admin is required: the Deployment probes /healthz and /readyz on the admin port" -}}
 {{- end -}}
-{{- $shutdownTimeout := int (default 5000 (get $config "shutdownTimeoutMillis")) -}}
+{{- $shutdownTimeout := int (dig "process" "shutdown" "timeoutMillis" 5000 $config) -}}
 {{- $shutdownSeconds := int (ceil (divf (float64 $shutdownTimeout) 1000.0)) -}}
 {{- $grace := int .Values.terminationGracePeriodSeconds -}}
 {{- if lt $grace (add $shutdownSeconds 5) -}}
-{{- fail (printf "terminationGracePeriodSeconds (%d) must exceed config.shutdownTimeoutMillis (%d, rounded up to %d seconds) by at least 5 seconds" $grace $shutdownTimeout $shutdownSeconds) -}}
+{{- fail (printf "terminationGracePeriodSeconds (%d) must exceed config.process.shutdown.timeoutMillis (%d, rounded up to %d seconds) by at least 5 seconds" $grace $shutdownTimeout $shutdownSeconds) -}}
 {{- end -}}
 {{- $httpsPort := int (dig "listen" "httpsPort" 17443 $config) -}}
 {{- $adminPort := int (dig "admin" "port" 9401 $config) -}}

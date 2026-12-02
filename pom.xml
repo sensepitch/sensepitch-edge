@@ -457,6 +457,11 @@
             <net.bytebuddy.nexus.disabled>true</net.bytebuddy.nexus.disabled>
             <junit.platform.execution.listeners.deactivate>${test.deactivatedListeners}</junit.platform.execution.listeners.deactivate>
           </systemPropertyVariables>
+          <environmentVariables>
+            <!-- no home, so no default scratch directory: the tests never download from the
+                 internet, see ProxyEnvironment.defaultScratchDirectory -->
+            <HOME></HOME>
+          </environmentVariables>
         </configuration>
     </plugin>
       <plugin>
@@ -476,6 +481,10 @@
             <!-- the fat JAR built by shade in the package phase, launched by ShadedJarIT -->
             <shadedJar>${project.build.directory}/${project.build.finalName}-with-dependencies.jar</shadedJar>
           </systemPropertyVariables>
+          <!-- see surefire; the JARs and scripts the ITs start inherit it -->
+          <environmentVariables>
+            <HOME></HOME>
+          </environmentVariables>
         </configuration>
         <executions>
           <execution>
@@ -529,12 +538,12 @@
                     <limit>
                       <counter>LINE</counter>
                       <value>COVEREDRATIO</value>
-                      <minimum>0.9970</minimum>
+                      <minimum>0.9971</minimum>
                     </limit>
                     <limit>
                       <counter>BRANCH</counter>
                       <value>COVEREDRATIO</value>
-                      <minimum>0.9720</minimum>
+                      <minimum>0.9725</minimum>
                     </limit>
                   </limits>
                 </rule>

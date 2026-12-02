@@ -46,3 +46,6 @@ what to do instead, and the related rules in [AGENTS.md](../../AGENTS.md).
 - [An interface method named for how it is
   implemented](interface-method-named-for-its-implementation.md): name it for what the caller
   asks, document the how on the implementation.
+- [A God class](god-class.md): one class knows a detail of every component; the detail lives on
+  its owner, the central class depends on the interface and keeps at most the list of
+  components.

@@ -241,7 +241,9 @@ class ShadedJarIT {
           writeConfig(
               port,
               """
-              shutdownTimeoutMillis: 1000
+              process:
+                shutdown:
+                  timeoutMillis: 1000
               requestLog:
                 drainTimeoutMillis: 1000
                 destinations:

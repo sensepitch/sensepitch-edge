@@ -2,6 +2,7 @@ package org.sensepitch.edge;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Objects;
@@ -40,6 +41,12 @@ record EdgeState(
   static final String NO_CRAWLER_IP_LISTS_WARNING =
       "ipLookup.knownCrawlers is not configured, crawlers are detected by their User-Agent only,"
           + " not by their IP address";
+
+  /// Logged when the crawler release in the default scratch directory is not downloaded yet, see
+  /// [#readKnownCrawlers]
+  static final String CRAWLER_LISTS_NOT_DOWNLOADED_WARNING =
+      "The known crawler lists are not downloaded yet, crawlers are detected by their User-Agent"
+          + " only until a download succeeds";
 
   /// Length of the config id in hex characters, 64 bits
   static final int CONFIG_ID_LENGTH = 16;
@@ -97,7 +104,7 @@ record EdgeState(
       ipTraitsLookup =
           buildIpTraitsLookup(
               config.ipLookup(),
-              ctx.metrics(),
+              ctx,
               ipFiles,
               previous != null ? previous.ipTraitsLookup : IpTraitsLookup.NONE);
       ipLookupFiles = ipFiles.snapshot();
@@ -123,14 +130,16 @@ record EdgeState(
   /// @param previous the lookup of the active state, [IpTraitsLookup#NONE] at startup
   /// @throws RuntimeException if a database or the configured crawler lists cannot be read
   private static IpTraitsLookup buildIpTraitsLookup(
-      IpLookupConfig cfg, ProxyMetrics metrics, ConfigFiles files, IpTraitsLookup previous) {
+      IpLookupConfig cfg, ProxyContext ctx, ConfigFiles files, IpTraitsLookup previous) {
     if (cfg == null) {
       return IpTraitsLookup.NONE;
     }
+    ProxyMetrics metrics = ctx.metrics();
     try {
       KnownCrawlerIpLookup knownCrawlerIpLookup;
       if (cfg.knownCrawlers() != null) {
-        knownCrawlerIpLookup = readKnownCrawlers(cfg.knownCrawlers(), metrics, files);
+        knownCrawlerIpLookup =
+            readKnownCrawlers(cfg.knownCrawlers(), ctx.environment(), metrics, files);
       } else {
         if (!(previous instanceof CombinedIpTraitsLookup combined
             && combined.knownCrawlerIpLookup() == KnownCrawlerIpLookup.EMPTY)) {
@@ -144,10 +153,25 @@ record EdgeState(
     }
   }
 
-  /// Reads the configured known crawler lists for [#buildIpTraitsLookup] and counts a failure
+  /// Reads the configured known crawler lists for [#buildIpTraitsLookup] and counts a failure.
+  /// The release in the default scratch directory may be missing, its first download failed, see
+  /// [ScratchDownloads]: then no address is a crawler, which is logged as a warning.
   private static KnownCrawlerIpLookup readKnownCrawlers(
-      KnownCrawlersConfig cfg, ProxyMetrics metrics, ConfigFiles files) throws IOException {
+      KnownCrawlersConfig cfg,
+      ProxyEnvironment environment,
+      ProxyMetrics metrics,
+      ConfigFiles files)
+      throws IOException {
     try {
+      Path directory = Path.of(cfg.directory());
+      if (KnownCrawlersDownload.inDefaultScratchDirectory(directory, environment)) {
+        ReleasedListsKnownCrawlerIpLookup lists =
+            ReleasedListsKnownCrawlerIpLookup.readDownloaded(directory, files);
+        if (lists.isEmpty()) {
+          LOG.warn(CRAWLER_LISTS_NOT_DOWNLOADED_WARNING);
+        }
+        return lists;
+      }
       return ReleasedListsKnownCrawlerIpLookup.read(cfg, files);
     } catch (IOException e) {
       metrics.knownCrawlersRejectedCounter.inc();

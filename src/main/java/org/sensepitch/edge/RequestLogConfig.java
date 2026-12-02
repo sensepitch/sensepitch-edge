@@ -16,7 +16,7 @@ import lombok.Builder;
 ///   standard out in the format selected by `plainText`.
 /// @param disabled no request log at all, the metrics per status code are still counted. A flag
 ///   rather than an empty list, so a later configuration layer can switch off a default.
-/// @param drainTimeoutMillis the part of [ProxyConfig#shutdownTimeoutMillis()] reserved for
+/// @param drainTimeoutMillis the part of [ShutdownConfig#timeoutMillis()] reserved for
 ///   sending the request log at shutdown, after the connections are closed. It covers the records
 ///   of the requests aborted at shutdown. Must be positive. If omitted, `null` in this record,
 ///   building the [ProxyConfig] sets it to a third of the shutdown timeout.

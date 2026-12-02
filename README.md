@@ -402,6 +402,14 @@ Failed reads of the known crawler zips (`ipLookup.knownCrawlers`, see
 or one of an unknown format version. The reload is rejected and the active lists stay; the error
 is in the log. Worth an alert: the lists go stale until the directory is fixed.
 
+### `sensepitch_download_failures_total{source="..."}`
+
+Failed downloads into the `process.scratchDirectory`, see
+[Downloads into the scratch directory](#downloads-into-the-scratch-directory), by `source`:
+`known_crawlers` or `ipinfo`. Each failure is logged with the source and the HTTP status, the
+reason the file was rejected or the exception class. The active copy stays, the download is
+retried. Worth an alert when it keeps growing: the data goes stale.
+
 ### `sensepitch_tls_hosts_without_certificate`
 
 Known hosts of `listen.letsEncrypt` whose key or certificate file is missing, in the active
@@ -627,8 +635,10 @@ protection:
       excludeTypes: [ai-training-crawler]
 ```
 
-- `ipLookup.knownCrawlers.directory`: the release's zip files; other files, e.g. a zip being
-  written under a temporary name, are ignored. A zip added, removed or renamed into place reloads
+- `ipLookup.knownCrawlers.directory`: the release's zip files; without `ipLookup.knownCrawlers`
+  and with a scratch directory, configured or the default, the edge downloads them itself, see
+  [Downloads into the scratch directory](#downloads-into-the-scratch-directory). Other files,
+  e.g. a zip being written under a temporary name, are ignored. A zip added, removed or renamed into place reloads
   the configuration, see [Configuration reload](#configuration-reload). A missing directory, one
   without zip files, a broken zip, one of an unknown format version or with a vendor, list name or
   type that is not visible ASCII without whitespace, `,` or `/` refuses the start; a reload with
@@ -674,6 +684,63 @@ crawler from `Sp-Crawler-Vendor` and `Sp-Crawler-List` or `sensepitch.crawler.ve
 `Sp-` header. The former `crawler-not-admitted` trait has no successor: the crawler headers name
 the list whether it is admitted or not. Only the most relevant list is admitted or not; before,
 the first admitted of all matching lists bypassed.
+
+### Downloads into the scratch directory
+
+The edge downloads the crawler release and the IPinfo Lite database itself into a writable
+scratch directory and keeps them current. `process.scratchDirectory` names it; it defaults to
+`$HOME/.cache/sensepitch` if that directory is writable or can be created, it is created with the
+first download. Without a scratch directory, or with `process.disableAutomaticDownloads: true`,
+nothing is downloaded.
+
+```yaml
+process:
+  scratchDirectory: /var/lib/sensepitch
+ipLookup:
+  ipInfoToken:
+    file: /etc/sensepitch-edge/secrets/ipinfo-token
+```
+
+- The crawler release is downloaded when `ipLookup.knownCrawlers` is not set, from
+  `https://data.sensepitch.org/sensepitch-known-crawlers-tier<1-3>.zip` into
+  `<scratchDirectory>/known-crawlers`. It needs no credentials, the scratch directory alone
+  turns it on, also without `ipLookup`.
+- The IPinfo Lite database is downloaded with `ipLookup.ipInfoToken`, a [secret](#secrets) with
+  the token of an IPinfo account, to `<scratchDirectory>/ipinfo_lite.mmdb`. The token needs a
+  scratch directory and automatic downloads, and `ipLookup.ipInfoPath` must not name another
+  file. IPinfo allows ten
+  downloads per day and IP address: several instances behind one NAT address share them. The
+  data is licensed CC BY-SA 4.0, credit IPinfo as the source.
+- A configured `ipLookup.knownCrawlers.directory` or `ipLookup.ipInfoPath` is read as before and
+  not downloaded, for data downloaded another way.
+- At the start a copy in the scratch directory is used, so a restart needs no network; a missing
+  copy is downloaded before the edge serves, and if that fails, the edge does not start. A reload
+  that adds a source downloads it first and is rejected if that fails. Exception: the crawler
+  release in the default directory. If its first download fails, the edge starts without the
+  lists, logs a warning, detects crawlers by their `User-Agent` only, and retries within a
+  minute; the zips renamed into place later reload the configuration. A directory configured to
+  the default path counts as the default.
+- The copies are refreshed on a thread of their own: first within an hour of the start, then
+  every 11 hours plus up to one hour. The crawler zips are requested with `If-Modified-Since`;
+  for IPinfo the edge asks the checksum endpoint first and downloads only a changed database. A
+  new file is written under a temporary name, checked (a zip the reader refuses, a database the
+  MaxMind reader cannot open) and renamed into place, which reloads the configuration; the
+  crawler release is replaced as a whole, its new tiers only after all of them arrived, see
+  [Configuration reload](#configuration-reload); with the configuration from environment
+  variables there is no reload, a new copy is read at the next start.
+- A failed download keeps the active copy, is retried within 1, 2 and 4 minutes, then at the
+  next interval, and is counted in `sensepitch_download_failures_total`.
+- The edge needs egress to `data.sensepitch.org`, and for IPinfo to `ipinfo.io` and the hosts it
+  redirects to (`dl.assets.ipinfo.io`, `dl.ipinfo.io`, `storage.googleapis.com`); an egress proxy
+  is not supported.
+
+Upgrading: since 2026-12-02 an edge on a host with a writable `$HOME` downloads the crawler
+release when `ipLookup.knownCrawlers` is not configured, and detects crawlers by their address,
+so the lists admitted by `detectCrawler` bypass the protection; it needs egress to
+`data.sensepitch.org`. Before, without `ipLookup.knownCrawlers`, crawlers were detected by their
+`User-Agent` only. Set `process.disableAutomaticDownloads: true` to keep that. The container
+image has no writable home, and the chart mounts the root file system read-only, so neither
+downloads without a configured `process.scratchDirectory`.
 
 
 ## Headers sent to the upstream
@@ -1028,7 +1095,8 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
 - **What is reloaded:** sites, upstreams, protection, fallback, `unservicedHost`, `listen.hosts`,
   certificates (`listen.ssl`, `snis`, Let's Encrypt), `ipLookup`, `upstreamHeaders` and
   `requestLog`. The IP lookup
-  databases are only read again if `ipLookup`, a database file or a known crawler zip changed;
+  databases are only read again if `ipLookup`, a database file or a known crawler zip changed,
+  e.g. by a download into the scratch directory;
   the known crawler lists (`ipLookup.knownCrawlers`) are read again with them.
   Upstreams with unchanged configuration are kept. Request log destinations with unchanged name,
   settings and secret files are kept, with their buffered records. A changed or removed OTLP
@@ -1077,7 +1145,7 @@ The startup log's `Configuration:` dump includes builder defaults and derived va
 masked inline secrets are restored.
 
 If an existing configuration uses explicit zero to select the default for
-`shutdownTimeoutMillis`, `requestLog.drainTimeoutMillis`, or OTLP `timeoutMillis`,
+`process.shutdown.timeoutMillis`, `requestLog.drainTimeoutMillis`, or OTLP `timeoutMillis`,
 `flushIntervalMillis`, `batchBytes`, `maxConcurrentRequests`, `maximumUnsentLogAgeMillis`,
 `initialRetryDelayMillis`, or `maxRetryDelayMillis`, omit that key. Those settings now require
 positive values when supplied.
@@ -1153,11 +1221,13 @@ as a path segment. The sender can pick up buffered records at the next flush aft
 
 ## Shutdown
 
-On `SIGTERM` the proxy shuts down gracefully, within `shutdownTimeoutMillis` (default 5000). It
+On `SIGTERM` the proxy shuts down gracefully, within `process.shutdown.timeoutMillis` (default
+5000). It
 ends as soon as everything is done, so with the default settings an idle proxy exits at once.
 
 1. Readiness becomes false (`/readyz` answers `503`). The proxy keeps accepting and serving new
-   and keep-alive requests for `shutdownAcceptGraceMillis` (default 0), then the listener closes.
+   and keep-alive requests for `process.shutdown.acceptGraceMillis` (default 0), then the
+   listener closes.
 2. Idle keep-alive connections are closed, as are connections of either listener that have not
    sent a complete request head yet. A response in flight gets `Connection: close`, and its
    connection is closed after it. A connection that is closed in stages after an answer to an
@@ -1172,11 +1242,20 @@ ends as soon as everything is done, so with the default settings an idle proxy e
    send them, within the drain timeout.
 
 ````yaml
-shutdownTimeoutMillis: 10000      # upper limit of the whole shutdown, including the grace
-shutdownAcceptGraceMillis: 2000   # keep accepting after readiness turned false, default 0
+process:
+  shutdown:
+    timeoutMillis: 10000          # upper limit of the whole shutdown, including the grace
+    acceptGraceMillis: 2000       # keep accepting after readiness turned false, default 0
 requestLog:
   drainTimeoutMillis: 3000        # reserved for the request log, default a third of the above
 ````
+
+Upgrading: before 2026-12-02 the two shutdown values were the top level keys
+`shutdownTimeoutMillis` and `shutdownAcceptGraceMillis`; they are refused now, so an old
+configuration does not start until they are moved. The environment variables are
+`SENSEPITCH_EDGE_PROCESS_SHUTDOWN_TIMEOUT_MILLIS` and
+`SENSEPITCH_EDGE_PROCESS_SHUTDOWN_ACCEPT_GRACE_MILLIS`; in the chart's values,
+`config.process.shutdown.*`.
 
 The example allows 2 seconds for routing updates, 5 seconds for the requests in flight and 3
 seconds for the request log. The accept grace plus the drain timeout must fit into the shutdown
@@ -1194,9 +1273,9 @@ shutdown starts, so a reload changes them.
 
 Kubernetes removes the pod from the service endpoints at the same time as it sends `SIGTERM`, so
 proxies and load balancers route to it for a moment longer; one probing `/readyz` notices the
-`503` after its probe interval times the failure threshold. Set `shutdownAcceptGraceMillis` to
+`503` after its probe interval times the failure threshold. Set `acceptGraceMillis` to
 cover that time. It works with any image, no `preStop` hook with a shell and `sleep` is needed;
-it cannot guarantee that every client has stopped by then. Fit the whole `shutdownTimeoutMillis`
+it cannot guarantee that every client has stopped by then. Fit the whole `timeoutMillis`
 into the grace period of the platform, e.g. `terminationGracePeriodSeconds`, with some margin.
 
 ## Request log (access log)
@@ -1506,7 +1585,8 @@ docker run --rm -p 17443:17443 \
 
 The image runs the shaded JAR on a Temurin 25 JRE as a non-root user, with `java` as PID 1 so
 `SIGTERM` reaches the graceful shutdown. Files the configuration references (TLS keys and
-certificate, the IPinfo database) must be mounted as well. The base-image and registry choices
+certificate, an IPinfo database that is not downloaded into a scratch directory) must be
+mounted as well. The base-image and registry choices
 are in [doc/design/oci-image.md](doc/design/oci-image.md). The
 `image` job of the [CI workflow](.github/workflows/ci.yml) builds and pushes it on pushes to `main`
 and `v*` tags, from the JAR the CI build verified. Images are tagged with the version of the JAR inside, e.g.

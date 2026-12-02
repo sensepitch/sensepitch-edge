@@ -30,7 +30,7 @@ class ShutdownTimeoutTest {
   void drainPreparationConsumesShutdownBudget(long preparationMillis, long remainingMillis) {
     ProxyConfig config =
         COMMON_CONFIG.toBuilder()
-            .shutdownTimeoutMillis(100)
+            .process(ProcessConfigs.shutdown(s -> s.timeoutMillis(100)))
             .requestLog(RequestLogConfig.builder().drainTimeoutMillis(30L).build())
             .build();
     List<Long> waitBudgets = new ArrayList<>();
@@ -125,11 +125,15 @@ class ShutdownTimeoutTest {
   @Test
   void drainTimeoutDefaultsToAThirdOfTheShutdown() {
     ProxyConfig defaults = ProxyConfig.builder().build();
-    assertThat(defaults.shutdownTimeoutMillis()).isEqualTo(5_000);
+    assertThat(defaults.process().shutdown().timeoutMillis()).isEqualTo(5_000);
     assertThat(defaults.requestLog().drainTimeoutMillis()).isEqualTo(1_666);
-    ProxyConfig longer = ProxyConfig.builder().shutdownTimeoutMillis(30_000).build();
+    ProxyConfig longer =
+        ProxyConfig.builder()
+            .process(ProcessConfigs.shutdown(s -> s.timeoutMillis(30_000)))
+            .build();
     assertThat(longer.requestLog().drainTimeoutMillis()).isEqualTo(10_000);
-    ProxyConfig tiny = ProxyConfig.builder().shutdownTimeoutMillis(2).build();
+    ProxyConfig tiny =
+        ProxyConfig.builder().process(ProcessConfigs.shutdown(s -> s.timeoutMillis(2))).build();
     assertThat(tiny.requestLog().drainTimeoutMillis()).as("never zero").isEqualTo(1);
   }
 
@@ -138,7 +142,7 @@ class ShutdownTimeoutTest {
   void drainTimeoutIsDerivedInTheConfiguredRequestLog() {
     ProxyConfig config =
         ProxyConfig.builder()
-            .shutdownTimeoutMillis(9_000)
+            .process(ProcessConfigs.shutdown(s -> s.timeoutMillis(9_000)))
             .requestLog(RequestLogConfig.builder().plainText(true).build())
             .build();
     assertThat(config.requestLog())
@@ -159,7 +163,8 @@ class ShutdownTimeoutTest {
   @Test
   void toBuilderKeepsTheDerivedDrainTimeout() {
     ProxyConfig config = ProxyConfig.builder().build();
-    ProxyConfig longer = config.toBuilder().shutdownTimeoutMillis(30_000).build();
+    ProxyConfig longer =
+        config.toBuilder().process(ProcessConfigs.shutdown(s -> s.timeoutMillis(30_000))).build();
     assertThat(longer.requestLog().drainTimeoutMillis()).isEqualTo(1_666);
     assertThat(config.toBuilder().build()).isEqualTo(config);
   }

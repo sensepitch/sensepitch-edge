@@ -17,6 +17,7 @@ import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -104,7 +105,7 @@ public class Proxy implements ProxyContext {
       host -> state.ssl().mapQuic(host);
 
   /// Read once, the event loops are sized by it, see [#environment()]
-  private final ProxyEnvironment environment = ProxyEnvironment.current();
+  private final ProxyEnvironment environment;
 
   /// Chosen once, all channels of the proxy use it, see [Transport#current()]
   private final Transport transport = Transport.current();
@@ -137,6 +138,10 @@ public class Proxy implements ProxyContext {
   /// Completed when the shutdown is done, set under `lock` by the first [#shutdown()] call.
   /// Volatile for the lock-free readers [#isShuttingDown()] and [#shutdownWaiters()].
   private volatile CompletableFuture<Void> shutdown;
+
+  /// Downloads into the scratch directory, see [ProcessConfig#scratchDirectory()], closed on
+  /// shutdown
+  private final ScratchDownloads downloads;
 
   /// Request log destinations plus the metrics per status code, closed on shutdown
   private final RequestLogger requestLogger;
@@ -183,7 +188,20 @@ public class Proxy implements ProxyContext {
         System::nanoTime,
         LockSupport::parkNanos,
         Proxy::awaitUninterruptibly,
-        NO_INGRESS_SHUTDOWN_SIGNAL);
+        NO_INGRESS_SHUTDOWN_SIGNAL,
+        ProxyEnvironment.current());
+  }
+
+  /// In `environment` instead of the JVM's, e.g. with a default scratch directory, a test seam
+  Proxy(ProxyConfig config, RequestLogOutput requestLogOutput, ProxyEnvironment environment) {
+    this(
+        config,
+        requestLogOutput,
+        System::nanoTime,
+        LockSupport::parkNanos,
+        Proxy::awaitUninterruptibly,
+        NO_INGRESS_SHUTDOWN_SIGNAL,
+        environment);
   }
 
   /// Shutdown test seams; production uses the monotonic system clock, park, timed future join and
@@ -199,7 +217,8 @@ public class Proxy implements ProxyContext {
         shutdownNanoTime,
         shutdownWaitNanos,
         Proxy::awaitUninterruptibly,
-        NO_INGRESS_SHUTDOWN_SIGNAL);
+        NO_INGRESS_SHUTDOWN_SIGNAL,
+        ProxyEnvironment.current());
   }
 
   /// [#Proxy(ProxyConfig, RequestLogOutput, LongSupplier, LongConsumer)] with a timed wait for
@@ -212,6 +231,26 @@ public class Proxy implements ProxyContext {
       LongConsumer shutdownWaitNanos,
       BiPredicate<CompletableFuture<?>, Long> shutdownAwaitMillis,
       Consumer<Channel> ingressShutdownDelivered) {
+    this(
+        config,
+        requestLogOutput,
+        shutdownNanoTime,
+        shutdownWaitNanos,
+        shutdownAwaitMillis,
+        ingressShutdownDelivered,
+        ProxyEnvironment.current());
+  }
+
+  /// All seams, see the constructors above
+  private Proxy(
+      ProxyConfig config,
+      RequestLogOutput requestLogOutput,
+      LongSupplier shutdownNanoTime,
+      LongConsumer shutdownWaitNanos,
+      BiPredicate<CompletableFuture<?>, Long> shutdownAwaitMillis,
+      Consumer<Channel> ingressShutdownDelivered,
+      ProxyEnvironment environment) {
+    this.environment = environment;
     this.shutdownNanoTime = shutdownNanoTime;
     this.shutdownWaitNanos = shutdownWaitNanos;
     this.shutdownAwaitMillis = shutdownAwaitMillis;
@@ -243,7 +282,17 @@ public class Proxy implements ProxyContext {
     expose(SslSetup.metrics(() -> state.ssl()));
     trustTraceparent = config.traceContext() != null && config.traceContext().trustTraceparent();
     ConfigFiles files = new ConfigFiles();
-    EdgeState initial = EdgeState.build(this, config, null, files);
+    downloads = expose(ScratchDownloads.create());
+    List<DownloadSource> sources;
+    EdgeState initial;
+    try {
+      sources = downloads.sources(config, files);
+      downloads.downloadMissing(sources);
+      initial = EdgeState.build(this, config, null, files);
+    } catch (RuntimeException e) {
+      downloads.close();
+      throw e;
+    }
     LOG.info("Certificates loaded:" + initial.ssl().certificateList());
     // the destinations share the metrics of the standard out writer, a metric name can be
     // registered only once
@@ -262,13 +311,17 @@ public class Proxy implements ProxyContext {
             requestLogDestinations, expose(new ExposeRequestCountPerStatusCodeHandler()));
     // last, so a configuration error does not leave a running server behind
     metricsServer = startMetricsServer();
+    // after everything that can fail, so a failed construction leaves no download thread
+    downloads.refreshPeriodically(sources);
   }
 
   /// Activates a new configuration. Routing, known hosts, certificates, the IP lookup and the
   /// request log destinations are replaced; unchanged upstreams, an unchanged IP lookup and
   /// unchanged request log destinations are kept. Changes of settings that
   /// need a restart are logged as a warning and ignored. Requests on keep-alive connections use
-  /// the new configuration from their next request on.
+  /// the new configuration from their next request on. A download of the scratch directory without
+  /// a copy, e.g. after `ipLookup.ipInfoToken` was added, runs first; if it fails, the reload is
+  /// rejected, see [ScratchDownloads].
   ///
   /// A reload and the start of the shutdown run one at a time: a shutdown waits for a running
   /// reload, a reload after the shutdown started is rejected.
@@ -284,11 +337,14 @@ public class Proxy implements ProxyContext {
       EdgeState current = state;
       EdgeState next;
       ReloadableRequestLogger.Prepared requestLog;
+      List<DownloadSource> sources;
       ConfigFiles files = new ConfigFiles();
       try {
         newConfig = KeyInjector.injectAllMapKeys(newConfig);
         warnAboutRestartOnlyChanges(newConfig);
         newConfig.checkShutdownBudget();
+        sources = downloads.sources(newConfig, files);
+        downloads.downloadMissing(sources);
         next = EdgeState.build(this, newConfig, current, files);
         // last, nothing can fail after it, so the destinations it created are always applied
         requestLog = requestLogDestinations.prepare(newConfig.requestLog(), files);
@@ -299,6 +355,7 @@ public class Proxy implements ProxyContext {
         return ReloadResult.rejected("Configuration rejected: " + e.getMessage());
       }
       state = next;
+      downloads.refreshPeriodically(sources);
       current.closeReplacedBy(next, eventLoopGroup);
       requestLog.apply();
       referencedFiles = files.snapshot().files();
@@ -613,11 +670,11 @@ public class Proxy implements ProxyContext {
     return running == null ? 0 : running.getNumberOfDependents();
   }
 
-  /// Shuts down gracefully within [ProxyConfig#shutdownTimeoutMillis()], and faster
+  /// Shuts down gracefully within [ShutdownConfig#timeoutMillis()], and faster
   /// when everything is done earlier:
   ///
   /// 1. Marks readiness false, then keeps accepting and serving for
-  ///    [ProxyConfig#shutdownAcceptGraceMillis()], within the same deadline as the following
+  ///    [ShutdownConfig#acceptGraceMillis()], within the same deadline as the following
   ///    phases.
   /// 2. Stops accepting connections. A [#start()] still binding its listeners finishes that first,
   ///    so no listener is left open.
@@ -658,7 +715,8 @@ public class Proxy implements ProxyContext {
 
   private void shutdownOnce() {
     ProxyConfig active = state.config();
-    long totalMillis = active.shutdownTimeoutMillis();
+    ShutdownConfig shutdownConfig = active.process().shutdown();
+    long totalMillis = shutdownConfig.timeoutMillis();
     long drainMillis = active.requestLog().drainTimeoutMillis();
     long start = shutdownNanoTime.getAsLong();
     long connectionsDeadline = start + TimeUnit.MILLISECONDS.toNanos(totalMillis - drainMillis);
@@ -666,7 +724,7 @@ public class Proxy implements ProxyContext {
     LOG.info(
         SHUTDOWN_STARTED
             + ", accept grace "
-            + active.shutdownAcceptGraceMillis()
+            + shutdownConfig.acceptGraceMillis()
             + " ms, timeout "
             + totalMillis
             + " ms, connections "
@@ -676,7 +734,9 @@ public class Proxy implements ProxyContext {
             + ", "
             + UNSENT_REQUEST_LOG_RECORDS
             + requestLogDestinations.unsent());
-    awaitAcceptGrace(start + TimeUnit.MILLISECONDS.toNanos(active.shutdownAcceptGraceMillis()));
+    // no rename into place, and no reload, during the shutdown
+    downloads.close();
+    awaitAcceptGrace(start + TimeUnit.MILLISECONDS.toNanos(shutdownConfig.acceptGraceMillis()));
     CompletableFuture<Void> bound = listenersBound;
     if (bound != null) {
       // a start still binding publishes its listeners first, see listenersBound

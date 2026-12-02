@@ -72,10 +72,10 @@ Keep these values aligned:
 | `config.admin.address` | must be `0.0.0.0` so kubelet probes can reach the admin server |
 | `config.admin.port` | container port `admin`; `/healthz` and `/readyz` probes |
 | `config.metrics.prometheus.port` | container port `metrics`; Prometheus scraping |
-| `config.shutdownTimeoutMillis` | checked against `terminationGracePeriodSeconds` |
+| `config.process.shutdown.timeoutMillis` | checked against `terminationGracePeriodSeconds` |
 
 The chart fails to render if `config.admin` is missing, if `terminationGracePeriodSeconds` is
-less than `config.shutdownTimeoutMillis` plus 5 seconds, or if a ServiceMonitor is enabled while
+less than `config.process.shutdown.timeoutMillis` plus 5 seconds, or if a ServiceMonitor is enabled while
 metrics are disabled.
 
 The admin endpoint has no authentication and can reload the configuration. It binds to
@@ -118,7 +118,7 @@ targets can exhaust the chart's two-second readiness probe timeout before a reac
 checked.
 
 `terminationGracePeriodSeconds` defaults to 30. The default `config` limits shutdown to 10
-seconds (`shutdownTimeoutMillis`), of which 5 seconds may be spent accepting requests after
+seconds (`process.shutdown.timeoutMillis`), of which 5 seconds may be spent accepting requests after
 readiness turns false and 3 seconds are reserved for the request log. That leaves a 20-second
 margin for Linux, kubelet, and the container runtime. A smaller margin than 5 seconds is rejected
 at render time. If you raise the shutdown timeout, raise the grace period too; the chart checks
@@ -212,7 +212,7 @@ fails without it.
 Measured on 2026-12-01 on a Linux workstation (kind v0.30.0, Kubernetes 1.34.0): the whole script
 took about 2 minutes in each of two runs. The pods reloaded the rotated Secret 65 to 79 seconds
 after its update, the delay of the kubelet's periodic pod sync. A deleted pod completed its shutdown
-in 5 seconds, the `shutdownAcceptGraceMillis` default, and was gone after 6.
+in 5 seconds, the `process.shutdown.acceptGraceMillis` default, and was gone after 6.
 
 ## Values
 

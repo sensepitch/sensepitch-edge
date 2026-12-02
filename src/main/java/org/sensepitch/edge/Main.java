@@ -72,10 +72,11 @@ public class Main {
         config = loadConfig(file);
       } else {
         watcher = null;
+        ProxyEnvironment environment = ProxyEnvironment.current();
         config =
             (ProxyConfig)
                 EnvInjector.injectFromEnv(
-                    ENV_PREFIX, env, ProxyEnvironment.current(), ProxyConfig.builder());
+                    ENV_PREFIX, env, environment, ProxyConfig.builder(environment));
       }
       Proxy proxy = new Proxy(config, requestLogOutput);
       AdminServer admin;

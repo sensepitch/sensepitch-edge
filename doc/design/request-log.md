@@ -191,11 +191,11 @@ configuration leaves the active ones untouched, then switches (`apply`).
 
 ### Graceful shutdown drains the request log last
 
-The shutdown in `Proxy` follows the data: keep accepting for `shutdownAcceptGraceMillis` while
+The shutdown in `Proxy` follows the data: keep accepting for `process.shutdown.acceptGraceMillis` while
 readiness is already false, stop the listener, let the exchanges in flight complete (up to
-`shutdownTimeoutMillis − requestLog.drainTimeoutMillis` from the start), shut down the event
+`timeoutMillis − requestLog.drainTimeoutMillis` from the start), shut down the event
 loops, which closes the remaining connections, logs their exchanges as aborted (499) and writes
-the end markers, then wait for the destinations to send everything until `shutdownTimeoutMillis`.
+the end markers, then wait for the destinations to send everything until `timeoutMillis`.
 Loop shutdown and the final wait each take the time left at their start, so preparing the drain
 consumes the same shutdown budget.
 The request log gets its own budget, by default a third of the total, because the records of the
@@ -207,8 +207,8 @@ a time.
 The accept grace is built in rather than left to a `preStop` hook with `sleep`, which needs a
 shell and a `sleep` binary in the image. It is part of the one deadline and cannot eat the
 request log's reservation, so the platform grace period only has to cover
-`shutdownTimeoutMillis`. It is a top level key next to `shutdownTimeoutMillis`, not under
-`admin`: a present `admin` section starts the admin server, and the grace is needed with an
+`process.shutdown.timeoutMillis`. It is a key next to the shutdown timeout
+(`process.shutdown.acceptGraceMillis`, top level until 2026-12-02), not under `admin`: a present `admin` section starts the admin server, and the grace is needed with an
 external load balancer as well. Traefik has the same option for its entry points,
 `lifeCycle.requestAcceptGraceTimeout` (from its documentation, not re-checked for this text); the
 name avoids "drain", which here already means the request log (`drainTimeoutMillis`) and the

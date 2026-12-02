@@ -591,7 +591,7 @@ class QuicListenerIT {
                                     List.of(CookieGateConfig.builder().name("gate").build()))
                                 .build())
                         .build()))
-            .shutdownTimeoutMillis(OUT_OF_REACH_MILLIS)
+            .process(ProcessConfigs.shutdown(s -> s.timeoutMillis(OUT_OF_REACH_MILLIS)))
             .requestLog(requestLogConfig)
             .build();
     proxy = new Proxy(config, requestLog);

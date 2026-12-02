@@ -30,6 +30,12 @@ need, e.g. a bug or a production requirement. Bugs and robustness issues are nev
   - Implement the decided removals and merges, README "Exposed metrics" with the date of each
     incompatible change.
 
+## Major Refactorings
+
+- Problem: New functions that extend the request log need updates of various logging classes.
+  Solution: Handler method that contributes to the log
+- There is too much glue code everywhere. Do a DI container that resolves things automatically
+
 ## Ingress, HTTP
 
 - [ ] QUIC support, HTTP/3 to the clients, the rest. Built on 2026-12-01 (opt-in with
@@ -253,7 +259,7 @@ Decisions, alternatives and limitations are in
     to spider through
 - [ ] restart a node ingress pod without refused connections: `SO_REUSEPORT` and DaemonSet
   `maxSurge: 1`, the new pod binds next to the old one, which stops accepting once the new one
-  is ready (`shutdownAcceptGraceMillis`). Needs `hostNetwork` instead of the chosen `hostPort`,
+  is ready (`process.shutdown.acceptGraceMillis`). Needs `hostNetwork` instead of the chosen `hostPort`,
   and the Netty epoll or io_uring transport (today NIO, `Proxy`). See `TODO.md` Kubernetes
   item 9.
   - P3: until then a restart refuses connections on that node, accepted in item 9.
