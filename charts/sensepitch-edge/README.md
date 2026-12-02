@@ -160,7 +160,7 @@ extraSecretMounts:
 
 The volume name is prefixed with `extra-`, so `name` only needs to be unique among these mounts.
 
-A Secret holds at most 1 MiB. The IPinfo database (`ipLookup.ipInfoPath`, about 24 MB) does not
+A Secret holds at most 1 MiB. The IPinfo database (`ipLookup.ipInfo.path`, about 24 MB) does not
 fit, and the chart has no volume for it yet; see item 13 of "Kubernetes, direct node ingress"
 in [TODO.md](../../TODO.md).
 

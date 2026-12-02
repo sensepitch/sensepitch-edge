@@ -55,16 +55,16 @@ record IpInfoDownload(Path file, String token, URI baseUri) implements DownloadS
       "IPinfo checksum request failed, downloading the database: ";
 
   /// The source of a built configuration: the database is downloaded if a token is set, to the
-  /// `ipLookup.ipInfoPath` derived from the scratch directory, see [ProxyConfig.Builder]
+  /// `ipLookup.ipInfo.path` derived from the scratch directory, see [ProxyConfig.Builder]
   ///
   /// @param lookup the IP lookup of a built configuration with a scratch directory, not `null`
   /// @param files reads the token, so a changed token file reloads
   static Optional<DownloadSource> of(IpLookupConfig lookup, ConfigFiles files) {
-    return lookup.ipInfoToken() == null
+    IpInfoConfig ipInfo = lookup.ipInfo();
+    return ipInfo == null || ipInfo.token() == null
         ? Optional.empty()
         : Optional.of(
-            new IpInfoDownload(
-                Path.of(lookup.ipInfoPath()), files.secret(lookup.ipInfoToken()), API_URI));
+            new IpInfoDownload(Path.of(ipInfo.path()), files.secret(ipInfo.token()), API_URI));
   }
 
   /// The file the database is downloaded to, see [ProcessConfig#scratchDirectory()]

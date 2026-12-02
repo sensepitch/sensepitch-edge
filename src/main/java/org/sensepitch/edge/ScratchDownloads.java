@@ -20,7 +20,7 @@ import java.util.stream.Stream;
 /// Downloads the data of the configuration into [ProcessConfig#scratchDirectory()] and refreshes
 /// it, see `doc/design/common-scratchdir-and-automatic-refresh.md`: the Sensepitch Known
 /// Crawlers release, [KnownCrawlersDownload], when `ipLookup.knownCrawlers` is not configured,
-/// and the IPinfo Lite database, [IpInfoDownload], with `ipLookup.ipInfoToken`.
+/// and the IPinfo Lite database, [IpInfoDownload], with `ipLookup.ipInfo.token`.
 ///
 /// - Start and reload: a source without a copy is downloaded before the configuration is built,
 ///   see [#downloadMissing(List)], on the calling thread. If that fails, the configuration finds

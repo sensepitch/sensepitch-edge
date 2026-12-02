@@ -320,7 +320,7 @@ public class Proxy implements ProxyContext {
   /// unchanged request log destinations are kept. Changes of settings that
   /// need a restart are logged as a warning and ignored. Requests on keep-alive connections use
   /// the new configuration from their next request on. A download of the scratch directory without
-  /// a copy, e.g. after `ipLookup.ipInfoToken` was added, runs first; if it fails, the reload is
+  /// a copy, e.g. after `ipLookup.ipInfo.token` was added, runs first; if it fails, the reload is
   /// rejected, see [ScratchDownloads].
   ///
   /// A reload and the start of the shutdown run one at a time: a shutdown waits for a running

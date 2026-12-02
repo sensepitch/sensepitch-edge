@@ -54,8 +54,9 @@ public class CombinedIpTraitsLookup implements IpTraitsLookup, AutoCloseable {
           collectors.add(open(files, cfg.geoIp2().countryDbPath(), GeoIp2CountryLookup::new));
         }
       }
-      if (cfg.ipInfoPath() != null) {
-        collectors.add(open(files, cfg.ipInfoPath(), IpInfoCountryAndAsnLookup::new));
+      // a built configuration has the path, configured or derived from the token
+      if (cfg.ipInfo() != null) {
+        collectors.add(open(files, cfg.ipInfo().path(), IpInfoCountryAndAsnLookup::new));
       }
       return new CombinedIpTraitsLookup(collectors, metrics, knownCrawlerIpLookup);
     } catch (Throwable failure) {

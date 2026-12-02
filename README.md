@@ -697,21 +697,24 @@ nothing is downloaded.
 process:
   scratchDirectory: /var/lib/sensepitch
 ipLookup:
-  ipInfoToken:
-    file: /etc/sensepitch-edge/secrets/ipinfo-token
+  ipInfo:
+    token:
+      file: /etc/sensepitch-edge/secrets/ipinfo-token
 ```
 
 - The crawler release is downloaded when `ipLookup.knownCrawlers` is not set, from
   `https://data.sensepitch.org/sensepitch-known-crawlers-tier<1-3>.zip` into
   `<scratchDirectory>/known-crawlers`. It needs no credentials, the scratch directory alone
   turns it on, also without `ipLookup`.
-- The IPinfo Lite database is downloaded with `ipLookup.ipInfoToken`, a [secret](#secrets) with
+- The IPinfo Lite database is downloaded with `ipLookup.ipInfo.token`, a [secret](#secrets) with
   the token of an IPinfo account, to `<scratchDirectory>/ipinfo_lite.mmdb`. The token needs a
-  scratch directory and automatic downloads, and `ipLookup.ipInfoPath` must not name another
-  file. IPinfo allows ten
+  scratch directory and automatic downloads, and `ipLookup.ipInfo.path` must not name another
+  file. An `ipLookup.ipInfo` block without `path` and `token` is refused. Before 2026-12-02 the
+  keys were `ipLookup.ipInfoPath` and `ipLookup.ipInfoToken`; they are refused now, move them
+  into `ipLookup.ipInfo` as `path` and `token`. IPinfo allows ten
   downloads per day and IP address: several instances behind one NAT address share them. The
   data is licensed CC BY-SA 4.0, credit IPinfo as the source.
-- A configured `ipLookup.knownCrawlers.directory` or `ipLookup.ipInfoPath` is read as before and
+- A configured `ipLookup.knownCrawlers.directory` or `ipLookup.ipInfo.path` is read as before and
   not downloaded, for data downloaded another way.
 - At the start a copy in the scratch directory is used, so a restart needs no network; a missing
   copy is downloaded before the edge serves, and if that fails, the edge does not start. A reload

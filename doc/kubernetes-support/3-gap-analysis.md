@@ -94,7 +94,7 @@ out on purpose.
 | Deflector `noBypass.uris`, including a pattern with a query string (`/index.php?controller=registration`) | Not part of Gateway API. Matching on the query is only Extended (`queryParams`) for routing | Application-owned (profile). The edge keeps its own raw-URI matching for protection |
 | `tokenGenerators` (admission token secrets) | Not part of Gateway API | Edge bootstrap configuration from a Kubernetes Secret: each entry reads its secret from a mounted file, `secret: {file: ...}`, see `SecretConfig`; inline `secret: {value: ...}` stays possible |
 | Cookie gates, global or per host (staging access, emergency "zero-day" lockdown with access URI and redirect) | Not part of Gateway API | Owned by the administrator. Must take effect within seconds in an emergency, so it should not depend on profile refresh intervals |
-| `ipLookup.ipInfoPath` (IPinfo database) | Infrastructure, not routing | Edge bootstrap configuration. The `.mmdb` file has to reach the pod (volume, init container, or a periodic update) |
+| `ipLookup.ipInfo.path` (IPinfo database) | Infrastructure, not routing | Edge bootstrap configuration. The `.mmdb` file has to reach the pod (volume, init container, or a periodic update) |
 | `metrics.prometheus` | Infrastructure | Edge bootstrap configuration, plus a ServiceMonitor or scrape annotations in the Helm chart |
 
 ### Protection ownership

@@ -93,9 +93,8 @@ public record ProxyConfig(
     /// downloads into [ProcessConfig#scratchDirectory()] are set in `ipLookup`, see
     /// [#ipLookupWithDownloads()].
     ///
-    /// @throws IllegalArgumentException if [IpLookupConfig#ipInfoToken()] is set without
-    ///   downloads, or with an `ipInfoPath` other than the derived one: the token would download
-    ///   nothing
+    /// @throws IllegalArgumentException if [IpInfoConfig#token()] is set without downloads, or
+    ///   with a `path` other than the derived one: the token would download nothing
     public ProxyConfig build() {
       RequestLogConfig log = requestLog != null ? requestLog : RequestLogConfig.DEFAULT;
       FingerprintConfig fingerprints =
@@ -131,9 +130,9 @@ public record ProxyConfig(
     private IpLookupConfig ipLookupWithDownloads() {
       Path scratch = ScratchDownloads.downloadDirectory(process);
       if (scratch == null) {
-        if (ipLookup != null && ipLookup.ipInfoToken() != null) {
+        if (ipLookup != null && ipLookup.ipInfo() != null && ipLookup.ipInfo().token() != null) {
           throw new IllegalArgumentException(
-              "ipLookup.ipInfoToken needs process.scratchDirectory, the destination of the"
+              "ipLookup.ipInfo.token needs process.scratchDirectory, the destination of the"
                   + " download, and automatic downloads");
         }
         return ipLookup;
@@ -146,15 +145,16 @@ public record ProxyConfig(
                 .directory(KnownCrawlersDownload.directory(scratch).toString())
                 .build());
       }
-      if (given.ipInfoToken() != null) {
+      IpInfoConfig ipInfo = given.ipInfo();
+      if (ipInfo != null && ipInfo.token() != null) {
         String derived = IpInfoDownload.file(scratch).toString();
-        if (given.ipInfoPath() != null && !given.ipInfoPath().equals(derived)) {
+        if (ipInfo.path() != null && !ipInfo.path().equals(derived)) {
           throw new IllegalArgumentException(
-              "ipLookup.ipInfoToken downloads to "
+              "ipLookup.ipInfo.token downloads to "
                   + derived
-                  + ", remove ipLookup.ipInfoPath or the token");
+                  + ", remove ipLookup.ipInfo.path or the token");
         }
-        completed.ipInfoPath(derived);
+        completed.ipInfo(ipInfo.toBuilder().path(derived).build());
       }
       return completed.build();
     }

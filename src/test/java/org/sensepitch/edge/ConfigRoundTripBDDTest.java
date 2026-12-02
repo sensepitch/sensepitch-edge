@@ -86,12 +86,13 @@ class ConfigRoundTripBDDTest {
             "process:\n"
                 + "  scratchDirectory: /var/lib/sensepitch\n"
                 + "ipLookup:\n"
-                + "  ipInfoToken:\n"
-                + "    file: /etc/sensepitch-edge/ipinfo-token\n")
+                + "  ipInfo:\n"
+                + "    token:\n"
+                + "      file: /etc/sensepitch-edge/ipinfo-token\n")
         .whenLoaded()
         .thenTheDumpContains(
             "directory: /var/lib/sensepitch/known-crawlers",
-            "ipInfoPath: /var/lib/sensepitch/ipinfo_lite.mmdb")
+            "path: /var/lib/sensepitch/ipinfo_lite.mmdb")
         .thenTheDumpLoadsAsAnEqualRecord();
   }
 

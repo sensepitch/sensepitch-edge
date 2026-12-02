@@ -18,7 +18,7 @@ import lombok.Builder;
 /// @param scratchDirectory a writable directory the edge downloads data into and refreshes it
 ///   there, see [ScratchDownloads]: the Sensepitch Known Crawlers release when
 ///   `ipLookup.knownCrawlers` is not set, into `<scratchDirectory>/known-crawlers`, and the
-///   IPinfo Lite database when [IpLookupConfig#ipInfoToken()] is set, to
+///   IPinfo Lite database when [IpInfoConfig#token()] is set, to
 ///   `<scratchDirectory>/ipinfo_lite.mmdb`. A built [ProxyConfig] has these paths set in
 ///   `ipLookup`. Defaults to [ProxyEnvironment#defaultScratchDirectory()],
 ///   `$HOME/.cache/sensepitch` if it is writable; then a failed first download of the crawler

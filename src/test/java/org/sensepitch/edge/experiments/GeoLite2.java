@@ -33,8 +33,8 @@ public class GeoLite2 {
                         System.getenv("HOME")
                             + "/proj/maxmind-geolite2/GeoLite2-Country-latest/GeoLite2-Country.mmdb")
                     .build())
-            //          .ipInfoPath( System.getenv("HOME")
-            //          + "/proj/ipinfo-lite/ipinfo_lite.mmdb")
+            //          .ipInfo(IpInfoConfig.builder().path( System.getenv("HOME")
+            //          + "/proj/ipinfo-lite/ipinfo_lite.mmdb").build())
             .build();
     traitsLookup =
         CombinedIpTraitsLookup.create(

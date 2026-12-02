@@ -81,7 +81,7 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
        `tls.hostSecrets`; HTTPS serves both certificates, and after `cmctl renew` of one the new
        certificate without restart. The DNS-01 exchange is cert-manager's, checked once against
        Let's Encrypt staging with the production provider, not on kind.
-- [ ] 13. IP database on the pods: production reads the IPinfo database (`ipLookup.ipInfoPath`).
+- [ ] 13. IP database on the pods: production reads the IPinfo database (`ipLookup.ipInfo.path`).
   - P1.
   - The edge downloads the database itself into a scratch directory (decided 2026-12-01, no
     sidecar), see

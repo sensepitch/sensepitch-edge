@@ -458,7 +458,10 @@ class ConfigReloadTest {
     Path database = dir.resolve("missing.mmdb");
     ProxyConfig withDatabase =
         CONFIG.toBuilder()
-            .ipLookup(IpLookupConfig.builder().ipInfoPath(database.toString()).build())
+            .ipLookup(
+                IpLookupConfig.builder()
+                    .ipInfo(IpInfoConfig.builder().path(database.toString()).build())
+                    .build())
             .build();
     assertThat(reload(withDatabase)).isFalse();
     assertThat(steps.proxy.referencedFiles())
@@ -485,7 +488,10 @@ class ConfigReloadTest {
     TinyMmdb.writeCountry(database, "DE");
     ProxyConfig withDatabase =
         CONFIG.toBuilder()
-            .ipLookup(IpLookupConfig.builder().ipInfoPath(database.toString()).build())
+            .ipLookup(
+                IpLookupConfig.builder()
+                    .ipInfo(IpInfoConfig.builder().path(database.toString()).build())
+                    .build())
             .build();
     assertThat(reload(withDatabase)).isTrue();
     InetAddress address = InetAddress.ofLiteral("192.0.2.1");
@@ -532,7 +538,10 @@ class ConfigReloadTest {
     Path database = dir.resolve("ipdb/ipinfo.mmdb");
     ProxyConfig withDatabase =
         CONFIG.toBuilder()
-            .ipLookup(IpLookupConfig.builder().ipInfoPath(database.toString()).build())
+            .ipLookup(
+                IpLookupConfig.builder()
+                    .ipInfo(IpInfoConfig.builder().path(database.toString()).build())
+                    .build())
             .build();
     assertThat(reload(withDatabase)).isFalse();
     Path configFile =
@@ -572,7 +581,10 @@ class ConfigReloadTest {
     TinyMmdb.writeCountry(database, "DE");
     ProxyConfig withDatabase =
         CONFIG.toBuilder()
-            .ipLookup(IpLookupConfig.builder().ipInfoPath(database.toString()).build())
+            .ipLookup(
+                IpLookupConfig.builder()
+                    .ipInfo(IpInfoConfig.builder().path(database.toString()).build())
+                    .build())
             .build();
     InetAddress address = InetAddress.getByName("192.0.2.1");
     assertThat(reload(withDatabase)).isTrue();
@@ -604,7 +616,10 @@ class ConfigReloadTest {
     TinyMmdb.writeCountry(database, "DE");
     ProxyConfig withDatabase =
         CONFIG.toBuilder()
-            .ipLookup(IpLookupConfig.builder().ipInfoPath(database.toString()).build())
+            .ipLookup(
+                IpLookupConfig.builder()
+                    .ipInfo(IpInfoConfig.builder().path(database.toString()).build())
+                    .build())
             .build();
     InetAddress address = InetAddress.getByName("192.0.2.1");
     assertThat(reload(withDatabase)).isTrue();
@@ -627,7 +642,9 @@ class ConfigReloadTest {
     ProxyMetrics metrics = new ProxyMetrics();
     var lookup =
         CombinedIpTraitsLookup.create(
-            IpLookupConfig.builder().ipInfoPath(database.toString()).build(),
+            IpLookupConfig.builder()
+                .ipInfo(IpInfoConfig.builder().path(database.toString()).build())
+                .build(),
             metrics,
             new ConfigFiles(),
             CombinedIpTraitsLookupTest.knownCrawlerIpLookup());

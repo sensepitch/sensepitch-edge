@@ -254,7 +254,10 @@ public class CombinedIpTraitsLookupTest {
     byte[] valid = Files.readAllBytes(database);
     Files.write(database, Arrays.copyOf(valid, valid.length / 2));
     ConfigFiles files = new ConfigFiles();
-    var config = IpLookupConfig.builder().ipInfoPath(database.toString()).build();
+    var config =
+        IpLookupConfig.builder()
+            .ipInfo(IpInfoConfig.builder().path(database.toString()).build())
+            .build();
     assertThatThrownBy(
             () -> CombinedIpTraitsLookup.create(config, metrics, files, knownCrawlerIpLookup()))
         .isInstanceOf(IOException.class)

@@ -39,7 +39,10 @@ class ScratchDirectoryConfigTest {
     ProxyConfig config = ProxyConfig.builder().build();
     assertThat(config.ipLookup()).isNull();
     assertThat(DOWNLOADS.sources(config, new ConfigFiles())).isEmpty();
-    IpLookupConfig databases = IpLookupConfig.builder().ipInfoPath("/data/ipinfo.mmdb").build();
+    IpLookupConfig databases =
+        IpLookupConfig.builder()
+            .ipInfo(IpInfoConfig.builder().path("/data/ipinfo.mmdb").build())
+            .build();
     assertThat(ProxyConfig.builder().ipLookup(databases).build().ipLookup()).isEqualTo(databases);
   }
 
@@ -72,11 +75,14 @@ class ScratchDirectoryConfigTest {
             .ipLookup(
                 IpLookupConfig.builder()
                     .knownCrawlers(configured)
-                    .ipInfoToken(SecretConfig.builder().file(tokenFile.toString()).build())
+                    .ipInfo(
+                        IpInfoConfig.builder()
+                            .token(SecretConfig.builder().file(tokenFile.toString()).build())
+                            .build())
                     .build())
             .build();
     assertThat(config.ipLookup().knownCrawlers()).isEqualTo(configured);
-    assertThat(config.ipLookup().ipInfoPath()).isEqualTo(SCRATCH + "/ipinfo_lite.mmdb");
+    assertThat(config.ipLookup().ipInfo().path()).isEqualTo(SCRATCH + "/ipinfo_lite.mmdb");
     ConfigFiles files = new ConfigFiles();
     assertThat(DOWNLOADS.sources(config, files))
         .containsExactly(
@@ -116,9 +122,12 @@ class ScratchDirectoryConfigTest {
             () ->
                 ProxyConfig.builder()
                     .process(disabled)
-                    .ipLookup(IpLookupConfig.builder().ipInfoToken(TOKEN).build())
+                    .ipLookup(
+                        IpLookupConfig.builder()
+                            .ipInfo(IpInfoConfig.builder().token(TOKEN).build())
+                            .build())
                     .build())
-        .hasMessageStartingWith("ipLookup.ipInfoToken needs process.scratchDirectory");
+        .hasMessageStartingWith("ipLookup.ipInfo.token needs process.scratchDirectory");
   }
 
   @Test
@@ -126,11 +135,14 @@ class ScratchDirectoryConfigTest {
     assertThatThrownBy(
             () ->
                 ProxyConfig.builder()
-                    .ipLookup(IpLookupConfig.builder().ipInfoToken(TOKEN).build())
+                    .ipLookup(
+                        IpLookupConfig.builder()
+                            .ipInfo(IpInfoConfig.builder().token(TOKEN).build())
+                            .build())
                     .build())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
-            "ipLookup.ipInfoToken needs process.scratchDirectory, the destination of the"
+            "ipLookup.ipInfo.token needs process.scratchDirectory, the destination of the"
                 + " download, and automatic downloads");
   }
 
@@ -143,14 +155,17 @@ class ScratchDirectoryConfigTest {
                     .process(scratch(SCRATCH))
                     .ipLookup(
                         IpLookupConfig.builder()
-                            .ipInfoToken(TOKEN)
-                            .ipInfoPath("/data/ipinfo.mmdb")
+                            .ipInfo(
+                                IpInfoConfig.builder()
+                                    .token(TOKEN)
+                                    .path("/data/ipinfo.mmdb")
+                                    .build())
                             .build())
                     .build())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
-            "ipLookup.ipInfoToken downloads to "
+            "ipLookup.ipInfo.token downloads to "
                 + SCRATCH
-                + "/ipinfo_lite.mmdb, remove ipLookup.ipInfoPath or the token");
+                + "/ipinfo_lite.mmdb, remove ipLookup.ipInfo.path or the token");
   }
 }

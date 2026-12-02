@@ -18,7 +18,7 @@ over as an environment variable, cannot be combined with a configuration file.
 Requirements of the maintainer, 2026-12-02:
 
 1. A secret can come from an environment variable, e.g. the IPinfo token
-   (`ipLookup.ipInfoToken`).
+   (`ipLookup.ipInfo.token`).
 2. A URL component or a whole endpoint can come from an environment variable, e.g. the host of a
    request log destination.
 3. The configuration file keeps reasonable defaults, so a variable is only needed where a
@@ -35,8 +35,9 @@ start and on every reload. Example of the proposed form:
 
 ```yaml
 ipLookup:
-  ipInfoToken:
-    value: ${IPINFO_TOKEN}
+  ipInfo:
+    token:
+      value: ${IPINFO_TOKEN}
 requestLog:
   destinations:
     - type: otlp

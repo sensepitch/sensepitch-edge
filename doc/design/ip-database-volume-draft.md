@@ -3,7 +3,7 @@
 **Draft, nothing decided.** This is the research for `TODO.md` item 13 of "Kubernetes, direct
 node ingress", "IP database on the pods". It covers how the IPinfo database that
 [`IpInfoCountryAndAsnLookup`](../../src/main/java/org/sensepitch/edge/IpInfoCountryAndAsnLookup.java)
-reads from `ipLookup.ipInfoPath` gets onto the edge pods. It also covers how a new database
+reads from `ipLookup.ipInfo.path` gets onto the edge pods. It also covers how a new database
 reaches a running edge without a restart. The reload side is in
 [`ConfigFileWatcher`](../../src/main/java/org/sensepitch/edge/ConfigFileWatcher.java),
 [`ConfigFiles`](../../src/main/java/org/sensepitch/edge/ConfigFiles.java) and

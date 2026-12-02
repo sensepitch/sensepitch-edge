@@ -130,7 +130,8 @@ class ScratchDirectoryProxyTest {
     if (withToken) {
       builder.ipLookup(
           IpLookupConfig.builder()
-              .ipInfoToken(SecretConfig.builder().value(TOKEN).build())
+              .ipInfo(
+                  IpInfoConfig.builder().token(SecretConfig.builder().value(TOKEN).build()).build())
               .build());
     }
     return builder.build();

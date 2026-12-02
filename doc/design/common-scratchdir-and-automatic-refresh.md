@@ -3,7 +3,7 @@
 The edge downloads the data it needs from outside itself: the Sensepitch Known Crawlers release,
 read by [`ReleasedListsKnownCrawlerIpLookup`](../../src/main/java/org/sensepitch/edge/ReleasedListsKnownCrawlerIpLookup.java)
 (see [known-crawlers-draft.md](known-crawlers-draft.md)), and the IPinfo Lite database
-(`ipLookup.ipInfoPath`, see [ip-database-volume-draft.md](ip-database-volume-draft.md)). This
+(`ipLookup.ipInfo.path`, see [ip-database-volume-draft.md](ip-database-volume-draft.md)). This
 document records how, and why the edge does it and not a sidecar. Written on 2026-12-01; marked
 as decided are the maintainer's choices, and the defaults taken when the work was split into steps
 on the same day, each with its reason. The downloads are built (steps 13a and 13b of `TODO.md`,
@@ -67,7 +67,7 @@ top-level key of 2026-12-01:
 ### A configured path is used as it is
 
 Decided 2026-12-01: specific files stay configurable, for data downloaded another way. A
-configured `ipLookup.knownCrawlers.directory` or `ipLookup.ipInfoPath` is read as today and not
+configured `ipLookup.knownCrawlers.directory` or `ipLookup.ipInfo.path` is read as today and not
 downloaded, also when a scratch directory is set; the operator updates it, the watcher reloads it.
 Only a source without a configured path is downloaded. Decided when splitting:
 
@@ -76,8 +76,8 @@ Only a source without a configured path is downloaded. Decided when splitting:
   `ipLookup.knownCrawlers.directory` downloads it: the one setting turns the downloads on, and
   the release needs no credentials. `ipLookup.knownCrawlers.directory` becomes optional when
   a scratch directory is set.
-- the IPinfo database to `<scratchDirectory>/ipinfo_lite.mmdb`, when a new `ipLookup.ipInfoToken`
-  (`SecretConfig`) is set and `ipLookup.ipInfoPath` is not; without a token, no IP database is
+- the IPinfo database to `<scratchDirectory>/ipinfo_lite.mmdb`, when a new `ipLookup.ipInfo.token`
+  (`SecretConfig`) is set and `ipLookup.ipInfo.path` is not; without a token, no IP database is
   downloaded, since every download needs an account.
 
 ### Every 11 hours plus up to one hour, conditional
@@ -144,13 +144,13 @@ Which downloads may be missing, as built on 2026-12-02:
 Made on 2026-12-02 while building steps 13a and 13b, for the maintainer's review:
 
 - **Paths derived into the built record.** `ProxyConfig.Builder` sets
-  `ipLookup.knownCrawlers.directory` and `ipLookup.ipInfoPath` from `process.scratchDirectory`, as
+  `ipLookup.knownCrawlers.directory` and `ipLookup.ipInfo.path` from `process.scratchDirectory`, as
   `AGENTS.md` asks of derived values: the IP lookup reads a downloaded copy like a configured
   file, and the dumped configuration loads to an equal record. Consequently a directory equal to
   the derived one counts as downloaded, also when configured by hand.
-- **A token that downloads nothing is rejected:** `ipLookup.ipInfoToken` without a scratch
-  directory or with downloads disabled, or with an `ipInfoPath` other than the derived one, so the operator does not
-  believe the database is refreshed.
+- **A token that downloads nothing is rejected:** `ipLookup.ipInfo.token` without a scratch
+  directory or with downloads disabled, or with a `path` other than the derived one, so the
+  operator does not believe the database is refreshed.
 - **The sources follow the applied configuration.** A reload may add, remove or change a source
   (e.g. a rotated token file, which is recorded and so reloads); an equal source keeps its
   schedule. A source added without a copy is downloaded before the new configuration is built,
