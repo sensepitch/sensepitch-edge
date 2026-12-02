@@ -18,6 +18,9 @@ interface DownloadSource {
   /// @return `true` if a copy exists, then the start needs no download
   boolean present();
 
+  /// The file or directory the configuration reads the copy from, for the log
+  Path destination();
+
   /// The file of the [DownloadState], in the scratch directory, outside the files the
   /// configuration reads, so writing it reloads nothing: `<scratchDirectory>/<name>` followed by
   /// [ScratchDownloads#STATE_SUFFIX]

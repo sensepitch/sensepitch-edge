@@ -55,6 +55,10 @@ class ScratchDownloadsTest {
   /// The largest value, see the class doc
   static final RandomNumberProvider LARGEST = bound -> bound - 1;
 
+  /// The smallest step of the clock, which does not take a step of `0`: it runs a download that
+  /// is due at once, e.g. of a missing copy
+  static final long MOMENT = 1;
+
   /// The delay of a refresh after a successful check, the interval plus the largest jitter
   static final long REGULAR = REFRESH_INTERVAL_MILLIS + REFRESH_JITTER_MILLIS;
 
@@ -125,11 +129,23 @@ class ScratchDownloadsTest {
 
   // the crawler release
 
-  /// At the start the tiers are downloaded, carry the release time and are read as the release
+  /// A missing release is logged as a warning and downloaded at once, in the background: the
+  /// scheduling returns before the download, which the listener reports. The tiers carry the
+  /// release time and are read as the release.
   @Test
   void missingReleaseIsDownloaded() throws IOException {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloads.refreshPeriodically(List.of(crawlers));
+    assertThat(server.requests()).as("not on the calling thread").isEmpty();
+    assertThat(warnings())
+        .containsExactly(
+            ScratchDownloads.COPY_MISSING
+                + KnownCrawlersDownload.SOURCE
+                + " in "
+                + crawlers.directory()
+                + ", downloading it automatically, not ready until it is in place");
+    time.advanceMillis(MOMENT);
+    assertThat(arrivals).containsExactly(KnownCrawlersDownload.SOURCE);
     for (String tier : TIERS) {
       Path zip = zip(tier);
       assertThat(zip).hasBinaryContent(zipsByTier.get(tier));
@@ -146,22 +162,24 @@ class ScratchDownloadsTest {
                 .allMatches(InetAddress.ofLiteral("192.0.2.64")))
         .isNotEmpty();
     assertThat(logs.messages(ScratchDownloads.class))
-        .containsExactly(ScratchDownloads.NEW_COPY + KnownCrawlersDownload.SOURCE);
-    assertThat(arrivals).as("the caller of downloadMissing builds the state itself").isEmpty();
+        .last()
+        .isEqualTo(ScratchDownloads.NEW_COPY + KnownCrawlersDownload.SOURCE);
     assertThat(gauge(ScratchDownloads.LAST_CHECK_METRIC, KnownCrawlersDownload.SOURCE))
         .isEqualTo(now());
     assertThat(gauge(ScratchDownloads.LAST_UPDATE_METRIC, KnownCrawlersDownload.SOURCE))
         .isEqualTo(now());
   }
 
-  /// A copy in place is used, a restart needs no network
+  /// A copy in place is used without a warning, a restart needs no network
   @Test
   void presentReleaseIsNotDownloadedAtTheStart() {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     server.requests().clear();
-    downloads.downloadMissing(List.of(crawlers));
+    logs.clear();
+    downloadAtStart(crawlers);
     assertThat(server.requests()).isEmpty();
+    assertThat(warnings()).isEmpty();
   }
 
   /// The refresh asks with the release time of the copy; a `304` keeps it, the next refresh
@@ -170,7 +188,7 @@ class ScratchDownloadsTest {
   @Test
   void refreshIsConditionalAndRegular() {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     double downloaded = now();
     serveRelease(_ -> FakeDownloadServer.Reply.status(304));
     server.requests().clear();
@@ -211,7 +229,7 @@ class ScratchDownloadsTest {
   @Test
   void newReleaseReplacesTheCopy() throws IOException {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     server.crawlerZip("tier1", FakeDownloadServer.Reply.ok(zipsByTier.get("tier2")));
     downloads.refreshPeriodically(List.of(crawlers));
     time.advanceMillis(REGULAR);
@@ -230,11 +248,11 @@ class ScratchDownloadsTest {
   void failedDownloadAtTheStartIsCounted() throws IOException {
     serveRelease(FakeDownloadServer.Reply::ok);
     server.crawlerZip("tier2", FakeDownloadServer.Reply.status(503));
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     assertThat(filesIn(crawlers.directory())).isEmpty();
     assertThat(server.requests()).hasSize(2);
     assertThat(failures(KnownCrawlersDownload.SOURCE)).isOne();
-    assertThat(logs.messages(ScratchDownloads.class))
+    assertThat(failureLines())
         .containsExactly(
             "Download of known_crawlers failed: sensepitch-known-crawlers-tier2.zip: HTTP status"
                 + " 503");
@@ -247,7 +265,7 @@ class ScratchDownloadsTest {
   @Test
   void failedRefreshKeepsTheWholeRelease() throws IOException {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     double downloaded = now();
     server.crawlerZip("tier1", FakeDownloadServer.Reply.ok(zipsByTier.get("tier3")));
     server.crawlerZip("tier2", FakeDownloadServer.Reply.status(503));
@@ -266,14 +284,14 @@ class ScratchDownloadsTest {
   @Test
   void brokenZipIsRejected() throws IOException {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     server.crawlerZip("tier1", FakeDownloadServer.Reply.ok("not a zip".getBytes()));
     downloads.refreshPeriodically(List.of(crawlers));
     time.advanceMillis(REGULAR);
     assertThat(zip("tier1")).hasBinaryContent(zipsByTier.get("tier1"));
     assertThat(filesIn(crawlers.directory())).hasSize(TIERS.size());
     assertThat(failures(KnownCrawlersDownload.SOURCE)).isOne();
-    assertThat(warnings())
+    assertThat(failureLines())
         .singleElement(InstanceOfAssertFactories.STRING)
         .startsWith(
             "Download of known_crawlers failed: sensepitch-known-crawlers-tier1.zip rejected:");
@@ -283,7 +301,7 @@ class ScratchDownloadsTest {
   @Test
   void failedRefreshIsRetriedThreeTimes() {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     serveRelease(_ -> FakeDownloadServer.Reply.status(500));
     server.requests().clear();
     downloads.refreshPeriodically(List.of(crawlers));
@@ -303,14 +321,14 @@ class ScratchDownloadsTest {
     assertThat(failures(KnownCrawlersDownload.SOURCE)).isEqualTo(2 + ScratchDownloads.MAX_RETRIES);
   }
 
-  /// A source whose first download failed, without a copy, is refreshed after the first retry
+  /// A source whose first download failed, without a copy, is retried after the first retry
   /// delay, not after the jitter
   @Test
   void missingReleaseIsRetriedSoon() {
-    downloads.downloadMissing(List.of(crawlers));
+    downloads.refreshPeriodically(List.of(crawlers));
+    time.advanceMillis(MOMENT);
     assertThat(failures(KnownCrawlersDownload.SOURCE)).isOne();
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.refreshPeriodically(List.of(crawlers));
     time.advanceMillis(RETRY_INITIAL_MILLIS - 1);
     assertThat(crawlers.present()).isFalse();
     time.advanceMillis(1);
@@ -322,8 +340,8 @@ class ScratchDownloadsTest {
   /// is reported to the listener, so the proxy reads it.
   @Test
   void missingReleaseIsRetriedAtTheCap() {
-    downloads.downloadMissing(List.of(crawlers));
     downloads.refreshPeriodically(List.of(crawlers));
+    time.advanceMillis(MOMENT);
     int attempts = 1;
     for (long backoff = RETRY_INITIAL_MILLIS;
         backoff < ScratchDownloads.RETRY_MAX_MILLIS;
@@ -349,7 +367,7 @@ class ScratchDownloadsTest {
   @Test
   void restartRestoresGaugesAndSchedule() throws IOException {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     double downloaded = now();
     Instant downloadedAt = time.clock().instant();
     assertThat(DownloadState.read(crawlers.stateFile()))
@@ -406,10 +424,11 @@ class ScratchDownloadsTest {
   void unwritableStateIsLogged() throws IOException {
     Files.createDirectories(crawlers.stateFile().resolve("occupied"));
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     assertThat(crawlers.present()).isTrue();
     assertThat(failures(KnownCrawlersDownload.SOURCE)).isZero();
     assertThat(warnings())
+        .filteredOn(message -> message.startsWith(ScratchDownloads.STATE_NOT_WRITTEN))
         .singleElement(InstanceOfAssertFactories.STRING)
         .startsWith(ScratchDownloads.STATE_NOT_WRITTEN + KnownCrawlersDownload.SOURCE);
   }
@@ -418,7 +437,7 @@ class ScratchDownloadsTest {
   @Test
   void reloadKeepsAnEqualSourceAndCancelsARemovedOne() throws IOException {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     // copies without a state, as placed by hand: both are refreshed first within the jitter
     Files.delete(crawlers.stateFile());
     Files.write(ipInfo.file(), database);
@@ -443,8 +462,8 @@ class ScratchDownloadsTest {
   @Test
   void otherFailureIsLoggedWithItsClass() throws IOException {
     Files.writeString(crawlers.directory(), "a file, no directory");
-    downloads.downloadMissing(List.of(crawlers));
-    assertThat(logs.messages(ScratchDownloads.class))
+    downloadAtStart(crawlers);
+    assertThat(failureLines())
         .containsExactly(
             "Download of known_crawlers failed: java.nio.file.FileAlreadyExistsException");
   }
@@ -458,20 +477,9 @@ class ScratchDownloadsTest {
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
-    downloads.downloadMissing(List.of(unreachable));
-    assertThat(logs.messages(ScratchDownloads.class))
+    downloadAtStart(unreachable);
+    assertThat(failureLines())
         .containsExactly("Download of known_crawlers failed: java.net.ConnectException");
-  }
-
-  /// An interrupt, e.g. of the starting thread, ends the downloads, keeps the interrupt status
-  /// and counts nothing
-  @Test
-  void interruptEndsTheDownloadsAtTheStart() {
-    Thread.currentThread().interrupt();
-    downloads.downloadMissing(List.of(crawlers, ipInfo));
-    assertThat(Thread.interrupted()).isTrue();
-    assertThat(failures(KnownCrawlersDownload.SOURCE)).isZero();
-    assertThat(failures(IpInfoDownload.SOURCE)).isZero();
   }
 
   /// Close interrupts a download in progress on the download thread: the thread ends while the
@@ -479,7 +487,7 @@ class ScratchDownloadsTest {
   @Test
   void closeInterruptsTheRunningDownload() throws Exception {
     serveRelease(FakeDownloadServer.Reply::ok);
-    downloads.downloadMissing(List.of(crawlers));
+    downloadAtStart(crawlers);
     CountDownLatch body = new CountDownLatch(1);
     // one byte: released after the test, the body is written at once, whether or not the
     // cancelled client still reads, so stopping the server does not wait for it
@@ -510,7 +518,7 @@ class ScratchDownloadsTest {
   @Test
   void missingDatabaseIsDownloaded() {
     server.ipInfoDatabase(TOKEN, database);
-    downloads.downloadMissing(List.of(ipInfo));
+    downloadAtStart(ipInfo);
     assertThat(ipInfo.file()).hasBinaryContent(database);
     assertThat(server.requests())
         .extracting(FakeDownloadServer.Request::path)
@@ -524,7 +532,7 @@ class ScratchDownloadsTest {
   @Test
   void refreshDownloadsOnlyAChangedDatabase() {
     server.ipInfoDatabase(TOKEN, database);
-    downloads.downloadMissing(List.of(ipInfo));
+    downloadAtStart(ipInfo);
     server.requests().clear();
     downloads.refreshPeriodically(List.of(ipInfo));
     time.advanceMillis(REGULAR);
@@ -549,7 +557,7 @@ class ScratchDownloadsTest {
   @Test
   void failedChecksumRequestDownloads() {
     server.ipInfoDatabase(TOKEN, database);
-    downloads.downloadMissing(List.of(ipInfo));
+    downloadAtStart(ipInfo);
     server.ipInfoDatabase(TOKEN, newerDatabase);
     server.reply(
         "/" + IpInfoDownload.CHECKSUMS_PATH + "?token=" + TOKEN,
@@ -565,7 +573,7 @@ class ScratchDownloadsTest {
   @Test
   void checksumWithoutHexDownloads() {
     server.ipInfoDatabase(TOKEN, database);
-    downloads.downloadMissing(List.of(ipInfo));
+    downloadAtStart(ipInfo);
     server.reply(
         "/" + IpInfoDownload.CHECKSUMS_PATH + "?token=" + TOKEN,
         FakeDownloadServer.Reply.ok("{\"checksums\": {\"sha256\": \"xyz\"}}".getBytes()));
@@ -581,14 +589,14 @@ class ScratchDownloadsTest {
   @Test
   void brokenDatabaseIsRejected() {
     server.ipInfoDatabase(TOKEN, database);
-    downloads.downloadMissing(List.of(ipInfo));
+    downloadAtStart(ipInfo);
     server.ipInfoDatabase(TOKEN, "not a database".getBytes());
     downloads.refreshPeriodically(List.of(ipInfo));
     time.advanceMillis(REGULAR);
     assertThat(ipInfo.file()).hasBinaryContent(database);
     assertThat(filesIn(scratch)).containsExactly(ipInfo.stateFile(), ipInfo.file());
     assertThat(failures(IpInfoDownload.SOURCE)).isOne();
-    assertThat(warnings())
+    assertThat(failureLines())
         .singleElement(InstanceOfAssertFactories.STRING)
         .startsWith("Download of ipinfo failed: database rejected:");
   }
@@ -597,15 +605,29 @@ class ScratchDownloadsTest {
   /// source show the token
   @Test
   void refusedDownloadDoesNotRevealTheToken() {
-    downloads.downloadMissing(List.of(ipInfo));
-    assertThat(logs.messages(ScratchDownloads.class))
-        .containsExactly("Download of ipinfo failed: HTTP status 404");
+    downloadAtStart(ipInfo);
+    assertThat(failureLines()).containsExactly("Download of ipinfo failed: HTTP status 404");
     assertThat(logs.messages()).noneMatch(message -> message.contains(TOKEN));
     assertThat(ipInfo.toString()).doesNotContain(TOKEN);
     assertThat(failures(IpInfoDownload.SOURCE)).isOne();
   }
 
   // helpers
+
+  /// The lines of failed downloads, without the warnings about missing copies
+  private List<String> failureLines() {
+    return warnings().stream().filter(message -> message.startsWith("Download of ")).toList();
+  }
+
+  /// What the start does: schedules the sources, which downloads a missing copy at once, then
+  /// cancels the schedule, so the test sets up the refreshes it is about. The listener calls are
+  /// forgotten, `missingReleaseIsDownloaded` checks them at the start.
+  private void downloadAtStart(DownloadSource... sources) {
+    downloads.refreshPeriodically(List.of(sources));
+    time.advanceMillis(MOMENT);
+    downloads.refreshPeriodically(List.of());
+    arrivals.clear();
+  }
 
   /// The downloads on the simulated clock, the listener records the new copies in [#arrivals]
   private ScratchDownloads newDownloads() {

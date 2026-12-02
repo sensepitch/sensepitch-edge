@@ -110,13 +110,14 @@ Decided when splitting, from the sources below:
 Decided when splitting, the proposals of 2026-12-01 taken as they were, the start changed by the
 maintainer on 2026-12-02:
 
-- start: a copy already in the scratch directory is used, so a restart needs no network; a
-  missing copy is downloaded before the edge serves. Every download is optional (decided
-  2026-12-02): if the first download fails, the edge starts without the data, with a warning per
-  source, and `/readyz` answers `503 Downloads incomplete: <sources>` until the active state has
-  every copy. The same holds for a reload that adds a source. Before, a failed first download
-  failed the start, as a missing configured file does, except for the crawler release in the
-  default directory;
+- start: a copy already in the scratch directory is used, so a restart needs no network. Every
+  download is optional and the start does not wait for one (decided 2026-12-02): a missing copy
+  is logged as a warning (`Copy missing: <source> in <path>, downloading it automatically`), the
+  edge starts without the data, the copy is downloaded at once on the download thread, and
+  `/readyz` answers `503 Downloads incomplete: <sources>` until the active state has every
+  copy. The same holds for a reload that adds a source. Before, the start downloaded a missing
+  copy on its own thread and listened only afterwards, and a failed first download failed the
+  start, except for the crawler release in the default directory;
 - a missing copy that arrives is read at once: the downloader tells the proxy, which reloads its
   active configuration, so this works also with the configuration from environment variables,
   which has no `ConfigFileWatcher` (decided 2026-12-02);
@@ -141,7 +142,7 @@ token, the crawler release in a configured or the default scratch directory):
 
 | No copy, first download fails | Refresh fails later |
 |---|---|
-| edge serves without the data, warning, not ready; retried after the first retry delay, then at the cap of the backoff until the copy arrives, which is read at once | active copy stays, retried |
+| edge serves without the data, warning, not ready; downloaded at once in the background, retried after the first retry delay, then at the cap of the backoff until the copy arrives, which is read at once | active copy stays, retried |
 
 ### Proposals of the implementation
 
@@ -157,24 +158,24 @@ Made on 2026-12-02 while building steps 13a and 13b, for the maintainer's review
   operator does not believe the database is refreshed.
 - **The sources follow the applied configuration.** A reload may add, remove or change a source
   (e.g. a rotated token file, which is recorded and so reloads); an equal source keeps its
-  schedule. A source added without a copy is downloaded before the new configuration is built,
-  and a failure applies it without the data, the same rule as at the start.
-- **A missing copy is downloaded on the calling thread,** the thread that starts the edge or runs
-  the reload (configuration watcher, admin endpoint), never an event loop; a lock makes it wait
-  for a download running on the download thread, so no two downloads write the same file. Only
-  the refreshes run on the download thread. Handing the start's download to the download thread
-  and waiting for it would add a future and its unreachable error paths and change nothing.
-- **The state decides what is missing, not the download.** `downloadMissing` only downloads,
-  counting and logging a failure; `Proxy` then passes the sources without a copy to
-  `EdgeState.build`, which leaves their data out and records them for the readiness. A
+  schedule. A source added without a copy is applied without the data and downloaded in the
+  background, the same rule as at the start.
+- **Every download runs on the download thread,** also that of a missing copy, so neither the
+  start nor a reload (configuration watcher, admin endpoint) waits for the network, and no lock
+  is needed between two downloading threads. Before 2026-12-02 a missing copy was downloaded on
+  the calling thread, which delayed the listening by the seconds of the downloads (seen on a
+  host with an empty scratch directory: 4 s) and held the proxy's lock during a reload.
+- **The state decides what is missing, not the download.** `Proxy` passes the sources without a
+  copy to `EdgeState.build`, which leaves their data out and records them for the readiness. A
   downloaded copy is "a source of `ScratchDownloads.sources`", the rule that decides what is
-  downloaded, so the special case of the default directory is gone.
+  downloaded, so the special case of the default directory is gone. The warning comes from
+  `ScratchDownloads` when it schedules the download, once per source, not from each state
+  build.
 - **A missing copy keeps retrying at the cap of the backoff,** once an hour, not after three
   retries at the regular interval: the edge is not ready without it. That is at most about 24
   attempts a day; a refused IPinfo request is assumed not to count toward its cap, not verified.
 - **The proxy reloads itself when a missing copy arrives,** through a listener of
-  `ScratchDownloads` called on the download thread after the download lock is released
-  (`Proxy.reload` holds the proxy's lock and may wait for the download lock). With a
+  `ScratchDownloads` called on the download thread with no lock of its own held. With a
   configuration file the watcher reloads too, a second reload without changes.
 - **Each request with its complete response is bounded by 10 minutes**
   (`ScratchDownloads.DOWNLOAD_TIMEOUT`): the timeout of the JDK `HttpRequest` ends with the
@@ -282,9 +283,9 @@ every six hours; "The CDN may serve the previous release until its short cache t
   arrives is read at once.
 - `/readyz` gates the traffic only with `admin` configured; without it the edge serves without
   the missing data and nothing waits for it.
-- A shutdown waits for a running reload, see `Proxy`, also for the download of a source the
-  reload added, at most `ScratchDownloads.DOWNLOAD_TIMEOUT`. The refreshes on the download thread
-  do not delay it, the shutdown interrupts them.
+- Right after a first start with an empty scratch directory the edge serves for a few seconds
+  without the data; with `admin` it is not ready during that time. A shutdown is not delayed by
+  a download, it interrupts it.
 - Several instances behind one NAT address share IPinfo's download limit.
 
 - The IPinfo checksum URL for Lite is inferred and untested, CI has no IPinfo token; the first

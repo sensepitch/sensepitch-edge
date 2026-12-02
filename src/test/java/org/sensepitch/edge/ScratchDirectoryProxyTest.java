@@ -16,15 +16,16 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 
 /// The scratch directory in the [Proxy]: the copies in it are read like configured files, and a
-/// copy missing after a failed download leaves the edge serving without it and not ready, until
-/// it arrives. The downloads themselves, at the start, on a reload and as refreshes, are tested
-/// in `ScratchDownloadsTest` against a server on loopback.
+/// missing copy leaves the edge serving without it and not ready, until it arrives. The downloads
+/// themselves, at the start, on a reload and as refreshes, are tested in `ScratchDownloadsTest`
+/// against a server on loopback.
 ///
-/// Nothing here reaches the network: either the copies are in place, or the download fails before
-/// its first request, because the scratch directory cannot be written; that needs a user file
-/// permissions apply to, not root, as in `ProxyEnvironmentTest`. The proxies
-/// schedule refreshes, a missing copy after the first retry delay, at least 30 seconds, one in
-/// place after a random delay of up to an hour; the test closes the proxy before.
+/// Nothing here reaches the network: either the copies are in place, or the download, which a
+/// missing copy starts at once in the background, fails before its first request, because the
+/// scratch directory cannot be written; that needs a user file permissions apply to, not root, as
+/// in `ProxyEnvironmentTest`. The test waits for that failure before it makes the directory
+/// writable. The retry comes after at least 30 seconds, a refresh of a copy in place after a
+/// random delay of up to an hour; the test closes the proxy before.
 ///
 /// @author Jens Wilke
 class ScratchDirectoryProxyTest {
@@ -78,27 +79,27 @@ class ScratchDirectoryProxyTest {
             IpInfoDownload.file(scratch).toAbsolutePath());
   }
 
-  /// Failed downloads are logged by the downloader; the edge starts without the data, with a
-  /// warning per source, and is not ready. Once the copies arrive, the downloader tells the proxy,
-  /// which reloads its active configuration, also without a watcher, and is ready.
+  /// Missing copies do not delay the start: the edge starts without the data, warns per source
+  /// that it downloads it, and is not ready. The downloads run in the background and fail here.
+  /// Once the copies arrive, the downloader tells the proxy, which reloads its active
+  /// configuration, also without a watcher, and is ready.
   @Test
-  void failedDownloadStartsNotReady() throws Exception {
+  void missingCopiesStartNotReady() throws Exception {
     makeScratchReadOnly();
     proxy = new Proxy(config(true), new RequestLogCapture(), ScratchDirectoryConfigTest.NO_DEFAULT);
     assertThat(logs.messages(ScratchDownloads.class))
-        .filteredOn(message -> message.startsWith("Download of"))
-        .containsExactly(
-            "Download of known_crawlers failed: java.nio.file.AccessDeniedException",
-            "Download of ipinfo failed: java.nio.file.AccessDeniedException");
+        .filteredOn(message -> message.startsWith(ScratchDownloads.COPY_MISSING))
+        .hasSize(2);
     assertThat(proxy.missingDownloads())
         .containsExactlyInAnyOrder(KnownCrawlersDownload.SOURCE, IpInfoDownload.SOURCE);
-    assertThat(logs.messages(EdgeState.class))
-        .contains(
-            KnownCrawlersDownload.SOURCE + EdgeState.NOT_DOWNLOADED_WARNING,
-            IpInfoDownload.SOURCE + EdgeState.NOT_DOWNLOADED_WARNING);
     assertThat(proxy.state().ipTraitsLookup().lookup(CRAWLER).crawler()).isNull();
     assertThat(proxy.state().ipTraitsLookup().lookup(BELGIAN).isoCountry()).isNull();
     assertThat(proxy.referencedFiles()).containsKey(IpInfoDownload.file(scratch).toAbsolutePath());
+    // before the scratch directory is writable, so the first attempts never reach the network;
+    // the retries come after a minute at the earliest, after the test
+    TestingParameters.await(
+        "both downloads failed",
+        () -> failures(KnownCrawlersDownload.SOURCE) >= 1 && failures(IpInfoDownload.SOURCE) >= 1);
 
     makeScratchWritable();
     placeRelease();
@@ -114,6 +115,13 @@ class ScratchDirectoryProxyTest {
     EdgeState complete = proxy.state();
     proxy.downloadArrived(sourceNamed(KnownCrawlersDownload.SOURCE));
     assertThat(proxy.state()).isSameAs(complete);
+  }
+
+  /// The failed downloads of a source, counted on the download thread
+  private double failures(String source) {
+    return new ScrapedMetrics(proxy.metricsRegistry().scrape())
+        .counter(ScratchDownloads.FAILURES_METRIC, ScratchDownloads.SOURCE_LABEL, source)
+        .getValue();
   }
 
   /// The source of the test configuration with the name

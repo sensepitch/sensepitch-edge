@@ -291,7 +291,6 @@ public class Proxy implements ProxyContext {
     EdgeState initial;
     try {
       sources = downloads.sources(config, files);
-      downloads.downloadMissing(sources);
       initial = EdgeState.build(this, config, null, files, missing(sources));
     } catch (RuntimeException e) {
       downloads.close();
@@ -324,9 +323,9 @@ public class Proxy implements ProxyContext {
   /// unchanged request log destinations are kept. Changes of settings that
   /// need a restart are logged as a warning and ignored. Requests on keep-alive connections use
   /// the new configuration from their next request on. A download of the scratch directory without
-  /// a copy, e.g. after `ipLookup.ipInfo.token` was added, runs first; if it fails, the
-  /// configuration is applied without the data and the edge is not ready until it arrives, see
-  /// [#missingDownloads()].
+  /// a copy, e.g. after `ipLookup.ipInfo.token` was added, does not delay the reload: the
+  /// configuration is applied without the data, the copy is downloaded in the background, and the
+  /// edge is not ready until it arrives, see [#missingDownloads()].
   ///
   /// A reload and the start of the shutdown run one at a time: a shutdown waits for a running
   /// reload, a reload after the shutdown started is rejected.
@@ -349,7 +348,6 @@ public class Proxy implements ProxyContext {
         warnAboutRestartOnlyChanges(newConfig);
         newConfig.checkShutdownBudget();
         sources = downloads.sources(newConfig, files);
-        downloads.downloadMissing(sources);
         next = EdgeState.build(this, newConfig, current, files, missing(sources));
         // last, nothing can fail after it, so the destinations it created are always applied
         requestLog = requestLogDestinations.prepare(newConfig.requestLog(), files);
@@ -415,8 +413,8 @@ public class Proxy implements ProxyContext {
     return state.missingDownloads();
   }
 
-  /// The names of the sources without a copy, for [EdgeState#build], after their download was
-  /// tried
+  /// The names of the sources without a copy, for [EdgeState#build]; [ScratchDownloads] downloads
+  /// them in the background once the state is active
   private static Set<String> missing(List<DownloadSource> sources) {
     return sources.stream()
         .filter(source -> !source.present())

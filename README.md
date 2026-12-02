@@ -726,12 +726,14 @@ ipLookup:
   data is licensed CC BY-SA 4.0, credit IPinfo as the source.
 - A configured `ipLookup.knownCrawlers.directory` or `ipLookup.ipInfo.path` is read as before and
   not downloaded, for data downloaded another way.
-- At the start a copy in the scratch directory is used, so a restart needs no network; a missing
-  copy is downloaded before the edge serves. If that fails, the edge starts without the data
-  (crawlers detected by their `User-Agent` only, no country and ASN from IPinfo), logs a warning
-  per source, and `/readyz` answers `503 Downloads incomplete: <sources>`. It retries within a
-  minute, then up to once an hour, and reads the copy as soon as it arrives, also with the
-  configuration from environment variables. A reload that adds a source does the same.
+- At the start a copy in the scratch directory is used, so a restart needs no network. The
+  start does not wait for a download: a missing copy is logged as a warning
+  (`Copy missing: ipinfo in …, downloading it automatically`), the edge starts without the data
+  (crawlers detected by their `User-Agent` only, no country and ASN from IPinfo), and `/readyz`
+  answers `503 Downloads incomplete: <sources>` while the copy is downloaded in the background.
+  A failed download is retried within a minute, then up to once an hour. The copy is read as
+  soon as it arrives, also with the configuration from environment variables. A reload that adds
+  a source does the same.
 - The copies are refreshed on a thread of their own, every 11 hours plus up to one hour after
   the last successful check. The times of the last check and the last update of each source are
   kept in `<scratchDirectory>/<source>.state.json`, so a restart keeps the schedule and the
@@ -759,10 +761,11 @@ so the lists admitted by `detectCrawler` bypass the protection; it needs egress 
 image has no writable home, and the chart mounts the root file system read-only, so neither
 downloads without a configured `process.scratchDirectory`.
 
-Upgrading: since 2026-12-02 a failed first download no longer stops the start or rejects a
-reload, also for the IPinfo database and a configured `process.scratchDirectory`. The edge serves
-without the data, and with `admin` configured `/readyz` answers `503` until every download is in
-place, so a deployment that probes it routes no traffic to the edge before.
+Upgrading: since 2026-12-02 the start and a reload no longer wait for a download, and a failed
+first download no longer stops the start or rejects a reload, also for the IPinfo database and a
+configured `process.scratchDirectory`. The edge serves without the data, and with `admin`
+configured `/readyz` answers `503` until every download is in place, so a deployment that probes
+it routes no traffic to the edge before.
 
 
 ## Headers sent to the upstream

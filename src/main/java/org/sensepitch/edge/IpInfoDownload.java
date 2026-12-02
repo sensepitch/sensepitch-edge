@@ -83,6 +83,11 @@ record IpInfoDownload(Path file, String token, URI baseUri) implements DownloadS
   }
 
   @Override
+  public Path destination() {
+    return file;
+  }
+
+  @Override
   public Path stateFile() {
     return file.resolveSibling(SOURCE + ScratchDownloads.STATE_SUFFIX);
   }

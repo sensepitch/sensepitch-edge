@@ -76,6 +76,11 @@ record KnownCrawlersDownload(Path directory, URI baseUri) implements DownloadSou
   }
 
   @Override
+  public Path destination() {
+    return directory;
+  }
+
+  @Override
   public Path stateFile() {
     return directory.resolveSibling(SOURCE + ScratchDownloads.STATE_SUFFIX);
   }

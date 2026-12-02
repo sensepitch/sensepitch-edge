@@ -26,10 +26,10 @@ import java.util.stream.Stream;
 /// Crawlers release, [KnownCrawlersDownload], when `ipLookup.knownCrawlers` is not configured,
 /// and the IPinfo Lite database, [IpInfoDownload], with `ipLookup.ipInfo.token`.
 ///
-/// - Start and reload: a source without a copy is downloaded before the configuration is built,
-///   see [#downloadMissing(List)], on the calling thread. If that fails, the configuration is
-///   built without the data and the edge is not ready until the copy arrives, see [EdgeState];
-///   the refresh retries it soon. A copy in place is used, so a restart needs no network.
+/// - Start and reload: nothing is downloaded on the calling thread, so the start does not wait. A
+///   source without a copy is logged as a warning and downloaded at once on the download thread;
+///   the configuration is built without the data and the edge is not ready until the copy
+///   arrives, see [EdgeState]. A copy in place is used, so a restart needs no network.
 /// - Refresh: once the configuration is active, [#refreshPeriodically(List)] schedules each source
 ///   on the download thread, every 11 hours ([#REFRESH_INTERVAL_MILLIS]) plus a random delay of
 ///   up to one hour ([#REFRESH_JITTER_MILLIS]) after the last successful check, so the instances
@@ -52,8 +52,7 @@ import java.util.stream.Stream;
 ///
 /// A new copy is renamed into place; [ConfigFileWatcher] notices it and reloads, and the listener
 /// of the proxy reloads when the active configuration lacked the copy, also without a watcher.
-/// Downloads run one at a time, a download on the calling thread waits for one on the download
-/// thread.
+/// Downloads run one at a time, all on the download thread.
 ///
 /// @author Jens Wilke
 public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable {
@@ -82,6 +81,9 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
 
   /// Logged with the source when a new copy was renamed into place
   static final String NEW_COPY = "New copy downloaded: ";
+
+  /// Logged with the source and its destination when it has no copy and is downloaded at once
+  static final String COPY_MISSING = "Copy missing: ";
 
   /// Logged with the source when the copy in place is current
   static final String COPY_CURRENT = "Copy is current: ";
@@ -135,10 +137,6 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
           .labelNames(SOURCE_LABEL)
           .build();
 
-  /// Held during a download, so the calling thread of [#downloadMissing] and the download thread
-  /// never write the same file at the same time
-  private final Object downloadLock = new Object();
-
   private final Object lock = new Object();
 
   // guarded by lock
@@ -168,8 +166,7 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
   /// @param clock the time stamps of the gauges and the [DownloadState], the clock of `scheduler`
   ///   in tests
   /// @param newCopyListener called on the download thread after a refresh renamed a new copy into
-  ///   place, without a lock of this class held, so the proxy can read a copy it lacks; not by
-  ///   [#downloadMissing], whose caller builds the configuration afterwards
+  ///   place, without a lock of this class held, so the proxy can read a copy it lacks
   ScratchDownloads(
       ScheduledExecutorService scheduler,
       RandomNumberProvider random,
@@ -211,28 +208,9 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
         .toList();
   }
 
-  /// Downloads each source without a copy, before the configuration that reads it is built. A
-  /// failure is counted and logged only: whether the edge can do without the copy is decided
-  /// where the configuration reads it, see [EdgeState]. An interrupt ends the downloads and
-  /// leaves the interrupt status set.
-  void downloadMissing(List<DownloadSource> sources) {
-    for (DownloadSource source : sources) {
-      if (!source.present()) {
-        try {
-          download(source);
-        } catch (IOException | RuntimeException e) {
-          countFailure(source, e);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-          return;
-        }
-      }
-    }
-  }
-
-  /// Schedules the refreshes of the active configuration's sources: a new source first after
-  /// the jitter, or after the first retry delay if it has no copy, because its first download
-  /// failed; an equal one keeps its schedule, the others are cancelled
+  /// Schedules the refreshes of the active configuration's sources: a new source after the stored
+  /// check or within the jitter, see [DownloadState], or at once if it has no copy; an equal one
+  /// keeps its schedule, the others are cancelled
   void refreshPeriodically(List<DownloadSource> sources) {
     synchronized (lock) {
       // a series per configured source from its start, so a rate over the counter sees the first
@@ -255,13 +233,19 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
   }
 
   /// Schedules the first refresh of a new source and logs when it comes, a helper of
-  /// [#refreshPeriodically], so the log shows that a source is refreshed at all
+  /// [#refreshPeriodically], so the log shows that a source is refreshed at all. A missing copy
+  /// is logged as a warning, the edge serves without it, and downloaded at once.
   private ScheduledFuture<?> scheduleFirstRefresh(DownloadSource source) {
-    boolean present = source.present();
-    long delayMillis =
-        present
-            ? restoreState(source) + random.random(REFRESH_JITTER_MILLIS + 1)
-            : retryBackoff.delayMillis(0, 0);
+    if (!source.present()) {
+      LOG.warn(
+          COPY_MISSING
+              + source.name()
+              + " in "
+              + source.destination()
+              + ", downloading it automatically, not ready until it is in place");
+      return scheduleRefresh(source, 0, 0);
+    }
+    long delayMillis = restoreState(source) + random.random(REFRESH_JITTER_MILLIS + 1);
     LOG.info(
         REFRESH_SCHEDULED
             + source.name()
@@ -271,7 +255,7 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
             + Duration.ofMillis(REFRESH_INTERVAL_MILLIS)
             + " plus up to "
             + Duration.ofMillis(REFRESH_JITTER_MILLIS));
-    return scheduleRefresh(source, delayMillis, present ? 0 : 1);
+    return scheduleRefresh(source, delayMillis, 0);
   }
 
   /// Sets the gauges from the [DownloadState] of a source with a copy, so they survive a restart,
@@ -350,8 +334,6 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
       return;
     }
     scheduleNext(source, regularDelayMillis(), 0);
-    // outside the download lock: the listener may reload, which holds the lock of the proxy and
-    // may wait for the download lock in downloadMissing
     if (updated) {
       newCopyListener.accept(source);
     }
@@ -374,28 +356,26 @@ public final class ScratchDownloads implements HasMultipleMetrics, AutoCloseable
     return REFRESH_INTERVAL_MILLIS + random.random(REFRESH_JITTER_MILLIS + 1);
   }
 
-  /// Downloads one source, one download at a time, see [#downloadLock], and records the success
-  /// in the log, the gauges and the [DownloadState]
+  /// Downloads one source, on the download thread, so one at a time, and records the success in
+  /// the log, the gauges and the [DownloadState]
   ///
   /// @return `true` if a new copy was renamed into place
   private boolean download(DownloadSource source) throws IOException, InterruptedException {
-    synchronized (downloadLock) {
-      boolean updated = source.refresh(new DownloadClient(client(), timeout));
-      Instant now = clock.instant();
-      lastCheck.labelValues(source.name()).set(seconds(now));
-      if (updated) {
-        lastUpdate.labelValues(source.name()).set(seconds(now));
-        LOG.info(NEW_COPY + source.name());
-      } else {
-        LOG.log(
-            LogInfo.builder()
-                .level(System.Logger.Level.DEBUG)
-                .message(COPY_CURRENT + source.name())
-                .build());
-      }
-      writeState(source, now, updated);
-      return updated;
+    boolean updated = source.refresh(new DownloadClient(client(), timeout));
+    Instant now = clock.instant();
+    lastCheck.labelValues(source.name()).set(seconds(now));
+    if (updated) {
+      lastUpdate.labelValues(source.name()).set(seconds(now));
+      LOG.info(NEW_COPY + source.name());
+    } else {
+      LOG.log(
+          LogInfo.builder()
+              .level(System.Logger.Level.DEBUG)
+              .message(COPY_CURRENT + source.name())
+              .build());
     }
+    writeState(source, now, updated);
+    return updated;
   }
 
   /// Stores the times of a successful attempt, for [#restoreState] after a restart, a helper of

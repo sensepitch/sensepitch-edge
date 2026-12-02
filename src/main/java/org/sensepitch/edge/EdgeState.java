@@ -45,11 +45,6 @@ record EdgeState(
       "ipLookup.knownCrawlers is not configured, crawlers are detected by their User-Agent only,"
           + " not by their IP address";
 
-  /// Logged after the name of a [DownloadSource] whose copy is missing, see [#buildIpTraitsLookup]
-  static final String NOT_DOWNLOADED_WARNING =
-      " is not downloaded yet, the edge serves without it and is not ready until a download"
-          + " succeeds";
-
   /// Length of the config id in hex characters, 64 bits
   static final int CONFIG_ID_LENGTH = 16;
 
@@ -137,7 +132,8 @@ record EdgeState(
   /// logged as a warning when it starts, not again on a reload whose `previous` has no lists
   /// either.
   ///
-  /// A downloaded copy that is missing is left out with a warning, see [#build].
+  /// A downloaded copy that is missing is left out, see [#build]; [ScratchDownloads] warns about
+  /// it and downloads it.
   ///
   /// @param previous the lookup of the active state, [IpTraitsLookup#NONE] at startup
   /// @param missingDownloads see [#build]
@@ -165,8 +161,8 @@ record EdgeState(
         knownCrawlerIpLookup = KnownCrawlerIpLookup.EMPTY;
       }
       if (missingDownloads.contains(IpInfoDownload.SOURCE)) {
-        LOG.warn(IpInfoDownload.SOURCE + NOT_DOWNLOADED_WARNING);
-        // recorded, so the database renamed into place later reloads
+        // logged by ScratchDownloads, which downloads it; recorded, so the database renamed into
+        // place later reloads
         files.recordOptional(Path.of(cfg.ipInfo().path()));
         cfg = cfg.toBuilder().ipInfo(null).build();
       }
@@ -178,7 +174,7 @@ record EdgeState(
 
   /// Reads the configured known crawler lists for [#buildIpTraitsLookup] and counts a failure.
   /// A downloaded release may be missing, its first download failed, see [ScratchDownloads]:
-  /// then no address is a crawler, which is logged as a warning.
+  /// then no address is a crawler until it arrives.
   private static KnownCrawlerIpLookup readKnownCrawlers(
       KnownCrawlersConfig cfg,
       Set<String> missingDownloads,
@@ -187,8 +183,8 @@ record EdgeState(
       throws IOException {
     try {
       if (missingDownloads.contains(KnownCrawlersDownload.SOURCE)) {
-        LOG.warn(KnownCrawlersDownload.SOURCE + NOT_DOWNLOADED_WARNING);
-        // the listing is recorded, so the zips renamed into place later reload
+        // logged by ScratchDownloads, which downloads it; the listing is recorded, so the zips
+        // renamed into place later reload
         return ReleasedListsKnownCrawlerIpLookup.readDownloaded(Path.of(cfg.directory()), files);
       }
       return ReleasedListsKnownCrawlerIpLookup.read(cfg, files);
