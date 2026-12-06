@@ -168,6 +168,14 @@ missed those lines, which dropped the line ratio of a full gate under the floor 
 the worker can drop the registration, and waits for that; 12 of 12 loaded runs covered it
 (2026-11-29).
 
+The check of the next level after registering the ancestor of a missing directory
+(`watchDirectoryOrAncestor`) guards a directory created between the walk and the registration, a
+race of microseconds. No test aimed at it; the full gate reached it by chance. In the flaky test
+hunt of 2026-12-05 (run 47567210831, hosted runner, 5 runs at a time) 8 of 25 runs missed its one
+branch, which dropped the branch ratio under the floor; the watcher and reload tests alone never
+covered it in 11 local runs with all cores busy. The package-private `isDirectory` seam now lets
+`directoryCreatedWhileItsAncestorIsRegisteredIsWatched` create the directory at that moment.
+
 ### Serenity: reporting is off, step objects are plain
 
 Serenity is used for the step chains of the `*BDDTest` classes. Its reporting is not used by the

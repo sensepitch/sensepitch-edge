@@ -25,6 +25,11 @@ links to, not here.
     nightly run uploads `nightly-test-reports` (kept 7 days). An excessive test that fails is load
     sensitive or a real regression of allocation or timing.
   - See flaky-tests.yml how to get the test result via GitHub CLI
+  - The flaky test summary also lists the covered lines and branches of every run. If they
+    differ between runs, a test path depends on timing: compare the `jacoco.csv` of the runs in
+    the artifact to find the class, and add a test that covers the missed part
+    deterministically (see the `ConfigFileWatcher` case in `doc/design/test-speed.md`). The
+    floor's gap of 3 lines and branches hides such a variation from the gate.
   - Act only on what the workflows reported on the recent run; a failure seen once in a local
     or agent build is not added here. The general remedies are in "Fast tests without
     flakiness" above.

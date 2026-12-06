@@ -518,13 +518,13 @@
             </goals>
           </execution>
           <execution>
-            <!-- coverage floor: the measured coverage of ./mvnw verify minus a small safety gap of
-                 a few lines and branches, set again after every change that raises it. The gap
-                 absorbs a test path that depends on timing or on the host until it is fixed at the
-                 cause, see doc/design/test-speed.md; a larger drop still fails. 2026-11-28: lines
-                 6758 of 6780 (0.99675), branches 2765 of 2870 (0.96341); the floor allows about 5
-                 lines and 4 branches less. Without a gap, one branch of a race (DiagnosticLogSink
-                 FirstOccurrences, since fixed) failed CI on main -->
+            <!-- coverage floor: the measured coverage of ./mvnw verify minus 3 lines and 3
+                 branches, rounded down to 4 decimals, set again after every change that raises
+                 it. The gap absorbs a test path that depends on timing or on the host until it is
+                 fixed at the cause, see doc/design/test-speed.md; a larger drop still fails.
+                 2026-12-06: lines 8211 of 8230, branches 3397 of 3493; floor 8208 lines (0.9973),
+                 3394 branches (0.9716). Without a gap, one branch of a race (ConfigFileWatcher,
+                 since fixed) failed 8 of 25 runs of the flaky test hunt -->
             <id>jacoco-check</id>
             <phase>verify</phase>
             <goals>
@@ -538,12 +538,12 @@
                     <limit>
                       <counter>LINE</counter>
                       <value>COVEREDRATIO</value>
-                      <minimum>0.9971</minimum>
+                      <minimum>0.9973</minimum>
                     </limit>
                     <limit>
                       <counter>BRANCH</counter>
                       <value>COVEREDRATIO</value>
-                      <minimum>0.9725</minimum>
+                      <minimum>0.9716</minimum>
                     </limit>
                   </limits>
                 </rule>

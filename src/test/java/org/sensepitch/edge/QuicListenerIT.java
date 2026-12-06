@@ -568,6 +568,7 @@ class QuicListenerIT {
     config =
         ProxyConfig.builder()
             .listen(listen.apply(listenBuilder).build())
+            .metrics(ProxyConstructBDDTest.NO_METRICS)
             .ipLookup(
                 IpLookupConfig.builder()
                     .geoIp2(

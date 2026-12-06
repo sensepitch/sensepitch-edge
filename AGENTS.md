@@ -59,7 +59,7 @@ Sensepitch Edge is a low-latency, public-facing reverse proxy on Java 25 and Net
 - `./mvnw verify` requires Node.js 22 or newer on `PATH` for the challenge JavaScript integration test.
 - `./mvnw verify` runs the whole gate: tests, `spotless:check`, the Javadoc build, and the JaCoCo
   coverage floor (`jacoco-check` in `pom.xml`, unit and integration tests combined). The floor is
-  the measured coverage of `./mvnw verify` minus a small safety gap of a few lines and branches:
+  the measured coverage of `./mvnw verify` minus a safety gap of 3 lines and 3 branches:
   set it again after every change that raises the coverage. The gap absorbs a test whose path
   depends on timing or on the host; such a test is a defect, found by comparing the coverage of
   repeated runs, see `doc/design/test-speed.md`, and fixed at the cause. The generic request log posting is held at 100% line and branch

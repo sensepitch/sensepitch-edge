@@ -329,7 +329,7 @@ public class ConfigFileWatcher implements AutoCloseable {
     Path directory = directoryOf(referenced);
     Path candidate = directory;
     // an absolute path, its root is a directory and ends the walk
-    while (!Files.isDirectory(candidate)) {
+    while (!isDirectory(candidate)) {
       candidate = candidate.getParent();
     }
     while (true) {
@@ -347,7 +347,7 @@ public class ConfigFileWatcher implements AutoCloseable {
         return candidate;
       }
       Path next = directory.getRoot().resolve(directory.subpath(0, candidate.getNameCount() + 1));
-      if (!Files.isDirectory(next)) {
+      if (!isDirectory(next)) {
         if (loggedDirectories.add(directory)) {
           LOG.info(
               "Directory of referenced file "
@@ -360,6 +360,13 @@ public class ConfigFileWatcher implements AutoCloseable {
       }
       candidate = next;
     }
+  }
+
+  /// The existence check of the walk in [#watchDirectoryOrAncestor(Path)]. Overridden in tests
+  /// to create a directory between this check and the registration of its ancestor, the race
+  /// the check of the next level guards, which a test cannot hit reliably otherwise.
+  boolean isDirectory(Path directory) {
+    return Files.isDirectory(directory);
   }
 
   /// Registers `directory`, replacing an older key of it.

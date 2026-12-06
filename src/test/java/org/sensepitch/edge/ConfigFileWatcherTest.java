@@ -637,6 +637,38 @@ class ConfigFileWatcherTest {
         .containsExactlyInAnyOrder(file.getParent(), host.toAbsolutePath());
   }
 
+  /// A missing directory created after the walk found its ancestor, before the ancestor is
+  /// registered: that registration sees no event for it, so the next level is checked right
+  /// after and the directory itself is watched. The seam creates the directory at that moment;
+  /// before, only a race in the full gate reached this step, in 17 of 25 loaded runs.
+  @Test
+  void directoryCreatedWhileItsAncestorIsRegisteredIsWatched() throws Exception {
+    Path file = Files.writeString(dir.resolve("config.yaml"), complete("a: 1\n"));
+    Path certs = Files.createDirectory(dir.resolve("certs"));
+    Path host = certs.resolve("host");
+    Path secret = host.resolve("secret.txt");
+    activeWatcher =
+        new ConfigFileWatcher(file) {
+          @Override
+          boolean isDirectory(Path directory) {
+            if (directory.equals(host.toAbsolutePath()) && !Files.exists(host)) {
+              try {
+                Files.createDirectory(host);
+              } catch (IOException e) {
+                throw new UncheckedIOException(e);
+              }
+              return false;
+            }
+            return super.isDirectory(directory);
+          }
+        };
+    activeWatcher.start(this::load, () -> Map.of(secret, ConfigFiles.Fingerprint.ABSENT));
+    assertThat(activeWatcher.watchedDirectories())
+        .containsExactlyInAnyOrder(dir.toAbsolutePath(), host.toAbsolutePath());
+    assertThat(logs.messages(ConfigFileWatcher.class))
+        .noneMatch(m -> m.contains(" does not exist, watching "));
+  }
+
   /// The directory and its file appear in one step, renamed into place like a prepared directory
   @Test
   void directoryRenamedIntoPlaceRetriesTheReload() throws Exception {
