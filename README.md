@@ -330,6 +330,14 @@ A high ratio of `challenge_sent` to `answer_accepted` is normal under bot traffi
 `answer_rejected` hint at clients trying to forge answers. Requests for the challenge's scripts and
 styles are not counted.
 
+### `sensepitch_challenge_delay_seconds{ingress="...",file="..."}`
+
+Histogram of the time from sending the challenge page to the request of its stylesheet
+(`file="style.css"`, about one round trip of a new client) or its script (`file="script.js"`,
+plus the time the browser takes to parse the page). Measured from the issue time of the challenge
+in the browser's `sensepitch-ch` cookie, so it needs the clocks of the nodes in sync; a negative
+delay is not observed, the request log shows it in `sensepitch.protection.challenge_delay_ms`.
+
 ### `sensepitch_crawler_requests_total{ingress="...",vendor="...",tier="...",tag="...",admitted="..."}`
 
 Requests from a known crawler address (see [Crawler IP lists](#crawler-ip-lists)) that reach the
@@ -1507,6 +1515,7 @@ Attributes without a semantic convention:
 | `sensepitch.request.fingerprint.sp1` | fingerprint of the request headers, version 1, if enabled, see [Fingerprinting](#fingerprinting) |
 | `sensepitch.protection.admission_token` | admission token of the protection: of a valid admission cookie, or the token issued for an accepted challenge answer |
 | `sensepitch.protection.admission_original_token`, `sensepitch.protection.admission_revisits` | the original admission token and number of expired admissions from verified `admission0` history, or the values issued with the response. Present in JSON and OTLP logs when history is available |
+| `sensepitch.protection.challenge_delay_ms` | on the request of the challenge page's stylesheet or script: milliseconds from issuing the challenge in the browser's `sensepitch-ch` cookie to receiving the request, about one round trip for the stylesheet, plus the parse time of the page for the script. Negative if another node with a clock ahead issued the challenge. Absent without a valid challenge cookie, see `sensepitch_challenge_delay_seconds` |
 | `sensepitch.traffic.type` | `human`, `bot` or `unknown`, see the `Sp-Traffic-Type` header |
 | `sensepitch.protection.bypass` | reason the protection was bypassed: `config-ip-match`, `config-uri-match` (a configured `bypass.remotes` or `bypass.uris`), `crawler-agent-match`, `crawler-fragment-agent-match`, `crawler-ip-match` (admitted IP list with a User-Agent, including a listed agent) |
 | `sensepitch.request.cookie_present` | whether a cookie header was sent, not its content |

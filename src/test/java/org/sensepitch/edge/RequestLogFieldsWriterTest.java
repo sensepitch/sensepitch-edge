@@ -204,6 +204,7 @@ class RequestLogFieldsWriterTest {
     info.request().headers().set(Deflector.ADMISSION_TOKEN_HEADER, "token");
     info.request().headers().set(Deflector.ADMISSION_ORIGINAL_TOKEN_HEADER, "original");
     info.request().headers().set(Deflector.ADMISSION_REVISITS_HEADER, "2");
+    info.request().headers().set(Deflector.CHALLENGE_DELAY_HEADER, "42");
     info.request().headers().set(BypassCheck.HEADER, "uri");
     info.request().headers().set(Deflector.TRAFFIC_TYPE_HEADER, "human");
     info.request().headers().set(HttpHeaderNames.COOKIE, "a=b");
@@ -220,6 +221,7 @@ class RequestLogFieldsWriterTest {
         .containsEntry("sensepitch.protection.admission_token", "token")
         .containsEntry("sensepitch.protection.admission_original_token", "original")
         .containsEntry("sensepitch.protection.admission_revisits", 2L)
+        .containsEntry("sensepitch.protection.challenge_delay_ms", 42L)
         .containsEntry("sensepitch.protection.bypass", "uri")
         .containsEntry("sensepitch.traffic.type", "human")
         .containsEntry("sensepitch.request.cookie_present", true)
@@ -259,6 +261,13 @@ class RequestLogFieldsWriterTest {
   void outcomeIsAlwaysPresent() {
     assertThat(fields(TestRequestLogInfo.of(HttpMethod.GET, 200)).fields)
         .containsEntry("sensepitch.request.outcome", "completed");
+  }
+
+  /// The challenge delay is absent unless a request of a challenge resource measured it
+  @Test
+  void challengeDelayAbsentWithoutMeasurement() {
+    assertThat(fields(TestRequestLogInfo.of(HttpMethod.GET, 200)).fields)
+        .doesNotContainKey(SensepitchLogFields.CHALLENGE_DELAY_MS);
   }
 
   /// The upstream that served the request, absent when the edge answered itself

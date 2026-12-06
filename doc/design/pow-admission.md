@@ -233,6 +233,29 @@ The answer endpoint sets `human` even for a rejected answer, so use the protecti
 distinguish acceptance from rejection. These labels describe the protection path, not verified
 human identity.
 
+### Round trip measured from the challenge cookie
+
+A proposal, not yet confirmed by the maintainer. The second request of a new client
+measures its round trip: the delay from issuing the challenge to the request of the page's
+stylesheet and script, logged as `sensepitch.protection.challenge_delay_ms` and observed in
+`sensepitch_challenge_delay_seconds`, see
+[`Deflector`](../../src/main/java/org/sensepitch/edge/Deflector.java). Both schemes carry the
+issue time in the challenge, in milliseconds, and the browser sends the `sensepitch-ch` cookie with
+every request of the page's files, so the delay needs no state and no change of page or script.
+A URL parameter with the challenge, e.g. `script.js?ch=...`, was considered: it would also work
+without cookies and name exactly the page a tab loaded, but the page would no longer be the same
+for every visitor, see [Stateless challenge verification](#stateless-challenge-verification). A
+client without cookies cannot be admitted anyway.
+
+The stylesheet, in `<head>`, is the first file the browser requests, so its delay comes close to
+one round trip plus the transfer of the page start. The script, at the end of `<body>`, adds the
+time the browser takes to parse the page and start the image probes; the difference of the two is
+that time. The challenge is verified like an answer, so its time lies in the accepted range; it
+is authentic for `v1` only, a client can make up a `legacy` challenge. The delay compares wall
+clocks: a challenge from a node whose clock is ahead gives a negative delay, logged to show the
+skew, not observed in the histogram. With two challenge pages open, the cookie is that of the last
+page, so the other tab measures a shorter delay.
+
 ## Alternatives considered
 
 ### Long input hashed with WebCrypto

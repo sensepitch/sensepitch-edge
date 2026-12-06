@@ -161,6 +161,14 @@ public interface RequestLogInfo {
   /// Revisits of the verified admission history, `-1` without one
   long admissionRevisits();
 
+  /// Value of [#challengeDelayMillis()] when the request measured none
+  long NO_CHALLENGE_DELAY = Long.MIN_VALUE;
+
+  /// Milliseconds from issuing the challenge to the request of a challenge resource,
+  /// [#NO_CHALLENGE_DELAY] if not measured; negative if the challenge was issued by a node whose
+  /// clock is ahead, see [Deflector#CHALLENGE_DELAY_HEADER]
+  long challengeDelayMillis();
+
   /// Why the protection was bypassed, `null` if it was not, see [BypassCheck]
   String bypassReason();
 

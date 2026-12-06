@@ -15,6 +15,8 @@ import org.sensepitch.edge.ProxyMetrics.DeflectorOutcome;
 /// bypass, answers the challenge endpoints and sends the challenge otherwise. Counts requests by
 /// outcome in [ProxyMetrics#deflectorRequestCounter], not those for the challenge's scripts and
 /// styles, and every request from a known crawler address in [ProxyMetrics#crawlerRequestCounter].
+/// The challenge delay of the requests for the page's stylesheet and script is observed in
+/// [ProxyMetrics#challengeDelay].
 ///
 /// @author Jens Wilke
 public class DeflectorHandler implements ProtectionPlugin {
@@ -73,7 +75,10 @@ public class DeflectorHandler implements ProtectionPlugin {
       ctx.writeAndFlush(response);
     } else if (request.uri().startsWith(Deflector.CHALLENGE_RESOURCES_URL)) {
       request.headers().set(Deflector.TRAFFIC_TYPE_HEADER, Deflector.TRAFFIC_UNKNOWN);
-      deflector.outputChallengeResources(ctx, request);
+      Deflector.ChallengeDelay delay = deflector.outputChallengeResources(ctx, request);
+      if (delay != null) {
+        metrics.observeChallengeDelay(request, delay.file(), delay.millis());
+      }
     } else if (request.uri().startsWith(Deflector.CHALLENGE_ANSWER_URL)) {
       request.headers().set(Deflector.TRAFFIC_TYPE_HEADER, Deflector.TRAFFIC_HUMAN);
       // reported before responding, the exchange is logged when the response is written

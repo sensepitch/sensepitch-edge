@@ -5,9 +5,11 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpRequest;
 import io.prometheus.metrics.core.metrics.Counter;
 import io.prometheus.metrics.core.metrics.Gauge;
+import io.prometheus.metrics.core.metrics.Histogram;
 import io.prometheus.metrics.model.registry.Collector;
 import io.prometheus.metrics.model.snapshots.GaugeSnapshot;
 import io.prometheus.metrics.model.snapshots.Labels;
+import io.prometheus.metrics.model.snapshots.Unit;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -454,6 +456,30 @@ public class ProxyMetrics implements HasMultipleMetrics {
   /// Counts the request for its ingress, see [#ingress(HttpRequest)]
   public void countDeflectorRequest(HttpRequest request, DeflectorOutcome outcome) {
     deflectorRequestCounter.labelValues(ingress(request), outcome.label).inc();
+  }
+
+  /// Challenge delay of new clients, by ingress and the requested challenge resource, see
+  /// [#observeChallengeDelay]
+  public final Histogram challengeDelay =
+      metricSet.add(
+          Histogram.builder()
+              .name("sensepitch_challenge_delay_seconds")
+              .help(
+                  "Time from sending the challenge page to the request of its stylesheet or"
+                      + " script, by ingress and file")
+              .unit(Unit.SECONDS)
+              .labelNames("ingress", "file")
+              .classicExponentialUpperBounds(0.002, 2.0, 14)
+              .build());
+
+  /// Observes the challenge delay of a request of a measured challenge resource, see
+  /// [Deflector#CHALLENGE_DELAY_HEADER]. The file label is one of
+  /// [Deflector#DELAY_MEASURED_FILES]. A negative delay, from a node whose clock is ahead, is
+  /// only logged, a histogram takes no negative values.
+  public void observeChallengeDelay(HttpRequest request, String file, long delayMillis) {
+    if (delayMillis >= 0) {
+      challengeDelay.labelValues(ingress(request), file).observe(Unit.millisToSeconds(delayMillis));
+    }
   }
 
   /// Requests from a known crawler address that reached a [Deflector], see

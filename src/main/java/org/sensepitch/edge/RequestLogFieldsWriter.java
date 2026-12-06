@@ -302,6 +302,10 @@ public final class RequestLogFieldsWriter {
       sink.string(SensepitchLogFields.ADMISSION_ORIGINAL_TOKEN, originalToken);
       sink.number(SensepitchLogFields.ADMISSION_REVISITS, info.admissionRevisits());
     }
+    long challengeDelay = info.challengeDelayMillis();
+    if (challengeDelay != RequestLogInfo.NO_CHALLENGE_DELAY) {
+      sink.number(SensepitchLogFields.CHALLENGE_DELAY_MS, challengeDelay);
+    }
     sink.optionalString(SensepitchLogFields.BYPASS, info.bypassReason());
     sink.optionalString(SensepitchLogFields.TRAFFIC_TYPE, info.trafficType());
     sink.bool(SensepitchLogFields.REQUEST_COOKIE_PRESENT, headers.contains(HttpHeaderNames.COOKIE));

@@ -274,6 +274,11 @@ public class AnonymizedClientRequestLogInfo implements RequestLogInfo {
   }
 
   @Override
+  public long challengeDelayMillis() {
+    return info.challengeDelayMillis();
+  }
+
+  @Override
   public String bypassReason() {
     return info.bypassReason();
   }

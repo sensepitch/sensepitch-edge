@@ -61,6 +61,7 @@ README's "Exposed metrics".
 | `sensepitch_ingress_requests_in_flight` | gauge | ingress | H | per request (twice) | no |
 | `sensepitch_ingress_request_outcomes` | counter | ingress, outcome | H × 10 | per request | yes |
 | `sensepitch_deflector_requests` | counter | ingress, outcome | H × 6 | per request (with protection) | yes |
+| `sensepitch_challenge_delay_seconds` | histogram | ingress, file | H × 2 × 17 | per request of the challenge stylesheet or script | yes |
 | `sensepitch_crawler_requests` | counter | ingress, vendor, tier, tag, admitted | H × list entries × 2 | per request from a known crawler | yes |
 | `sensepitch_upstream_pool_connections_reused` | counter | upstream | U | per request | yes |
 | `sensepitch_upstream_pool_connections_idle` | gauge | upstream | U | per request (twice) | yes |

@@ -79,6 +79,10 @@ public final class SensepitchLogFields {
   /// original one was issued, see [Deflector#ADMISSION_REVISITS_HEADER]
   public static final String ADMISSION_REVISITS = "sensepitch.protection.admission_revisits";
 
+  /// Milliseconds from issuing the challenge page to the request of its stylesheet or script, a
+  /// round trip of a new client, see [Deflector#CHALLENGE_DELAY_HEADER]
+  public static final String CHALLENGE_DELAY_MS = "sensepitch.protection.challenge_delay_ms";
+
   /// Reason the protection was bypassed, set by [BypassCheck#setBypassReason], e.g.
   /// [BypassCheck#REASON_CONFIG_URI_MATCH]
   public static final String BYPASS = "sensepitch.protection.bypass";

@@ -117,6 +117,12 @@ interface RequestBackedLogInfo extends RequestLogInfo {
   }
 
   @Override
+  default long challengeDelayMillis() {
+    String delay = request().headers().get(Deflector.CHALLENGE_DELAY_HEADER);
+    return delay != null ? Long.parseLong(delay) : NO_CHALLENGE_DELAY;
+  }
+
+  @Override
   default String bypassReason() {
     return request().headers().get(BypassCheck.HEADER);
   }

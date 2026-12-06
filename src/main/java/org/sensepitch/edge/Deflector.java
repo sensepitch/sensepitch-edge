@@ -24,6 +24,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.LongSupplier;
 import org.sensepitch.edge.AdmissionTokenGenerator.VerifiedChallenge;
 
@@ -65,6 +66,30 @@ public class Deflector {
   /// [#ADMISSION_ORIGINAL_TOKEN_HEADER]: how many expired admissions the history records.
   public static final String ADMISSION_REVISITS_HEADER =
       SensepitchHeaders.PREFIX + "Admission-Revisits";
+
+  /// Request header containing the challenge delay of a request of a measured challenge resource,
+  /// see [#outputChallengeResources]: milliseconds from issuing the challenge in the cookie to
+  /// receiving the request. Negative if the challenge was issued by a node whose clock is ahead.
+  public static final String CHALLENGE_DELAY_HEADER = SensepitchHeaders.PREFIX + "Challenge-Delay";
+
+  /// The stylesheet of the challenge page, in `<head>`: the browser requests it first, so its
+  /// challenge delay comes close to one round trip
+  static final String STYLESHEET_FILE = "style.css";
+
+  /// The script of the challenge page, at the end of `<body>`: its challenge delay adds the time
+  /// the browser takes to parse the page
+  static final String SCRIPT_FILE = "script.js";
+
+  /// The challenge resources whose requests measure the challenge delay, see
+  /// [#outputChallengeResources]
+  static final Set<String> DELAY_MEASURED_FILES = Set.of(STYLESHEET_FILE, SCRIPT_FILE);
+
+  /// The challenge delay measured by a request of a challenge resource, see
+  /// [#outputChallengeResources]
+  ///
+  /// @param file the requested file, one of [#DELAY_MEASURED_FILES]
+  /// @param millis milliseconds from issuing the challenge to receiving the request
+  record ChallengeDelay(String file, long millis) {}
 
   /// Request header telling whether the request is human or bot traffic: [#TRAFFIC_HUMAN],
   /// [#TRAFFIC_BOT] or [#TRAFFIC_UNKNOWN]. Absent if no protection handled the request.
@@ -209,7 +234,11 @@ public class Deflector {
         && bypassCheck.allowBypass(ctx.channel(), request);
   }
 
-  void outputChallengeResources(ChannelHandlerContext ctx, HttpRequest request) {
+  /// Sends a file of the challenge page. A request of the stylesheet or script, see
+  /// [#DELAY_MEASURED_FILES], also measures the challenge delay, see [#challengeDelay].
+  ///
+  /// @return the challenge delay, `null` if none was measured
+  ChallengeDelay outputChallengeResources(ChannelHandlerContext ctx, HttpRequest request) {
     String uri = request.uri();
     int idx = uri.lastIndexOf('/');
     if (idx + 1 >= uri.length()) {
@@ -217,7 +246,7 @@ public class Deflector {
           new DefaultFullHttpResponse(
               HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_REQUEST, Unpooled.EMPTY_BUFFER);
       ctx.writeAndFlush(response);
-      return;
+      return null;
     }
     String fileName = uri.substring(idx + 1);
     ResourceFiles.FileInfo file = challengeFiles.getFile(fileName);
@@ -226,8 +255,10 @@ public class Deflector {
           new DefaultFullHttpResponse(
               HttpVersion.HTTP_1_1, HttpResponseStatus.NOT_FOUND, Unpooled.EMPTY_BUFFER);
       ctx.writeAndFlush(response);
-      return;
+      return null;
     }
+    ChallengeDelay delay =
+        DELAY_MEASURED_FILES.contains(fileName) ? challengeDelay(request, fileName) : null;
     FullHttpResponse response =
         new DefaultFullHttpResponse(
             HttpVersion.HTTP_1_1, HttpResponseStatus.OK, file.buf().retainedDuplicate());
@@ -239,6 +270,42 @@ public class Deflector {
     response.headers().set(HttpHeaderNames.CONTENT_TYPE, file.mimeType());
     response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, file.buf().readableBytes());
     ctx.writeAndFlush(response);
+    return delay;
+  }
+
+  /// Measures the round trip of a new client: the browser sends the challenge cookie of the page
+  /// with the requests of its resources, and the challenge carries its issue time. The challenge
+  /// is verified by its generator, so the time is within the range a challenge is accepted in,
+  /// and authentic for the `v1` scheme; a client can make up a `legacy` one, see
+  /// [TimeBasedChallenge]. A cookie with a challenge from another node, or from a challenge page
+  /// in another tab, gives the delay of that page. The delay is set as
+  /// [#CHALLENGE_DELAY_HEADER] on the request, so the request log has it.
+  ///
+  /// @return the delay from issuing the challenge to now, `null` without a valid challenge cookie
+  private ChallengeDelay challengeDelay(HttpRequest request, String file) {
+    String cookieHeader = request.headers().get(HttpHeaderNames.COOKIE);
+    if (cookieHeader == null) {
+      return null;
+    }
+    String challenge = null;
+    for (Cookie c : ServerCookieDecoder.LAX.decode(cookieHeader)) {
+      if (c.name().equals(CHALLENGE_COOKIE_NAME)) {
+        challenge = c.value();
+      }
+    }
+    if (challenge == null) {
+      return null;
+    }
+    long nowMillis = admissionClock.getAsLong();
+    AdmissionTokenGenerator generator = challengeGeneratorOf(challenge);
+    VerifiedChallenge verified =
+        generator == null ? null : generator.verifyChallenge(challenge, nowMillis);
+    if (verified == null) {
+      return null;
+    }
+    long delayMillis = nowMillis - verified.issuedMillis();
+    request.headers().set(CHALLENGE_DELAY_HEADER, Long.toString(delayMillis));
+    return new ChallengeDelay(file, delayMillis);
   }
 
   /// The challenge page of a site, rendered once: everything but the host line. The challenge

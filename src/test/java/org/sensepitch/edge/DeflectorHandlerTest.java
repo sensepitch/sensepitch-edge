@@ -2,6 +2,7 @@ package org.sensepitch.edge;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -24,6 +25,7 @@ import io.netty.handler.codec.http.cookie.Cookie;
 import io.netty.handler.codec.http.cookie.DefaultCookie;
 import io.netty.handler.codec.http.cookie.ServerCookieEncoder;
 import io.prometheus.metrics.model.registry.PrometheusRegistry;
+import io.prometheus.metrics.model.snapshots.HistogramSnapshot;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.SocketException;
@@ -46,6 +48,10 @@ public class DeflectorHandlerTest {
   private HttpRequest lastRequest;
   private boolean passed;
   private Object messageWritten;
+
+  /// The clock of the deflector, the challenges of the page are issued with it
+  private long now = System.currentTimeMillis();
+
   static final String TWITTER = "Twitterbot/1.0";
   static final String WHATS_APP = "WhatsApp/3.0.0.0 A";
 
@@ -369,6 +375,86 @@ public class DeflectorHandlerTest {
     }
   }
 
+  /// The browser sends the challenge cookie of the page with the requests of its stylesheet and
+  /// script: they measure the delay from issuing the page, for the request log and the
+  /// histogram. Other files, and requests without a valid challenge, measure nothing.
+  @Test
+  public void stylesheetAndScriptMeasureTheChallengeDelay() throws Exception {
+    init(versionOneFirst());
+    request("/default");
+    String challenge =
+        findCookieValue((HttpResponse) messageWritten, Deflector.CHALLENGE_COOKIE_NAME);
+    now += 40;
+    assertThat(challengeDelay(Deflector.STYLESHEET_FILE, challenge)).isEqualTo("40");
+    now += 30;
+    assertThat(challengeDelay(Deflector.SCRIPT_FILE, challenge)).isEqualTo("70");
+    assertThat(challengeDelay("graya8.png", challenge)).as("not measured").isNull();
+    assertThat(challengeDelay(Deflector.SCRIPT_FILE, "W" + challenge.substring(1)))
+        .as("unknown generator")
+        .isNull();
+    assertThat(challengeDelay(Deflector.SCRIPT_FILE, "garbage")).as("not signed").isNull();
+    request(Deflector.CHALLENGE_RESOURCES_URL + "/" + Deflector.SCRIPT_FILE);
+    assertThat(lastRequest.headers().get(Deflector.CHALLENGE_DELAY_HEADER))
+        .as("no cookie")
+        .isNull();
+    DefaultHttpRequest otherCookie =
+        new DefaultHttpRequest(
+            HttpVersion.HTTP_1_1,
+            HttpMethod.GET,
+            Deflector.CHALLENGE_RESOURCES_URL + "/" + Deflector.SCRIPT_FILE);
+    otherCookie.headers().set(HttpHeaderNames.COOKIE, "other=1");
+    request(otherCookie);
+    assertThat(otherCookie.headers().get(Deflector.CHALLENGE_DELAY_HEADER))
+        .as("no challenge cookie")
+        .isNull();
+    expectStatus(200);
+    ScrapedMetrics scraped = scrape();
+    assertChallengeDelayObserved(scraped, Deflector.STYLESHEET_FILE, 0.040);
+    assertChallengeDelayObserved(scraped, Deflector.SCRIPT_FILE, 0.070);
+  }
+
+  /// A challenge from a node whose clock is ahead gives a negative delay: it is logged to show
+  /// the skew, the histogram does not take it.
+  @Test
+  public void negativeChallengeDelayIsLoggedOnly() throws Exception {
+    init(getDeflectorConfig());
+    String ahead = TimeBasedChallenge.generateChallengeString(now + 1000);
+    assertThat(challengeDelay(Deflector.SCRIPT_FILE, ahead)).isEqualTo("-1000");
+    assertThat(scrape().prometheusText).doesNotContain("sensepitch_challenge_delay_seconds_count");
+  }
+
+  /// Requests the file with the challenge cookie, expects status 200.
+  ///
+  /// @return the challenge delay set on the request for the log, `null` if none
+  private String challengeDelay(String file, String challenge) throws Exception {
+    DefaultHttpRequest req =
+        new DefaultHttpRequest(
+            HttpVersion.HTTP_1_1, HttpMethod.GET, Deflector.CHALLENGE_RESOURCES_URL + "/" + file);
+    req.headers()
+        .set(
+            HttpHeaderNames.COOKIE,
+            ServerCookieEncoder.STRICT.encode(Deflector.CHALLENGE_COOKIE_NAME, challenge));
+    request(req);
+    expectStatus(200);
+    return req.headers().get(Deflector.CHALLENGE_DELAY_HEADER);
+  }
+
+  private ScrapedMetrics scrape() {
+    PrometheusRegistry registry = new PrometheusRegistry();
+    metrics.registerCollectors(registry::register);
+    return new ScrapedMetrics(registry.scrape());
+  }
+
+  private static void assertChallengeDelayObserved(
+      ScrapedMetrics scraped, String file, double seconds) {
+    HistogramSnapshot.HistogramDataPointSnapshot point =
+        (HistogramSnapshot.HistogramDataPointSnapshot)
+            scraped.datapoint(
+                "sensepitch_challenge_delay_seconds", "ingress", "example.com", "file", file);
+    assertThat(point.getCount()).as(file).isEqualTo(1);
+    assertThat(point.getSum()).as(file).isCloseTo(seconds, within(1e-9));
+  }
+
   @Test
   public void challengeAnswerWithInvalidChallenge() throws Exception {
     init(getDeflectorConfig());
@@ -555,7 +641,8 @@ public class DeflectorHandlerTest {
           }
         };
     handler =
-        new ProtectionHandler(new DeflectorHandler(new Deflector(cfg, new ConfigFiles()), metrics));
+        new ProtectionHandler(
+            new DeflectorHandler(new Deflector(cfg, new ConfigFiles(), () -> now), metrics));
     channel = new EmbeddedChannel(out, handler, in);
   }
 
