@@ -1,0 +1,3 @@
+tier: 2
+types: [search-engine-crawler]
+agent: "Mozilla/5.0 (compatible;PetalBot;+https://webmaster.petalsearch.com/site/petalbot)"

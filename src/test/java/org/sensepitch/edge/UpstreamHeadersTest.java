@@ -56,17 +56,18 @@ class UpstreamHeadersTest {
 
   /// The values of every switchable header, as the edge sets them for [#TRAITS] and an admission
   static final Map<String, String> EDGE_VALUES =
-      Map.of(
-          IpTraitsHandler.COUNTRY_HEADER, "DE",
-          IpTraitsHandler.ASN_HEADER, "3320",
-          IpTraitsHandler.CRAWLER_VENDOR_HEADER, "example-search",
-          IpTraitsHandler.CRAWLER_LIST_HEADER, "crawler",
-          IpTraitsHandler.CRAWLER_TIER_HEADER, "1",
-          IpTraitsHandler.CRAWLER_TYPES_HEADER, "search-engine-crawler",
-          Deflector.ADMISSION_TOKEN_HEADER, "Xtoken",
-          Deflector.ADMISSION_ORIGINAL_TOKEN_HEADER, "Xoriginal",
-          Deflector.ADMISSION_REVISITS_HEADER, "7",
-          BypassCheck.HEADER, BypassCheck.REASON_CRAWLER_IP_MATCH);
+      Map.ofEntries(
+          Map.entry(IpTraitsHandler.COUNTRY_HEADER, "DE"),
+          Map.entry(IpTraitsHandler.ASN_HEADER, "3320"),
+          Map.entry(IpTraitsHandler.CRAWLER_VENDOR_HEADER, "example-search"),
+          Map.entry(IpTraitsHandler.CRAWLER_LIST_HEADER, "crawler"),
+          Map.entry(IpTraitsHandler.CRAWLER_TIER_HEADER, "1"),
+          Map.entry(IpTraitsHandler.CRAWLER_TYPES_HEADER, "search-engine-crawler"),
+          Map.entry(IpTraitsHandler.CRAWLER_MATCH_HEADER, CrawlerMatch.IP.label),
+          Map.entry(Deflector.ADMISSION_TOKEN_HEADER, "Xtoken"),
+          Map.entry(Deflector.ADMISSION_ORIGINAL_TOKEN_HEADER, "Xoriginal"),
+          Map.entry(Deflector.ADMISSION_REVISITS_HEADER, "7"),
+          Map.entry(BypassCheck.HEADER, BypassCheck.REASON_CRAWLER_IP_MATCH));
 
   static final String HOST = "example.com";
 
@@ -131,7 +132,8 @@ class UpstreamHeadersTest {
                 IpTraitsHandler.CRAWLER_VENDOR_HEADER,
                 IpTraitsHandler.CRAWLER_LIST_HEADER,
                 IpTraitsHandler.CRAWLER_TIER_HEADER,
-                IpTraitsHandler.CRAWLER_TYPES_HEADER)),
+                IpTraitsHandler.CRAWLER_TYPES_HEADER,
+                IpTraitsHandler.CRAWLER_MATCH_HEADER)),
         Arguments.of(
             UpstreamHeadersConfig.builder().admission(off).build(),
             List.of(
@@ -212,6 +214,7 @@ class UpstreamHeadersTest {
                 Map.entry("crawlerList", "crawler"),
                 Map.entry("crawlerTier", "1"),
                 Map.entry("crawlerTypes", "search-engine-crawler"),
+                Map.entry("crawlerMatch", CrawlerMatch.IP.label),
                 Map.entry("admissionToken", "Xtoken"),
                 Map.entry("admissionOriginalToken", "Xoriginal"),
                 Map.entry("admissionRevisits", 7L),
@@ -228,6 +231,7 @@ class UpstreamHeadersTest {
     values.put("crawlerList", info.crawlerList());
     values.put("crawlerTier", info.crawlerTier());
     values.put("crawlerTypes", info.crawlerTypes());
+    values.put("crawlerMatch", info.crawlerMatch());
     values.put("admissionToken", info.admissionToken());
     values.put("admissionOriginalToken", info.admissionOriginalToken());
     values.put("admissionRevisits", info.admissionRevisits());

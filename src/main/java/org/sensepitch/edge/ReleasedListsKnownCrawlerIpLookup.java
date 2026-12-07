@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -44,9 +43,6 @@ public final class ReleasedListsKnownCrawlerIpLookup implements KnownCrawlerIpLo
   static final String LISTS_DIRECTORY = "lists/";
   static final String INFO_DIRECTORY = "info/";
   static final String JSON_SUFFIX = ".json";
-
-  /// A vendor, list name or type, see [#checkName]
-  private static final Pattern NAME = Pattern.compile("[!-~&&[^,/]]+");
 
   private static final int IPV4_BITS = 32;
   private static final int IPV6_BITS = 128;
@@ -234,13 +230,11 @@ public final class ReleasedListsKnownCrawlerIpLookup implements KnownCrawlerIpLo
     return checkName(field, value.asText());
   }
 
-  /// Rejects a vendor, list name or type that cannot be sent as it is: they go into upstream
-  /// headers, a types header is comma separated and the plain text request log joins vendor and
-  /// list name with [KnownCrawler#NAME_SEPARATOR], see [IpTraitsHandler]. Checked when the
-  /// release is read, so a bad release is refused at load and not sent malformed with each
-  /// request.
+  /// Rejects a vendor, list name or type that cannot be sent as it is, see [KnownCrawler#NAME].
+  /// Checked when the release is read, so a bad release is refused at load and not sent
+  /// malformed with each request.
   private static String checkName(String field, String name) throws IOException {
-    if (!NAME.matcher(name).matches()) {
+    if (!KnownCrawler.NAME.matcher(name).matches()) {
       throw new IOException(
           field + " '" + name + "' is not visible ASCII without whitespace, ',' or '/'");
     }

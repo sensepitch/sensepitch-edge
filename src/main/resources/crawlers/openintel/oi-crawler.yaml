@@ -1,0 +1,3 @@
+tier: 3
+types: [dataset-crawler]
+agent: "OI-Crawler/Nutch (https://openintel.nl/webcrawl/)"

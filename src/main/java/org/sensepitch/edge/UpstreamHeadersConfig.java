@@ -14,8 +14,9 @@ import lombok.Builder;
 /// See `doc/design/upstream-headers-draft.md` for the decisions.
 ///
 /// @param location `Sp-Country` and `Sp-Asn`
-/// @param crawler the known crawler of the client address: `Sp-Crawler-Vendor`,
-///   `Sp-Crawler-List`, `Sp-Crawler-Tier` and `Sp-Crawler-Types`
+/// @param crawler the known crawler of the request, by its address or its `User-Agent`:
+///   `Sp-Crawler-Vendor`, `Sp-Crawler-List`, `Sp-Crawler-Tier`, `Sp-Crawler-Types` and
+///   `Sp-Crawler-Match`
 /// @param admission the admission and the protection bypass: `Sp-Admission-Token`,
 ///   `Sp-Admission-Original-Token`, `Sp-Admission-Revisits` and `Sp-Protection-Bypass`
 @Builder(toBuilder = true)
@@ -34,7 +35,8 @@ public record UpstreamHeadersConfig(
           IpTraitsHandler.CRAWLER_VENDOR_HEADER,
           IpTraitsHandler.CRAWLER_LIST_HEADER,
           IpTraitsHandler.CRAWLER_TIER_HEADER,
-          IpTraitsHandler.CRAWLER_TYPES_HEADER);
+          IpTraitsHandler.CRAWLER_TYPES_HEADER,
+          IpTraitsHandler.CRAWLER_MATCH_HEADER);
 
   static final List<String> ADMISSION_HEADERS =
       List.of(

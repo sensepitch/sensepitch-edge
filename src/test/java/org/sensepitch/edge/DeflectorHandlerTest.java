@@ -361,7 +361,13 @@ public class DeflectorHandlerTest {
   private double crawlerCount(String admitted) {
     return metrics
         .crawlerRequestCounter
-        .labelValues("example.com", "example-untyped", "1", ProxyMetrics.NO_CRAWLER_TAG, admitted)
+        .labelValues(
+            "example.com",
+            "example-untyped",
+            "1",
+            ProxyMetrics.NO_CRAWLER_TAG,
+            admitted,
+            CrawlerMatch.IP.label)
         .get();
   }
 
@@ -664,6 +670,11 @@ public class DeflectorHandlerTest {
     passed = false;
     if (!req.headers().contains(HttpHeaderNames.HOST)) {
       req.headers().set(HttpHeaderNames.HOST, "example.com");
+    }
+    // as IpTraitsHandler, which runs before the protection
+    KnownCrawler crawler = IpTraitsHandler.ipTraits(channel).crawler();
+    if (crawler != null) {
+      IpTraitsHandler.setCrawlerHeaders(req.headers(), crawler, CrawlerMatch.IP);
     }
     handler.channelRead(ctx, req);
     handler.channelRead(ctx, LastHttpContent.EMPTY_LAST_CONTENT);

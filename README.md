@@ -338,16 +338,20 @@ plus the time the browser takes to parse the page). Measured from the issue time
 in the browser's `sensepitch-ch` cookie, so it needs the clocks of the nodes in sync; a negative
 delay is not observed, the request log shows it in `sensepitch.protection.challenge_delay_ms`.
 
-### `sensepitch_crawler_requests_total{ingress="...",vendor="...",tier="...",tag="...",admitted="..."}`
+### `sensepitch_crawler_requests_total{ingress="...",vendor="...",tier="...",tag="...",admitted="...",match="..."}`
 
-Requests from a known crawler address (see [Crawler IP lists](#crawler-ip-lists)) that reach the
-deflector, by `ingress` and the most relevant list of the address: its `vendor`, `tier` and each
-of its types as `tag`, so a request counts once per type of the list; a list without types counts
-once with `tag="none"`. `admitted` is `true` when the list let the request bypass the protection
-(bypass reason `crawler-ip-match`) and `false` otherwise: a tier above `admittedTierLevel`, an
-excluded type, a request without `User-Agent`, or a request let through by an admission cookie, a
-listed `User-Agent` or a configured bypass. The labels come from the loaded lists, so the release
-bounds the number of series. Requests to a site without protection are not counted.
+Requests of a known crawler (see [Crawler IP lists](#crawler-ip-lists)) that reach the
+deflector, by `ingress` and the crawler the request carries: the most relevant list of the
+address, or the `User-Agent` entry that let the request through instead, or the matched entry if
+the address matches no list. Its `vendor` (the organization of an entry), `tier` and each of its
+types as `tag`, so a request counts once per type; a crawler without types counts once with
+`tag="none"`. `match` is how it was recognized: `ip`, `ua-exact`, `ua-prefix`, `ua-fragment` or
+`ua-regexp`. `admitted` is `true` when that crawler let the request bypass the protection and
+`false` otherwise: a tier above `admittedTierLevel`, an excluded type, a request without
+`User-Agent`, or a request let through by an admission cookie or a configured bypass. The labels
+come from the loaded lists and entries, so they bound the number of series. Requests to a site
+without protection are not counted. Before 2026-12-07 only the list of the address was counted,
+without `match`.
 
 ### `sensepitch_ingress_request_outcomes_total{ingress="...",outcome="..."}`
 
@@ -662,10 +666,10 @@ protection:
   type that is not visible ASCII without whitespace, `,` or `/` refuses the start; a reload with
   it is rejected, counted in `sensepitch_known_crawlers_rejected_total`, and the active lists
   stay.
-- `detectCrawler.admittedTierLevel`: lists of tier 1, the most trustworthy, up to this tier are
-  admitted; default 1.
-- `detectCrawler.excludeTypes`: types (the `tags` of the release); a list with one of them is not
-  admitted; default none.
+- `detectCrawler.admittedTierLevel`: lists and `User-Agent` entries of tier 1, the most
+  trustworthy, up to this tier are admitted; default 1.
+- `detectCrawler.excludeTypes`: types (the `tags` of the release, the `types` of an entry); a
+  list or entry with one of them is not admitted; default none.
 
 The deflector has one crawler detection: `protection.deflector.detectCrawler`, or
 `protection.deflector.bypass.detectCrawler` when the deflector has a `bypass` block. Setting both
@@ -676,12 +680,19 @@ is refused at startup and on reload. A `bypass` block without either uses the de
 own. With the same configuration, an excluded tier 1 list now gets the challenge.
 
 The IP lookup reports the most relevant list the address matches: the lowest tier, then vendor
-and list name in alphabetical order. It is sent to the upstream in the `Sp-Crawler-*` headers and
-logged in the `sensepitch.crawler.*` fields, whether it is admitted or not. Only this list decides
-the IP bypass: if it is not admitted, the address gets no IP bypass, even if it also matches a
-less relevant list that would be; a listed `User-Agent` can still bypass. Whether the request was
-let through shows in `sensepitch.protection.bypass` and `Sp-Traffic-Type`. The deflector counts
-the requests of crawler addresses, admitted or not, in `sensepitch_crawler_requests_total`.
+and list name in alphabetical order. Only this list decides the IP bypass: if it is not admitted,
+the address gets no IP bypass, even if it also matches a less relevant list that would be; a
+listed `User-Agent` can still bypass, see below.
+
+A request carries one known crawler: the list of the address, or the `User-Agent` entry that let
+it through instead, or the matched entry if the address matches no list. It is sent to the
+upstream in the `Sp-Crawler-*` headers and logged in the `sensepitch.crawler.*` fields, admitted
+or not, with how it matched in `Sp-Crawler-Match` and `sensepitch.crawler.match`: `ip`,
+`ua-exact`, `ua-prefix`, `ua-fragment` or `ua-regexp`. Whether the request was let through shows
+in `sensepitch.protection.bypass` and `Sp-Traffic-Type`. The deflector counts these requests,
+admitted or not, in `sensepitch_crawler_requests_total`. The `User-Agent` is only checked by the
+deflector of a protected site, for a request without a valid admission cookie; otherwise only the
+list of the address is reported.
 
 Without `ipLookup.knownCrawlers` the edge logs a warning at startup and detects crawlers
 only by their `User-Agent`. IP crawler detection needs `ipLookup`, a block without databases is enough.
@@ -691,10 +702,51 @@ e.g. Googlebot, bingbot, Applebot, GPTBot, ClaudeBot, AhrefsBot: they are let th
 their address. Without the release, or with their tier above `admittedTierLevel` (GPTBot,
 AhrefsBot, Barkrowler and Geedo are tier 2 or 3), they get the challenge.
 
+The built-in `User-Agent` list is in `src/main/resources/crawlers/`, one file
+`<organization>/<bot>.yaml` per crawler; organization and bot are reported like vendor and list
+name of the release:
+
+```yaml
+tier: 1                  # required, admitted like a list of the release
+types: [preview]         # optional
+agent: "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
+fragment: "+http://www.facebook.com/externalhit_uatext.php"
+```
+
+An entry has at least one way to match, tried in this order, the first match decides, admitted
+or not:
+
+- `agent`: the complete `User-Agent`, exactly
+- `prefix`: the start of the `User-Agent`; of several, the longest
+- `fragment`: contained in the `User-Agent`, must contain `http`
+- `regexp`: a Java regular expression found in the `User-Agent`. It is tried against every
+  `User-Agent` nothing else matched, ordinary browsers included, so keep it cheap and free of
+  catastrophic backtracking.
+
+Of several fragments or regexps, the one of the most relevant entry is tried first: the lowest
+tier, then organization and bot. The built-in entries are of tier 1 (link previews, large search
+engines, price comparison), 2 (SEO tools, Meta's AI crawler, PetalBot) or 3 (small or data
+harvesting bots); with the default `admittedTierLevel` only tier 1 is let through.
+
+An own list in the same layout is added with `detectCrawler.crawlerDirectory`; its entries replace
+built-in ones of the same organization and bot, and `detectCrawler.disableBuiltinDatabase: true`
+leaves out the built-in list. Any other file in the directory, an unknown key, an entry without
+`tier` or way to match, an invalid regexp, a name or type that is not visible ASCII without
+whitespace, `,` or `/`, or two entries matching the same way with the same value refuse the
+start. The directory is read at startup and on a reload, it is not watched.
+
 Upgrading from a release before 2026-12-07: the `User-Agent`s of Googlebot, bingbot, Applebot,
 ChatGPT-User, OAI-SearchBot, GPTBot, ClaudeBot, PerplexityBot, AhrefsBot, Barkrowler,
 GeedoProductSearch and CensysInspect no longer bypass the protection. To keep the tier 2 and 3
 crawlers among them, raise `detectCrawler.admittedTierLevel`.
+`detectCrawler.crawlerTsv` is replaced by `detectCrawler.crawlerDirectory`: convert the rows of
+an own TSV into one file `<organization>/<bot>.yaml` each, with a `tier`, `agent-match` as
+`agent` and `fragment-agent-match` as `fragment`. The built-in entries of tier 2 and 3 (SEO tools,
+Bytespider and other small bots) get the challenge with the default `admittedTierLevel: 1`;
+`excludeTypes` applies to `User-Agent` entries too. A `User-Agent` entry that lets a request
+through is reported in the `Sp-Crawler-*` headers, the `sensepitch.crawler.*` fields and
+`sensepitch_crawler_requests_total` instead of a list of the address that is not admitted; the
+counter has the new label `match`, select `match="ip"` for the former series.
 
 Upgrading: earlier releases used IP lists of Google and Amazon embedded in the jar when
 `ipLookup.knownCrawlers` was not set, with crawler names like `google/googlebot`. They are
@@ -803,6 +855,7 @@ a client cannot pretend to be a crawler or human traffic.
 | `Sp-Country`, `Sp-Asn` | ISO country code and autonomous system number of the client address, if the IP lookup knows it | `upstreamHeaders.location` |
 | `Sp-Crawler-Vendor`, `Sp-Crawler-List`, `Sp-Crawler-Tier` | the most relevant [known crawler](#crawler-ip-lists) whose list holds the client address, admitted or not, e.g. `example-search`, `crawler`, `1`. Absent if it matches none | `upstreamHeaders.crawler` |
 | `Sp-Crawler-Types` | the types of that list, comma separated, e.g. `search-engine-crawler, seo-tool`. Absent if the list has none | `upstreamHeaders.crawler` |
+| `Sp-Crawler-Match` | how the crawler was recognized: `ip`, or `ua-exact`, `ua-prefix`, `ua-fragment`, `ua-regexp` when a [`User-Agent` entry](#crawler-ip-lists) let the request through instead, or matched while the address matches no list; the other `Sp-Crawler-*` headers then name the entry, its organization as vendor and its bot as list | `upstreamHeaders.crawler` |
 | `Sp-Ja4`, `Sp-Ja4-Raw` | JA4 TLS fingerprint, if enabled, the raw one only if configured | opt-in, `fingerprint.ja4` |
 | `Sp-Fingerprint-Sp1`, `Sp-Fingerprint-Sp1-Raw` | fingerprint of the request headers, version 1, if `fingerprint.sp1.enable` is set, the raw one only with `fingerprint.sp1.raw`, see [Fingerprinting](#fingerprinting) | opt-in, `fingerprint.sp1` |
 
@@ -1520,14 +1573,14 @@ Attributes without a semantic convention:
 | `sensepitch.protection.outcome` | deflector outcome: `passed`, `bypassed`, `method_rejected`, `challenge_sent`, `answer_accepted`, `answer_rejected`, the label values of `sensepitch_deflector_requests_total` |
 | `sensepitch.upstream.name`, `sensepitch.upstream.target` | the upstream that served the request: its name in the configuration, e.g. `upstreams.backend` or `sites.example.com.paths./api/*.upstream`, and its configured `host:port`. A static response has its path as name, e.g. `sites.example.com.response`, and no target. Absent when the edge answered itself, e.g. with a challenge |
 | `sensepitch.client.asn` | autonomous system number of the client address |
-| `sensepitch.crawler.vendor`, `sensepitch.crawler.list`, `sensepitch.crawler.tier`, `sensepitch.crawler.types` | the most relevant [known crawler](#crawler-ip-lists) whose list holds the client address, see the `Sp-Crawler-*` headers; the tier is a number, the types a string array. Before, `sensepitch.ip_traits` held them with the country and ASN in one string |
+| `sensepitch.crawler.vendor`, `sensepitch.crawler.list`, `sensepitch.crawler.tier`, `sensepitch.crawler.types`, `sensepitch.crawler.match` | the [known crawler](#crawler-ip-lists) of the request, the most relevant list of the client address or a `User-Agent` entry, and how it matched, see the `Sp-Crawler-*` headers; the tier is a number, the types a string array. Before, `sensepitch.ip_traits` held them with the country and ASN in one string |
 | `sensepitch.tls.client.ja4` | JA4 TLS fingerprint, if enabled |
 | `sensepitch.request.fingerprint.sp1` | fingerprint of the request headers, version 1, if enabled, see [Fingerprinting](#fingerprinting) |
 | `sensepitch.protection.admission_token` | admission token of the protection: of a valid admission cookie, or the token issued for an accepted challenge answer |
 | `sensepitch.protection.admission_original_token`, `sensepitch.protection.admission_revisits` | the original admission token and number of expired admissions from verified `admission0` history, or the values issued with the response. Present in JSON and OTLP logs when history is available |
 | `sensepitch.protection.challenge_delay_ms` | on the request of the challenge page's stylesheet or script: milliseconds from issuing the challenge in the browser's `sensepitch-ch` cookie to receiving the request, about one round trip for the stylesheet, plus the parse time of the page for the script. Negative if another node with a clock ahead issued the challenge. Absent without a valid challenge cookie, see `sensepitch_challenge_delay_seconds` |
 | `sensepitch.traffic.type` | `human`, `bot` or `unknown`, see the `Sp-Traffic-Type` header |
-| `sensepitch.protection.bypass` | reason the protection was bypassed: `config-ip-match`, `config-uri-match` (a configured `bypass.remotes` or `bypass.uris`), `crawler-agent-match`, `crawler-fragment-agent-match`, `crawler-ip-match` (admitted IP list with a User-Agent, including a listed agent) |
+| `sensepitch.protection.bypass` | reason the protection was bypassed: `config-ip-match`, `config-uri-match` (a configured `bypass.remotes` or `bypass.uris`), `crawler-agent-match`, `crawler-prefix-agent-match`, `crawler-fragment-agent-match`, `crawler-regexp-agent-match` (an admitted `User-Agent` entry, matched exactly, by prefix, fragment or regexp), `crawler-ip-match` (admitted IP list with a User-Agent, including a listed agent) |
 | `sensepitch.request.cookie_present` | whether a cookie header was sent, not its content |
 | `sensepitch.request.header_names` | names of the request headers in the order and spelling the client sent them, without the headers the edge added or changed. Before, `host` came last in lower case and the edge's headers were listed |
 | `sensepitch.duration.receive_ns`, `…response_ns`, `…total_ns` | durations, see `RequestLogInfo` |

@@ -1,0 +1,3 @@
+tier: 3
+types: [search-engine-crawler]
+agent: "Mozilla/5.0 (compatible; MetaJobBot; https://www.metajob.de/crawler)"

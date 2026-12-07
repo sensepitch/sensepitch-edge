@@ -132,19 +132,22 @@ public interface RequestLogInfo {
   /// Autonomous system number of the client address as the lookup gave it, `null` if unknown
   String asn();
 
-  /// Vendor of the known crawler the client address matches, `null` if none, see
-  /// [IpTraits#crawler()]
+  /// Vendor of the known crawler of the request, `null` if none: the crawler of the client
+  /// address, [IpTraits#crawler()], or the `User-Agent` entry that decided, see [DetectCrawler]
   String crawlerVendor();
 
-  /// List name of the known crawler the client address matches, `null` if none
+  /// List name of the known crawler of the request, `null` if none
   String crawlerList();
 
-  /// Tier of the known crawler the client address matches, as the header holds it, `null` if none
+  /// Tier of the known crawler of the request, as the header holds it, `null` if none
   String crawlerTier();
 
-  /// Types of the known crawler the client address matches, separated by
+  /// Types of the known crawler of the request, separated by
   /// [IpTraitsHandler#TYPES_SEPARATOR], `null` if none
   String crawlerTypes();
+
+  /// How the known crawler of the request was recognized, a `CrawlerMatch` label, `null` if none
+  String crawlerMatch();
 
   /// The JA4 fingerprint of the TLS connection, `null` if not enabled or not taken
   String ja4();

@@ -7,7 +7,10 @@ import lombok.Builder;
 /// address, [IpTraits#crawler()], which needs `ipLookup.knownCrawlers`.
 ///
 /// @param disableBuiltinDatabase disable the crawler database that ships with Sensepitch
-/// @param crawlerTsv additional or alternative crawler database
+/// @param crawlerDirectory a directory with an additional or alternative crawler list, in the
+///   layout of the built-in one: one file `<organization>/<bot>.yaml` per entry, see
+///   [CrawlerAgent]. Every other file is an error; a missing directory or an invalid entry refuses
+///   the start. Read when the configuration is built, it is not watched for changes.
 /// @param admittedTierLevel a known crawler of tier 1 up to this tier is admitted. Tier 1 are the
 ///   most trustworthy lists. At least 1, the default is 1.
 /// @param excludeTypes types, e.g. `ai-training-crawler`; a known crawler with any of these types
@@ -16,7 +19,7 @@ import lombok.Builder;
 @Builder(toBuilder = true)
 public record DetectCrawlerConfig(
     boolean disableBuiltinDatabase,
-    String crawlerTsv,
+    String crawlerDirectory,
     int admittedTierLevel,
     List<String> excludeTypes) {
 
@@ -41,7 +44,7 @@ public record DetectCrawlerConfig(
         throw new IllegalArgumentException("detectCrawler.excludeTypes is missing");
       }
       return new DetectCrawlerConfig(
-          disableBuiltinDatabase, crawlerTsv, admittedTierLevel, List.copyOf(excludeTypes));
+          disableBuiltinDatabase, crawlerDirectory, admittedTierLevel, List.copyOf(excludeTypes));
     }
   }
 }

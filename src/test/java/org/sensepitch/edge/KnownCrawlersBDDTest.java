@@ -24,7 +24,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 /// `src/test/resources/sensepitch-known-crawlers` (addresses from its `expectations.json`): the
 /// most relevant list of the address is sent to the upstream and logged; if it is admitted it
 /// bypasses the protection, else it gets the challenge, also when a less relevant list would be
-/// admitted; an IP match wins over a User-Agent match. The matching of the lists is covered by
+/// admitted; an IP match wins over a User-Agent match, and a User-Agent entry that decides is
+/// reported and counted like a list. The matching of the lists is covered by
 /// [ReleasedListsKnownCrawlerIpLookupTest], the admission rule and the bypass order by [DetectCrawlerTest].
 @ExtendWith(SerenityJUnit5Extension.class)
 class KnownCrawlersBDDTest {
@@ -48,9 +49,19 @@ class KnownCrawlersBDDTest {
           SensepitchHeaders.PREFIX + "Ip-Traits",
           "crawler=forged/bot");
 
-  /// A User-Agent of the built-in `crawlers.tsv`
+  /// A User-Agent of the built-in list, tier 1
   static final Map<String, String> LISTED_AGENT =
       Map.of(HttpHeaderNames.USER_AGENT.toString(), "Twitterbot/1.0");
+
+  /// The built-in entry of [#LISTED_AGENT]
+  static final String TWITTERBOT = "twitter/twitterbot";
+
+  /// A User-Agent of the built-in list, tier 3, not admitted by default
+  static final Map<String, String> TIER3_AGENT =
+      Map.of(
+          HttpHeaderNames.USER_AGENT.toString(),
+          "Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile"
+              + " Safari/537.36 (compatible; Bytespider; spider-feedback@bytedance.com)");
 
   static final Map<String, String> NO_AGENT = Map.of();
 
@@ -76,9 +87,19 @@ class KnownCrawlersBDDTest {
         Arguments.of(1, none, "192.0.2.1", LISTED_AGENT, OK, SEARCH, IP_MATCH),
         // a listed address without a User-Agent is suspicious
         Arguments.of(1, none, "192.0.2.1", NO_AGENT, FORBIDDEN, SEARCH, null),
-        // a not admitted address keeps the User-Agent match
+        // a not admitted address keeps the User-Agent match, the entry is reported instead
         Arguments.of(
-            1, none, "198.51.100.1", LISTED_AGENT, OK, SEO, BypassCheck.REASON_CRAWLER_AGENT_MATCH),
+            1,
+            none,
+            "198.51.100.1",
+            LISTED_AGENT,
+            OK,
+            TWITTERBOT,
+            BypassCheck.REASON_CRAWLER_AGENT_MATCH),
+        // a User-Agent entry above the tier level: challenged, reported
+        Arguments.of(1, none, "8.8.8.8", TIER3_AGENT, FORBIDDEN, "bytedance/bytespider", null),
+        // the address is reported when neither the address nor the entry is admitted
+        Arguments.of(1, none, "198.51.100.1", TIER3_AGENT, FORBIDDEN, SEO, null),
         // no match at all
         Arguments.of(1, none, "8.8.8.8", BROWSER, FORBIDDEN, null, null));
   }
@@ -239,13 +260,13 @@ class KnownCrawlersBDDTest {
   /// The counted labels `vendor tier tag admitted` of one scenario of [#crawlerRequestsAreCounted]
   static List<String> searchTags(String admitted) {
     return List.of(
-        "example-search 1 search-engine-crawler " + admitted,
-        "example-search 1 mixed-pool " + admitted,
-        "example-search 1 seo-tool " + admitted);
+        "example-search 1 search-engine-crawler " + admitted + " ip",
+        "example-search 1 mixed-pool " + admitted + " ip",
+        "example-search 1 seo-tool " + admitted + " ip");
   }
 
   /// Tier level, excluded types, client address, request headers and the expected series of
-  /// `sensepitch_crawler_requests_total`, `vendor tier tag admitted`, each counted once
+  /// `sensepitch_crawler_requests_total`, `vendor tier tag admitted match`, each counted once
   static Stream<Arguments> crawlerCounts() {
     List<String> none = List.of();
     List<String> ai = List.of("ai-search-crawler");
@@ -259,21 +280,31 @@ class KnownCrawlersBDDTest {
             "192.0.2.64",
             BROWSER,
             List.of(
-                "example-ai 1 user-triggered-fetcher false",
-                "example-ai 1 ai-search-crawler false")),
+                "example-ai 1 user-triggered-fetcher false ip",
+                "example-ai 1 ai-search-crawler false ip")),
         // tier 2 above the level
-        Arguments.of(1, none, "198.51.100.1", BROWSER, List.of("example-seo 2 seo-tool false")),
+        Arguments.of(1, none, "198.51.100.1", BROWSER, List.of("example-seo 2 seo-tool false ip")),
         // no User-Agent: not admitted
         Arguments.of(1, none, "192.0.2.1", NO_AGENT, searchTags("false")),
-        // let through by the User-Agent, not by the list
+        // let through by the User-Agent entry, which is counted instead of the list
         Arguments.of(
-            1, none, "198.51.100.1", LISTED_AGENT, List.of("example-seo 2 seo-tool false")),
+            1, none, "198.51.100.1", LISTED_AGENT, List.of("twitter 1 preview true ua-exact")),
+        // a User-Agent entry without a crawler address
+        Arguments.of(1, none, "8.8.8.8", LISTED_AGENT, List.of("twitter 1 preview true ua-exact")),
+        // a User-Agent entry above the tier level
+        Arguments.of(
+            1,
+            none,
+            "8.8.8.8",
+            TIER3_AGENT,
+            List.of("bytedance 3 ai-training-crawler false ua-exact")),
         // no crawler address: nothing counted
         Arguments.of(1, none, "8.8.8.8", BROWSER, none));
   }
 
-  /// `sensepitch_crawler_requests_total` counts the most relevant list of the address once per
-  /// tag, admitted only when that list let the request bypass
+  /// `sensepitch_crawler_requests_total` counts the deciding crawler once per tag, the most
+  /// relevant list of the address or a User-Agent entry, admitted only when it let the request
+  /// bypass
   @ParameterizedTest
   @MethodSource("crawlerCounts")
   void crawlerRequestsAreCounted(
@@ -313,7 +344,8 @@ class KnownCrawlersBDDTest {
             .then_the_request_log_has_crawler_and_bypass(AI, BypassCheck.REASON_CONFIG_URI_MATCH);
     assertThat(crawlerCounts(steps, 1))
         .containsExactlyInAnyOrder(
-            "example-ai 1 user-triggered-fetcher false", "example-ai 1 ai-search-crawler false");
+            "example-ai 1 user-triggered-fetcher false ip",
+            "example-ai 1 ai-search-crawler false ip");
   }
 
   /// Each request on a keep-alive connection counts, the list is looked up once per connection
@@ -330,7 +362,7 @@ class KnownCrawlersBDDTest {
     assertThat(crawlerCounts(steps, 2)).containsExactlyInAnyOrderElementsOf(searchTags("true"));
   }
 
-  /// The series of `sensepitch_crawler_requests_total` as `vendor tier tag admitted`; asserts that
+  /// The series of `sensepitch_crawler_requests_total` as `vendor tier tag admitted match`; asserts that
   /// each has the ingress `withprotection.com` and the value `count`
   static List<String> crawlerCounts(CompleteTest.Steps steps, int count) {
     return steps.proxy.metrics().crawlerRequestCounter.collect().getDataPoints().stream()
@@ -343,7 +375,8 @@ class KnownCrawlersBDDTest {
                   point.getLabels().get("vendor"),
                   point.getLabels().get("tier"),
                   point.getLabels().get("tag"),
-                  point.getLabels().get("admitted"));
+                  point.getLabels().get("admitted"),
+                  point.getLabels().get("match"));
             })
         .toList();
   }

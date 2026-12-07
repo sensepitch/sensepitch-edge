@@ -5,10 +5,12 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
+import java.util.List;
 import org.sensepitch.edge.ProxyMetrics.DeflectorOutcome;
 
 /// The protection plugin of a [Deflector]: passes a request with a valid admission cookie or a
@@ -36,7 +38,7 @@ public class DeflectorHandler implements ProtectionPlugin {
     Deflector.AdmissionCheck admission = deflector.checkAdmissionCookie(request);
     boolean accepted = admission.accepted();
     boolean bypassed = !accepted && deflector.needsBypass(ctx, request);
-    countCrawler(ctx, request, bypassed);
+    countCrawler(request, bypassed);
     if (accepted) {
       request.headers().set(Deflector.TRAFFIC_TYPE_HEADER, Deflector.TRAFFIC_HUMAN);
       metrics.countDeflectorRequest(request, DeflectorOutcome.PASSED);
@@ -97,20 +99,27 @@ public class DeflectorHandler implements ProtectionPlugin {
     return true;
   }
 
-  /// Counts a request from a known crawler address in [ProxyMetrics#crawlerRequestCounter], once
-  /// per request. The list is the one of the connection, [IpTraitsHandler#ipTraits], it is
-  /// admitted if it let the request bypass, see [ProxyMetrics#countCrawlerRequest].
-  private void countCrawler(ChannelHandlerContext ctx, HttpRequest request, boolean bypassed) {
-    KnownCrawler crawler = IpTraitsHandler.ipTraits(ctx.channel()).crawler();
-    if (crawler == null) {
+  /// Counts a request of a known crawler in [ProxyMetrics#crawlerRequestCounter], once per
+  /// request. The crawler is the one of the request headers, set by [IpTraitsHandler] for the
+  /// address and replaced by [DetectCrawler] when a `User-Agent` entry decides; a client cannot
+  /// send them, see [StripEdgeHeadersHandler]. It is admitted if it let the request bypass with
+  /// the reason of its match.
+  private void countCrawler(HttpRequest request, boolean bypassed) {
+    HttpHeaders headers = request.headers();
+    String vendor = headers.get(IpTraitsHandler.CRAWLER_VENDOR_HEADER);
+    if (vendor == null) {
       return;
     }
-    boolean admitted =
-        bypassed
-            && request
-                .headers()
-                .contains(BypassCheck.HEADER, BypassCheck.REASON_CRAWLER_IP_MATCH, false);
-    metrics.countCrawlerRequest(request, crawler, admitted);
+    CrawlerMatch match = CrawlerMatch.ofLabel(headers.get(IpTraitsHandler.CRAWLER_MATCH_HEADER));
+    boolean admitted = bypassed && headers.contains(BypassCheck.HEADER, match.bypassReason, false);
+    String types = headers.get(IpTraitsHandler.CRAWLER_TYPES_HEADER);
+    metrics.countCrawlerRequest(
+        request,
+        vendor,
+        headers.get(IpTraitsHandler.CRAWLER_TIER_HEADER),
+        types == null ? List.of() : List.of(types.split(IpTraitsHandler.TYPES_SEPARATOR)),
+        match,
+        admitted);
   }
 
   private static void report(ChannelHandlerContext ctx, DeflectorOutcome outcome) {

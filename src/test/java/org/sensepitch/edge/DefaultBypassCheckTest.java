@@ -12,7 +12,6 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpVersion;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -51,16 +50,15 @@ public class DefaultBypassCheckTest {
   /// The configured crawler detection replaces the default one, see [DetectCrawlerTest] for its
   /// rules
   @Test
-  public void configuredCrawlerList(@TempDir Path dir) throws Exception {
-    Path tsv = dir.resolve("crawlers.tsv");
-    Files.writeString(tsv, DetectCrawlerTest.TSV_HEADER + "Me\tcrawler\t\t\t\tMyBot/1.0\n");
+  public void configuredCrawlerList(@TempDir Path list) throws Exception {
+    DetectCrawlerTest.writeEntry(list, "me", "mybot", DetectCrawlerTest.MY_BOT);
     BypassCheck check =
         new DefaultBypassCheck(
             BypassConfig.builder()
                 .detectCrawler(
                     DetectCrawlerConfig.builder()
                         .disableBuiltinDatabase(true)
-                        .crawlerTsv(tsv.toString())
+                        .crawlerDirectory(list.toString())
                         .build())
                 .build());
     Channel channel = new EmbeddedChannel();

@@ -1,40 +1,46 @@
-# Crawler IP lists from the Sensepitch Known Crawlers release (draft)
+# Crawler detection
 
-**Draft, partly implemented.** The edge recognises crawlers by their User-Agent
-([`DetectCrawler`](../../src/main/java/org/sensepitch/edge/DetectCrawler.java), `crawlers.tsv`) and
-by their address. The IP lists embedded in the JAR (`src/main/resources/crawler-ips/`) were
-removed on 2026-11-28. This document records how the release of
-[sensepitch-known-crawlers](https://github.com/sensepitch/sensepitch-known-crawlers), read from a
-directory, replaces them.
+The edge lets known crawlers bypass the protection by two kinds of evidence: the client address,
+on a list of the [Sensepitch Known Crawlers](https://github.com/sensepitch/sensepitch-known-crawlers)
+release, and the `User-Agent`, matched against the entries of the built-in list
+[`crawlers/`](../../src/main/resources/crawlers/) and an optional list of the operator.
 [`ReleasedListsKnownCrawlerIpLookup`](../../src/main/java/org/sensepitch/edge/ReleasedListsKnownCrawlerIpLookup.java),
 an implementation of
 [`KnownCrawlerIpLookup`](../../src/main/java/org/sensepitch/edge/KnownCrawlerIpLookup.java),
-reads that release; configured with `ipLookup.knownCrawlers`
+reads the release; configured with `ipLookup.knownCrawlers`
 ([`KnownCrawlersConfig`](../../src/main/java/org/sensepitch/edge/KnownCrawlersConfig.java)) the
 IP lookup reports the most relevant matching list.
 [`DetectCrawler`](../../src/main/java/org/sensepitch/edge/DetectCrawler.java), configured with
-[`DetectCrawlerConfig`](../../src/main/java/org/sensepitch/edge/DetectCrawlerConfig.java), decides
-whether it is admitted, and checks the address before the User-Agent.
-The work is tracked in [`TODO.md`](../../TODO.md) under "Protection, admission".
+[`DetectCrawlerConfig`](../../src/main/java/org/sensepitch/edge/DetectCrawlerConfig.java), reads
+the `User-Agent` entries ([`CrawlerAgent`](../../src/main/java/org/sensepitch/edge/CrawlerAgent.java)),
+checks the address before the `User-Agent` and decides whether the crawler is admitted. This
+document records why it is built this way. Until 2026-12-07 it covered only the IP lists, as
+`known-crawlers-draft.md`.
 
 ## Purpose and scope
 
-The embedded lists go stale between edge releases, and only a few vendors are in them. The
-release has many vendors, a tier per list (how trustworthy the list is, 1 the most) and tags
-(e.g. `search-engine-crawler`, `ai-training-crawler`), updated independently of the edge.
+A crawler that is wanted, e.g. a search engine or a link preview, must reach the site without
+solving the challenge, and anyone else must not pass as one.
 
-- Only the IP lists are replaced. The User-Agent list (`crawlers.tsv`, `DetectCrawlerConfig`)
-  stays, without the crawlers the release covers, see "User-Agent rows of crawlers in the release
-  are removed".
+- The IP lists embedded in the JAR (`src/main/resources/crawler-ips/`), removed on 2026-11-28,
+  went stale between edge releases and had only a few vendors. The release has many vendors, a
+  tier per list (how trustworthy the list is, 1 the most) and tags (e.g.
+  `search-engine-crawler`, `ai-training-crawler`), updated independently of the edge.
+- Anyone can send a crawler's `User-Agent`, so it is the weaker evidence: the built-in list keeps
+  only the crawlers the release does not cover, and a `User-Agent` entry is admitted by the same
+  policy as a list, see "One model for address and User-Agent matches".
+- The operator states one policy, `admittedTierLevel` and `excludeTypes`, and sees in the
+  headers, the request log and one counter which crawler decided and how it matched.
 - A breaking change is allowed, see "Operator-visible changes".
-- The format is described in the release's README; the fixture in
+- The release format is described in the release's README; the fixture in
   [`src/test/resources/sensepitch-known-crawlers/`](../../src/test/resources/sensepitch-known-crawlers/README.md)
   holds tier zips in that format, and its `expectations.json` is the test oracle for the
   matching.
 
 ## Design decisions
 
-Decided on 2026-11-27, completed on 2026-11-28.
+The decisions on the IP lists were made from 2026-11-27 to 2026-12-01, those on the `User-Agent`
+entries on 2026-12-07; each section gives its date where it differs.
 
 ### Configuration: the directory with the lookup, the admission with the crawler detection
 
@@ -65,8 +71,10 @@ previous lists and counts the rejection, as a reload does for other files.
 
 ### Not admitted is not invisible
 
-The headers and the request log name the most relevant list whether it is admitted or not. The
-planned counter will also distinguish admitted and excluded lists.
+The headers and the request log name the most relevant list whether it is admitted or not, and
+`sensepitch_crawler_requests_total` counts it with `admitted`, see "A crawler counter with the
+deciding match". A `User-Agent` entry that lets the request through is named instead, see "One
+model for address and User-Agent matches".
 
 ### Several matches: the most relevant list alone decides
 
@@ -91,7 +99,8 @@ never from a request header, so a client cannot fake them, and needs no second l
 ### Separate headers and log fields instead of a traits header
 
 Each property of the list is its own upstream header (`Sp-Crawler-Vendor`, `-List`, `-Tier`,
-`-Types`) and its own request log field (`sensepitch.crawler.*`), decided 2026-11-29. A query
+`-Types`, since 2026-12-07 `-Match`) and its own request log field (`sensepitch.crawler.*`),
+decided 2026-11-29. A query
 selects on `sensepitch.crawler.vendor` directly, an upstream reads a header without a parser,
 and no escaping is needed: the names are checked when the release is read (visible ASCII without
 whitespace, `,` or `/`, the separator of vendor and list name in the plain text request log),
@@ -105,9 +114,9 @@ fooled.
 ### An IP match wins over a User-Agent match
 
 When the User-Agent and the address both match, the bypass reason is `crawler-ip-match` (decided
-2026-11-28): the address is the stronger evidence, a User-Agent can be set by anyone. Today
+2026-11-28): the address is the stronger evidence, a User-Agent can be set by anyone. Before,
 `DetectCrawler.allowBypass` checked the User-Agent first and recorded `crawler-agent-match`; it
-now checks the address first (implemented).
+now checks the address first.
 
 ### No User-Agent, no bypass
 
@@ -116,10 +125,10 @@ now checks the address first (implemented).
 (decided 2026-11-28): real crawlers send a User-Agent, a request without one is suspicious. The
 class doc of `DetectCrawler` says so.
 
-### User-Agent rows of crawlers in the release are removed
+### User-Agent entries of crawlers in the release are removed
 
 Decided on 2026-12-07: a crawler on a list of the release, whatever its tier, is no longer in the
-built-in `crawlers.tsv`. Anyone can send a crawler's User-Agent, so a row for a crawler with
+built-in User-Agent list. Anyone can send a crawler's User-Agent, so a row for a crawler with
 published addresses only opens the protection to whoever copies it; it also bypassed
 `excludeTypes` and `admittedTierLevel`, e.g. GPTBot (`ai-training-crawler`) was let through by
 its User-Agent when the operator excluded the type. The release has no User-Agents, so the rows
@@ -143,12 +152,75 @@ were matched to the lists by vendor and bot name, checked against release
 
 SemrushBot stays: the release has only `semrush/siteauditbot`, a different bot. The other rows
 are of vendors not in the release. The spreadsheet `crawlers.ods`, from which the TSV was
-exported, is removed; the TSV is the only source.
+exported, is removed. The rows were TSV rows then; the list is now one file per entry, see the
+next section.
 
 Consequence: with the default `admittedTierLevel` of 1, the tier 2 and 3 crawlers above get the
 challenge, and without the release (no scratch directory, downloads disabled, the first download
-not yet done) all of them do. A crawler added to the release later is removed from the TSV the
+not yet done) all of them do. A crawler added to the release later is removed from the list the
 same way.
+
+### One YAML file per User-Agent entry, `<organization>/<bot>.yaml`
+
+Decided on 2026-12-07: the built-in list
+[`src/main/resources/crawlers/`](../../src/main/resources/crawlers/) has one file per entry,
+read into [`CrawlerAgent`](../../src/main/java/org/sensepitch/edge/CrawlerAgent.java), in the
+layout of the release's registry (`registry/<vendor>/<listname>.yaml`). It replaces
+`crawlers.tsv`, where most rows had no organization and the columns were mostly empty. A file
+states the organization by its directory, so the list can be compared with the release by vendor;
+an entry is added, removed or reviewed as one file. The category column became `types`, see the
+next section (WhatsApp, a user triggered client, is its own organization with
+`types: [user-triggered-client]`). The ASN of the Meta rows, which no code read, became a
+comment.
+
+The operator's own list, `detectCrawler.crawlerDirectory`, has the same layout and replaces
+`detectCrawler.crawlerTsv`, so there is one format and one reader. A file at another place, or not
+ending in `.yaml`, refuses the list instead of being ignored, and unknown keys are rejected: a
+typo in an entry does not silently disable it.
+
+The built-in list is a resource directory. A class path resource directory cannot be listed
+through the class loader, so it is read from the code source of `DetectCrawler`: the class
+directory in a build, the JAR, opened with `FileSystems.newFileSystem(Path)`, when deployed. That
+variant registers no file system, so `DetectCrawler`s built at the same time, on a reload or for
+several deflectors, do not collide. Opening the fat JAR reads its central directory once per
+construction; not measured, inferred to be small next to building the rest of the configuration.
+
+### One model for address and User-Agent matches
+
+Decided on 2026-12-07. A `User-Agent` entry has a `tier` and `types` like a list of the release
+and becomes a [`KnownCrawler`](../../src/main/java/org/sensepitch/edge/KnownCrawler.java), its
+organization the vendor, its bot the list name. The same admission rule applies,
+`admittedTierLevel` and `excludeTypes`, so the operator states one policy for both kinds of
+evidence; before, a listed `User-Agent` bypassed whatever the policy said, e.g. Bytespider with
+`ai-training-crawler` excluded. The headers, the log fields and
+`sensepitch_crawler_requests_total` describe one crawler per request, the deciding one, with how
+it was recognized in a new `match` value
+([`CrawlerMatch`](../../src/main/java/org/sensepitch/edge/CrawlerMatch.java)): `ip`,
+`ua-exact`, `ua-prefix`, `ua-fragment`, `ua-regexp`. Before, a `User-Agent` bypass recorded only
+its reason, not which entry, and was not counted.
+
+- **Which crawler is reported**: an admitted list of the address; else the first matching entry
+  if it is admitted, replacing the list of the address that is not; with nothing admitted the
+  list of the address, or the matched entry if the address matches no list. As for the lists of
+  an address, the first match alone decides, so what is reported is what was decided on.
+- **Ways to match and their order**: exact, prefix, fragment, regexp (maintainer's order). Exact
+  is one map lookup; prefixes use [`PrefixTree`](../../src/main/java/org/sensepitch/edge/PrefixTree.java),
+  the longest prefix wins; fragments are only tried if the `User-Agent` contains `http`; regexps
+  last, the only scan that runs for every browser. Fragments and regexps of several entries are
+  tried in `KnownCrawler.ORDER`, so the result does not depend on the order of the directory
+  listing. Two entries with the same value for the same way are refused, they could not be told
+  apart.
+- **Carrier**: the request headers, as for the list of the address: `IpTraitsHandler` sets them
+  with `Sp-Crawler-Match: ip`, `DetectCrawler` replaces them through the same writer, and
+  `DeflectorHandler` counts from them. A client cannot send them, every `Sp-` header is stripped.
+  The counter reads back the tier and the types as strings; their values come from the loaded
+  lists and entries, so the cardinality stays bounded by them.
+- **Built-in tiers**, proposed by the agent for review: 1 for link previews users trigger, the
+  large search engines and price comparison; 2 for SEO tools, Meta's AI crawler and PetalBot; 3
+  for small or data harvesting bots. Types use the release vocabulary, except
+  `user-triggered-client` (maintainer's choice) and `price-comparison`, which the release lacks.
+- **Own entries replace built-in ones** of the same organization and bot, so an operator can
+  change the tier of one built-in entry without copying the whole list.
 
 ### Updates by the file watcher
 
@@ -198,7 +270,9 @@ Implemented (2026-11-29): `DeflectorHandler` counts every request that reaches t
 an address with a known crawler, once, with the list of the connection; one increment per type, a
 list without types with `tag="none"`. `admitted` is `true` only for a bypass with reason
 `crawler-ip-match`; a request let through by an admission cookie, a listed `User-Agent` or a
-configured bypass counts as `false`.
+configured bypass counts as `false`. Since 2026-12-07 it counts the deciding crawler, a list or
+a `User-Agent` entry, with the label `match`, see "One model for address and User-Agent
+matches"; the built-in entries add at most 23 vendor and list pairs to the bound above.
 
 ## Operator-visible changes
 
@@ -211,8 +285,17 @@ configured bypass counts as `false`.
 - The bypass reason of a request that matches by User-Agent and address changes from
   `crawler-agent-match` to `crawler-ip-match`.
 - The new counter `sensepitch_crawler_requests_total`.
-- The User-Agents of the crawlers in the release no longer bypass, see "User-Agent rows of
+- The User-Agents of the crawlers in the release no longer bypass, see "User-Agent entries of
   crawlers in the release are removed"; the tier 2 and 3 ones need a raised `admittedTierLevel`.
+- `detectCrawler.crawlerTsv` is replaced by `detectCrawler.crawlerDirectory`, a directory of
+  `<organization>/<bot>.yaml` files, see "One YAML file per User-Agent entry".
+- `User-Agent` entries have a tier and types and are admitted like lists: the built-in entries of
+  tier 2 and 3 get the challenge by default, `excludeTypes` applies to them. A deciding entry is
+  reported in the `Sp-Crawler-*` headers and `sensepitch.crawler.*` fields and counted in
+  `sensepitch_crawler_requests_total`, which has the new label `match`; new are
+  `Sp-Crawler-Match`, `sensepitch.crawler.match` and the bypass reasons
+  `crawler-prefix-agent-match` and `crawler-regexp-agent-match`. See "One model for address and
+  User-Agent matches".
 - A zip added, removed or renamed into the directory reloads the configuration; the new counter
   `sensepitch_known_crawlers_rejected_total` counts rejected reads.
 
@@ -223,3 +306,9 @@ configured bypass counts as `false`.
 - A crawler address without a `User-Agent` is not admitted, see above.
 - `sensepitch_crawler_requests_total` is counted by the deflector: requests to a site without
   protection, or with another protection than the deflector, are not counted.
+- The `User-Agent` is only checked by the deflector, for a request without a valid admission
+  cookie: a request with one, or to a site without protection, reports only the list of the
+  address.
+- A regexp entry runs against every `User-Agent` no other way matched, ordinary browsers
+  included. Its cost and its backtracking are the responsibility of whoever writes it; the
+  length of the `User-Agent` is bounded by the header size limit only.

@@ -1,0 +1,3 @@
+tier: 3
+types: [security-crawler]
+agent: "Mozilla/5.0 (compatible; Sansec Security Monitor/1.0; +https://sansec.io/monitor)"

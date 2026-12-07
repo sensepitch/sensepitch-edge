@@ -16,7 +16,7 @@ class DetectCrawlerConfigTest {
   void defaults() {
     DetectCrawlerConfig config = DetectCrawlerConfig.builder().build();
     assertThat(config.disableBuiltinDatabase()).isFalse();
-    assertThat(config.crawlerTsv()).isNull();
+    assertThat(config.crawlerDirectory()).isNull();
     assertThat(config.admittedTierLevel()).isEqualTo(1);
     assertThat(config.excludeTypes()).isEmpty();
   }

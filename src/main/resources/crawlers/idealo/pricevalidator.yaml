@@ -1,0 +1,3 @@
+tier: 1
+types: [price-comparison]
+agent: "Mozilla/5.0 (compatible; idealo-bot pricevalidator; https://partner.idealo.com/de/bot/)"

@@ -17,7 +17,7 @@ The current list is in the README, "Headers sent to the upstream".
 
 The crawler change replaced the combined `Sp-Ip-Traits` header by one header per property
 (`Sp-Crawler-Vendor`, `-List`, `-Tier`, `-Types`), see
-[known-crawlers-draft.md](known-crawlers-draft.md), "Separate headers and log fields instead of a
+[crawler-detection.md](crawler-detection.md), "Separate headers and log fields instead of a
 traits header". One header per property is easy to read and to query, but each header costs on
 both sides: bytes on every forwarded request, header parsing and table space in the upstream,
 and limits like a maximum header count or size in the upstream server. It is open whether the
@@ -202,7 +202,7 @@ and handle HTTP header and trailer fields".
 - Inferred: the values the edge sends today are already valid Tokens or Integers (country and
   JA4 are tokens, ASN and tier integers; vendor, list and type names are visible ASCII without
   whitespace, `,` or `/` by the release check of
-  [known-crawlers-draft.md](known-crawlers-draft.md), but a name that starts with a digit is
+  [crawler-detection.md](crawler-detection.md), but a name that starts with a digit is
   not a Token and would need a String). So a dictionary needs no escaping if the release check
   also requires a leading letter, or if the names are always sent as Strings.
 

@@ -91,6 +91,11 @@ interface RequestBackedLogInfo extends RequestLogInfo {
   }
 
   @Override
+  default String crawlerMatch() {
+    return request().headers().get(IpTraitsHandler.CRAWLER_MATCH_HEADER);
+  }
+
+  @Override
   default String ja4() {
     return request().headers().get(Ja4HeaderHandler.JA4_HEADER);
   }

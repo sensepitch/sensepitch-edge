@@ -21,8 +21,14 @@ public interface BypassCheck {
   /// Bypass reason: the user agent is a known crawler
   String REASON_CRAWLER_AGENT_MATCH = "crawler-agent-match";
 
+  /// Bypass reason: the user agent starts with the prefix of a known crawler
+  String REASON_CRAWLER_PREFIX_AGENT_MATCH = "crawler-prefix-agent-match";
+
   /// Bypass reason: the user agent contains a known crawler fragment
   String REASON_CRAWLER_FRAGMENT_AGENT_MATCH = "crawler-fragment-agent-match";
+
+  /// Bypass reason: the user agent matches the regular expression of a known crawler
+  String REASON_CRAWLER_REGEXP_AGENT_MATCH = "crawler-regexp-agent-match";
 
   /// Bypass reason: the IP traits mark the client address as crawler
   String REASON_CRAWLER_IP_MATCH = "crawler-ip-match";

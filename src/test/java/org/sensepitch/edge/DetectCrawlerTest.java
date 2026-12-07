@@ -9,9 +9,13 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpVersion;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -21,7 +25,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 public class DetectCrawlerTest {
 
   @Test
-  public void testCrawlerTsv() throws Exception {
+  public void builtinList() {
     DetectCrawler detectCrawler = new DetectCrawler(DetectCrawlerConfig.builder().build());
     assertThat(checkBypass(detectCrawler, "Any")).isFalse();
     assertThat(checkBypass(detectCrawler, null)).isFalse();
@@ -121,45 +125,289 @@ public class DetectCrawlerTest {
     return f;
   }
 
-  static final String TSV_HEADER =
-      "organization\tcategory\tASN\tremark\tfragment-agent-match\tagent-match\n";
+  /// Writes the entry `<organization>/<bot>.yaml` of an own crawler list
+  static void writeEntry(Path list, String organization, String bot, String yaml)
+      throws IOException {
+    Path directory = Files.createDirectories(list.resolve(organization));
+    Files.writeString(directory.resolve(bot + DetectCrawler.FILE_SUFFIX), yaml);
+  }
 
-  /// An own crawler list replaces the built-in one.
+  /// An entry of an own crawler list, admitted by default
+  static final String MY_BOT = "tier: 1\nagent: \"MyBot/1.0\"\n";
+
+  private static DetectCrawler ownList(Path list) {
+    return ownList(list, DetectCrawlerConfig.builder());
+  }
+
+  private static DetectCrawler ownList(Path list, DetectCrawlerConfig.Builder config) {
+    return new DetectCrawler(
+        config.disableBuiltinDatabase(true).crawlerDirectory(list.toString()).build());
+  }
+
+  /// Runs the check for `agent` from a client whose address has the known crawler `address`
+  ///
+  /// @param address `null` for an address without one
+  private static HttpRequest check(
+      DetectCrawler detectCrawler, String agent, KnownCrawler address, boolean bypassed) {
+    HttpRequest request = request(agent);
+    var channel = new EmbeddedChannel();
+    if (address != null) {
+      channel.attr(IpTraitsHandler.IP_TRAITS).set(IpTraits.builder().crawler(address).build());
+    }
+    assertThat(detectCrawler.allowBypass(channel, request)).as(agent).isEqualTo(bypassed);
+    channel.finishAndReleaseAll();
+    return request;
+  }
+
+  /// Asserts the crawler headers of a request, `name` and `match` `null` for none
+  private static void assertCrawler(HttpRequest request, String name, CrawlerMatch match) {
+    var headers = request.headers();
+    String vendor = headers.get(IpTraitsHandler.CRAWLER_VENDOR_HEADER);
+    assertThat(
+            vendor == null ? null : vendor + "/" + headers.get(IpTraitsHandler.CRAWLER_LIST_HEADER))
+        .isEqualTo(name);
+    assertThat(headers.get(IpTraitsHandler.CRAWLER_MATCH_HEADER))
+        .isEqualTo(match == null ? null : match.label);
+  }
+
+  /// Each way to match, with its reason and the entry reported in the crawler headers; an own
+  /// list replaces the built-in one
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "'{tier: 1, agent: MyBot/1.0}'                    | MyBot/1.0                | UA_EXACT",
+        "'{tier: 1, prefix: MyBot/}'                      | MyBot/2.0                | UA_PREFIX",
+        "'{tier: 1, fragment: +https://example.com/bot}'  | X +https://example.com/bot | UA_FRAGMENT",
+        "'{tier: 1, regexp: \"Bot/\\\\d+ \\\\(mine\\\\)\"}' | MyBot/3 (mine)           | UA_REGEXP",
+      })
+  public void eachWayToMatch(String yaml, String agent, CrawlerMatch match, @TempDir Path list)
+      throws Exception {
+    writeEntry(list, "me", "mybot", yaml);
+    DetectCrawler detectCrawler = ownList(list);
+    HttpRequest request = check(detectCrawler, agent, null, true);
+    assertCrawler(request, "me/mybot", match);
+    assertThat(request.headers().get(BypassCheck.HEADER)).isEqualTo(match.bypassReason);
+    assertThat(request.headers().get(IpTraitsHandler.CRAWLER_TIER_HEADER)).isEqualTo("1");
+    assertThat(request.headers().get(Deflector.TRAFFIC_TYPE_HEADER))
+        .isEqualTo(Deflector.TRAFFIC_BOT);
+    check(detectCrawler, "Twitterbot/1.0", null, false);
+    check(detectCrawler, "Other http", null, false);
+  }
+
+  /// Exact before prefix before fragment before regexp; among prefixes the longest, among
+  /// fragments and regexps the most relevant entry. The first match decides, also if it is not
+  /// admitted.
   @Test
-  public void ownTsvWithoutBuiltinDatabase(@TempDir Path dir) throws Exception {
-    Path tsv = dir.resolve("crawlers.tsv");
-    Files.writeString(tsv, TSV_HEADER + "Me\tcrawler\t\t\t\tMyBot/1.0\n");
+  public void orderOfTheWaysToMatch(@TempDir Path list) throws Exception {
+    String agent = "MyBot/1.0 (+http://example.com/bot)";
+    writeEntry(list, "a", "exact", "{tier: 1, agent: \"" + agent + "\"}");
+    writeEntry(list, "b", "prefix", "{tier: 1, prefix: MyBot/}");
+    writeEntry(list, "b", "longer-prefix", "{tier: 3, prefix: MyBot/1}");
+    writeEntry(list, "c", "fragment", "{tier: 2, fragment: \"http://example.com\"}");
+    writeEntry(list, "c", "other-fragment", "{tier: 1, fragment: \"+http://example.com/bot\"}");
+    writeEntry(list, "d", "regexp", "{tier: 1, regexp: MyBot}");
+    DetectCrawler detectCrawler = ownList(list);
+    assertCrawler(check(detectCrawler, agent, null, true), "a/exact", CrawlerMatch.UA_EXACT);
+    assertCrawler(
+        check(detectCrawler, "MyBot/1.1 (+http://example.com/bot)", null, false),
+        "b/longer-prefix",
+        CrawlerMatch.UA_PREFIX);
+    assertCrawler(
+        check(detectCrawler, "MyBot/2.0", null, true), "b/prefix", CrawlerMatch.UA_PREFIX);
+    assertCrawler(
+        check(detectCrawler, "Your MyBot +http://example.com/bot", null, true),
+        "c/other-fragment",
+        CrawlerMatch.UA_FRAGMENT);
+    assertCrawler(
+        check(detectCrawler, "Your MyBot", null, true), "d/regexp", CrawlerMatch.UA_REGEXP);
+  }
+
+  /// An entry is admitted by the rule of the address lists: tier and excluded types
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "1 | ''         | 1 | seo-tool | true",
+        "1 | ''         | 2 | seo-tool | false",
+        "2 | ''         | 2 | seo-tool | true",
+        "1 | seo-tool   | 1 | seo-tool | false",
+        "1 | ads-crawler | 1 | seo-tool | true",
+      })
+  public void admissionOfAnEntry(
+      int admittedTierLevel,
+      String excludeType,
+      int tier,
+      String type,
+      boolean admitted,
+      @TempDir Path list)
+      throws Exception {
+    writeEntry(list, "me", "mybot", "{tier: " + tier + ", types: [" + type + "], agent: MyBot}");
     DetectCrawler detectCrawler =
-        new DetectCrawler(
+        ownList(
+            list,
             DetectCrawlerConfig.builder()
-                .disableBuiltinDatabase(true)
-                .crawlerTsv(tsv.toString())
-                .build());
-    assertThat(checkBypass(detectCrawler, "MyBot/1.0")).isTrue();
-    assertThat(checkBypass(detectCrawler, "Twitterbot/1.0")).isFalse();
+                .admittedTierLevel(admittedTierLevel)
+                .excludeTypes(excludeType.isEmpty() ? List.of() : List.of(excludeType)));
+    HttpRequest request = check(detectCrawler, "MyBot", null, admitted);
+    assertCrawler(request, "me/mybot", CrawlerMatch.UA_EXACT);
+    assertThat(request.headers().get(IpTraitsHandler.CRAWLER_TYPES_HEADER)).isEqualTo(type);
+  }
+
+  /// One crawler is reported: an admitted address before an entry; an admitted entry instead of
+  /// an address that is not admitted; with nothing admitted the address, as [IpTraitsHandler]
+  /// set it, here none
+  @Test
+  public void theDecidingCrawlerIsReported(@TempDir Path list) throws Exception {
+    writeEntry(list, "me", "mybot", MY_BOT);
+    writeEntry(list, "me", "lowbot", "{tier: 3, types: [seo-tool], agent: LowBot}");
+    DetectCrawler detectCrawler = ownList(list);
+    KnownCrawler tier2 = new KnownCrawler("example", "bot", 2, List.of());
+    HttpRequest admittedAddress = check(detectCrawler, "MyBot/1.0", AMAZONBOT, true);
+    assertCrawler(admittedAddress, null, null);
+    assertThat(admittedAddress.headers().get(BypassCheck.HEADER))
+        .isEqualTo(BypassCheck.REASON_CRAWLER_IP_MATCH);
+    assertCrawler(
+        check(detectCrawler, "MyBot/1.0", tier2, true), "me/mybot", CrawlerMatch.UA_EXACT);
+    assertCrawler(check(detectCrawler, "LowBot", tier2, false), null, null);
+    HttpRequest entryOnly = check(detectCrawler, "LowBot", null, false);
+    assertCrawler(entryOnly, "me/lowbot", CrawlerMatch.UA_EXACT);
+    assertThat(entryOnly.headers().get(BypassCheck.HEADER)).isNull();
+  }
+
+  /// The built-in entries have a tier: a tier 3 entry gets the challenge with the defaults
+  @Test
+  public void builtinEntriesHaveATier() {
+    DetectCrawler detectCrawler = new DetectCrawler(DetectCrawlerConfig.builder().build());
+    String bytespider =
+        "Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile"
+            + " Safari/537.36 (compatible; Bytespider; spider-feedback@bytedance.com)";
+    assertCrawler(
+        check(detectCrawler, bytespider, null, false),
+        "bytedance/bytespider",
+        CrawlerMatch.UA_EXACT);
+    assertCrawler(
+        check(detectCrawler, "Twitterbot/1.0", null, true),
+        "twitter/twitterbot",
+        CrawlerMatch.UA_EXACT);
+  }
+
+  /// An own entry replaces the built-in one of the same organization and bot
+  @Test
+  public void ownEntryReplacesBuiltin(@TempDir Path list) throws Exception {
+    writeEntry(list, "twitter", "twitterbot", "{tier: 3, agent: Twitterbot/1.0}");
+    DetectCrawler detectCrawler =
+        new DetectCrawler(DetectCrawlerConfig.builder().crawlerDirectory(list.toString()).build());
+    check(detectCrawler, "Twitterbot/1.0", null, false);
   }
 
   @Test
-  public void missingTsvFile(@TempDir Path dir) {
-    String missing = dir.resolve("missing.tsv").toString();
-    assertThatThrownBy(
-            () -> new DetectCrawler(DetectCrawlerConfig.builder().crawlerTsv(missing).build()))
-        .hasStackTraceContaining("missing.tsv");
-  }
-
-  /// The fragment is matched as a part of the agent and must contain a URL.
-  @Test
-  public void fragmentWithoutUrlIsRejected(@TempDir Path dir) throws Exception {
-    Path tsv = dir.resolve("crawlers.tsv");
-    Files.writeString(tsv, TSV_HEADER + "Me\tcrawler\t\t\tno-url\tMyBot/1.0\n");
+  public void missingDirectory(@TempDir Path dir) {
+    String missing = dir.resolve("missing").toString();
     assertThatThrownBy(
             () ->
-                new DetectCrawler(
-                    DetectCrawlerConfig.builder()
-                        .disableBuiltinDatabase(true)
-                        .crawlerTsv(tsv.toString())
-                        .build()))
-        .hasMessageContaining("Error reading TSV row 0")
-        .hasStackTraceContaining("fragment must contain http");
+                new DetectCrawler(DetectCrawlerConfig.builder().crawlerDirectory(missing).build()))
+        .hasStackTraceContaining("missing");
+  }
+
+  /// An invalid entry refuses the list, the error names the file: the fragment is matched as a
+  /// part of the agent and must contain a URL, a way to match and the tier are required, an empty
+  /// way to match would match every agent, a type must be a name, and a mistyped key is not
+  /// ignored
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "'{tier: 1, agent: MyBot/1.0, fragment: no-url}' | fragment must contain http",
+        "'{tier: 1, types: [crawler]}'                   | needs agent, prefix, fragment or regexp",
+        "'{tier: 1, agent: \"\"}'                         | agent is empty",
+        "'{tier: 1, prefix: \"\"}'                        | prefix is empty",
+        "'{tier: 1, regexp: \"\"}'                        | regexp is empty",
+        "'{agent: MyBot/1.0}'                            | tier is missing or below 1",
+        "'{tier: 0, agent: MyBot/1.0}'                   | tier is missing or below 1",
+        "'{tier: 1, types: [a b], agent: MyBot/1.0}'     | type 'a b' is not visible ASCII",
+        "'{tier: 1, agent: MyBot/1.0, fragmnet: http}'   | fragmnet",
+      })
+  public void invalidEntryIsRejected(String yaml, String message, @TempDir Path list)
+      throws Exception {
+    writeEntry(list, "me", "mybot", yaml);
+    assertThatThrownBy(() -> ownList(list))
+        .hasMessageContaining("Error reading crawler entry")
+        .hasMessageContaining("mybot.yaml")
+        .hasStackTraceContaining(message);
+  }
+
+  /// Entries that cannot be told apart, or a regexp that does not compile, refuse the list,
+  /// naming the entries
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "'{tier: 1, agent: MyBot}'                 | have the same agent: MyBot",
+        "'{tier: 1, prefix: MyBot}'                | have the same prefix: MyBot",
+        "'{tier: 1, fragment: http://example.com}' | have the same fragment: http://example.com",
+        "'{tier: 1, regexp: MyBot}'                | have the same regexp: MyBot",
+      })
+  public void sameValueOfTwoEntriesIsRejected(String yaml, String message, @TempDir Path list)
+      throws Exception {
+    writeEntry(list, "me", "mybot", yaml);
+    writeEntry(list, "you", "yourbot", yaml);
+    assertThatThrownBy(() -> ownList(list))
+        .hasMessage("Crawler entries me/mybot and you/yourbot " + message);
+  }
+
+  @Test
+  public void invalidRegexpIsRejected(@TempDir Path list) throws Exception {
+    writeEntry(list, "me", "mybot", "{tier: 1, regexp: \"MyBot(\"}");
+    assertThatThrownBy(() -> ownList(list))
+        .hasMessage("Crawler entry me/mybot has an invalid regexp")
+        .hasStackTraceContaining("Unclosed group");
+  }
+
+  /// Only `<organization>/<bot>.yaml` is an entry: a file directly in the list, a file of
+  /// another type or a deeper directory is refused, not ignored. The error names the path that
+  /// is not an entry.
+  @ParameterizedTest
+  @CsvSource({"mybot.yaml, mybot.yaml", "me/mybot.yml, mybot.yml", "me/deeper/mybot.yaml, deeper"})
+  public void misplacedFileIsRejected(String file, String named, @TempDir Path list)
+      throws Exception {
+    writeEntry(list, "you", "yourbot", MY_BOT);
+    Path path = list.resolve(file);
+    Files.createDirectories(path.getParent());
+    Files.writeString(path, MY_BOT);
+    assertThatThrownBy(() -> ownList(list))
+        .hasMessageContaining("Not a crawler entry")
+        .hasMessageEndingWith(named);
+  }
+
+  /// The organization and bot are reported in headers, they follow the name rule of the release
+  @ParameterizedTest
+  @CsvSource({"my org, mybot, my org", "me, 'my,bot', 'my,bot'"})
+  public void entryNameIsChecked(String organization, String bot, String named, @TempDir Path list)
+      throws Exception {
+    writeEntry(list, organization, bot, MY_BOT);
+    assertThatThrownBy(() -> ownList(list))
+        .hasMessageContaining("Crawler entry name '" + named + "' is not visible ASCII");
+  }
+
+  /// In the fat JAR the built-in list is read from the JAR file
+  @Test
+  public void builtinListFromJar(@TempDir Path dir) throws Exception {
+    Path jar = dir.resolve("edge.jar");
+    try (var out = new JarOutputStream(Files.newOutputStream(jar))) {
+      out.putNextEntry(
+          new JarEntry(DetectCrawler.BUILTIN_DIRECTORY + "/me/mybot" + DetectCrawler.FILE_SUFFIX));
+      out.write(MY_BOT.getBytes(StandardCharsets.UTF_8));
+      out.closeEntry();
+    }
+    assertThat(DetectCrawler.readBuiltin(jar)).containsOnlyKeys("me/mybot");
+  }
+
+  /// The match header is set by the edge only, an unknown value is a bug
+  @Test
+  public void unknownMatchLabel() {
+    assertThat(CrawlerMatch.ofLabel("ua-regexp")).isEqualTo(CrawlerMatch.UA_REGEXP);
+    assertThatThrownBy(() -> CrawlerMatch.ofLabel("forged"))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 }

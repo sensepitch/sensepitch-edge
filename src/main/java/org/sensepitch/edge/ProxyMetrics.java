@@ -10,6 +10,7 @@ import io.prometheus.metrics.model.registry.Collector;
 import io.prometheus.metrics.model.snapshots.GaugeSnapshot;
 import io.prometheus.metrics.model.snapshots.Labels;
 import io.prometheus.metrics.model.snapshots.Unit;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -482,43 +483,52 @@ public class ProxyMetrics implements HasMultipleMetrics {
     }
   }
 
-  /// Requests from a known crawler address that reached a [Deflector], see
+  /// Requests from a known crawler, by address or `User-Agent`, that reached a [Deflector], see
   /// [#countCrawlerRequest]
   public final Counter crawlerRequestCounter =
       metricSet.add(
           Counter.builder()
               .name("sensepitch_crawler_requests")
               .help(
-                  "Requests from a known crawler address that reached the deflector, by ingress,"
-                      + " vendor, tier, tag of the most relevant list and whether it was admitted")
-              .labelNames("ingress", "vendor", "tier", "tag", "admitted")
+                  "Requests from a known crawler that reached the deflector, by ingress, vendor,"
+                      + " tier, tag of the deciding list or User-Agent entry, whether it was"
+                      + " admitted and how it matched")
+              .labelNames("ingress", "vendor", "tier", "tag", "admitted", "match")
               .build());
 
-  /// The `tag` label of [#crawlerRequestCounter] for a list without types
+  /// The `tag` label of [#crawlerRequestCounter] for a crawler without types
   static final String NO_CRAWLER_TAG = "none";
 
-  /// Counts a request from the address of `crawler`, the most relevant list of the address, see
-  /// [IpTraits#crawler()]: one increment per type of the list, or one with tag
-  /// [#NO_CRAWLER_TAG] for a list without types. `vendor`, `tier` and `tag` come from the loaded
-  /// lists, never from the request, so the release bounds the number of series. Called by
-  /// [DeflectorHandler] once per request.
+  /// Counts a request of a known crawler: the most relevant list of the address, see
+  /// [IpTraits#crawler()], or the `User-Agent` entry that decided, see [DetectCrawler]. One
+  /// increment per type, or one with tag [#NO_CRAWLER_TAG] for a crawler without types.
+  /// `vendor`, `tier` and `tag` come from the loaded lists and entries, never from the request,
+  /// so they bound the number of series. Called by [DeflectorHandler] once per request.
   ///
-  /// @param admitted the list let the request bypass the protection (bypass reason
-  ///   [BypassCheck#REASON_CRAWLER_IP_MATCH]); `false` for a list that is not admitted (tier,
-  ///   excluded type), a request without `User-Agent`, and a request let through by an admission
-  ///   cookie or another bypass reason
-  public void countCrawlerRequest(HttpRequest request, KnownCrawler crawler, boolean admitted) {
+  /// @param tier the tier as the request header holds it
+  /// @param admitted the crawler let the request bypass the protection (the bypass reason of
+  ///   `match`); `false` for a crawler that is not admitted (tier, excluded type), a request
+  ///   without `User-Agent`, and a request let through by an admission cookie or another bypass
+  ///   reason
+  void countCrawlerRequest(
+      HttpRequest request,
+      String vendor,
+      String tier,
+      List<String> types,
+      CrawlerMatch match,
+      boolean admitted) {
     String ingress = ingress(request);
-    String tier = Integer.toString(crawler.tier());
     String admittedLabel = Boolean.toString(admitted);
-    if (crawler.types().isEmpty()) {
+    if (types.isEmpty()) {
       crawlerRequestCounter
-          .labelValues(ingress, crawler.vendor(), tier, NO_CRAWLER_TAG, admittedLabel)
+          .labelValues(ingress, vendor, tier, NO_CRAWLER_TAG, admittedLabel, match.label)
           .inc();
       return;
     }
-    for (String tag : crawler.types()) {
-      crawlerRequestCounter.labelValues(ingress, crawler.vendor(), tier, tag, admittedLabel).inc();
+    for (String tag : types) {
+      crawlerRequestCounter
+          .labelValues(ingress, vendor, tier, tag, admittedLabel, match.label)
+          .inc();
     }
   }
 

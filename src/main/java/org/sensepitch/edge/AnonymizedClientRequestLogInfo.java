@@ -249,6 +249,11 @@ public class AnonymizedClientRequestLogInfo implements RequestLogInfo {
   }
 
   @Override
+  public String crawlerMatch() {
+    return info.crawlerMatch();
+  }
+
+  @Override
   public String ja4() {
     return info.ja4();
   }

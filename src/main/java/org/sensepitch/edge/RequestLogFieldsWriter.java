@@ -329,8 +329,8 @@ public final class RequestLogFieldsWriter {
     sink.number(SensepitchLogFields.DURATION_RESPONSE_NS, info.responseTimeNanos());
   }
 
-  /// The known crawler of the client address, each property in its own field, so a query can
-  /// select on it without parsing; a helper of [#writeDetails]
+  /// The known crawler of the request, by its address or its `User-Agent`, each property in its
+  /// own field, so a query can select on it without parsing; a helper of [#writeDetails]
   private static <E extends Exception> void writeCrawler(
       RequestLogInfo info, RequestLogSink<E> sink) throws E {
     sink.optionalString(SensepitchLogFields.CRAWLER_VENDOR, info.crawlerVendor());
@@ -348,5 +348,6 @@ public final class RequestLogFieldsWriter {
       sink.arrayValue(types.substring(start));
       sink.endArray();
     }
+    sink.optionalString(SensepitchLogFields.CRAWLER_MATCH, info.crawlerMatch());
   }
 }

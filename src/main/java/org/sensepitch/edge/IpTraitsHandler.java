@@ -30,6 +30,10 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
   /// The types of the known crawler, a comma separated list in the order of the release
   public static final String CRAWLER_TYPES_HEADER = SensepitchHeaders.PREFIX + "Crawler-Types";
 
+  /// How the known crawler was recognized, the `CrawlerMatch` label: `ip` when set by this
+  /// handler, a `User-Agent` match when [DetectCrawler] reports an entry instead
+  public static final String CRAWLER_MATCH_HEADER = SensepitchHeaders.PREFIX + "Crawler-Match";
+
   /// All headers this handler owns, removed from each client request
   private static final List<String> OWNED_HEADERS =
       List.of(
@@ -38,7 +42,8 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
           CRAWLER_VENDOR_HEADER,
           CRAWLER_LIST_HEADER,
           CRAWLER_TIER_HEADER,
-          CRAWLER_TYPES_HEADER);
+          CRAWLER_TYPES_HEADER,
+          CRAWLER_MATCH_HEADER);
 
   /// Separator of [#CRAWLER_TYPES_HEADER], the one of HTTP header lists
   static final String TYPES_SEPARATOR = ", ";
@@ -95,14 +100,24 @@ public class IpTraitsHandler extends ChannelInboundHandlerAdapter {
     if (traits.isAsnKnown()) {
       headers.set(ASN_HEADER, traits.asn());
     }
-    KnownCrawler crawler = traits.crawler();
-    if (crawler != null) {
-      headers.set(CRAWLER_VENDOR_HEADER, crawler.vendor());
-      headers.set(CRAWLER_LIST_HEADER, crawler.listName());
-      headers.set(CRAWLER_TIER_HEADER, crawler.tier());
-      if (!crawler.types().isEmpty()) {
-        headers.set(CRAWLER_TYPES_HEADER, String.join(TYPES_SEPARATOR, crawler.types()));
-      }
+    if (traits.crawler() != null) {
+      setCrawlerHeaders(headers, traits.crawler(), CrawlerMatch.IP);
     }
+  }
+
+  /// Sets the headers of the known crawler of a request, replacing those of another one: the
+  /// crawler of the address, or the `User-Agent` entry that decides instead, see [DetectCrawler].
+  /// The headers describe one crawler, so the upstream, the request log and
+  /// [DeflectorHandler]'s count read the same.
+  static void setCrawlerHeaders(HttpHeaders headers, KnownCrawler crawler, CrawlerMatch match) {
+    headers.set(CRAWLER_VENDOR_HEADER, crawler.vendor());
+    headers.set(CRAWLER_LIST_HEADER, crawler.listName());
+    headers.set(CRAWLER_TIER_HEADER, crawler.tier());
+    if (crawler.types().isEmpty()) {
+      headers.remove(CRAWLER_TYPES_HEADER);
+    } else {
+      headers.set(CRAWLER_TYPES_HEADER, String.join(TYPES_SEPARATOR, crawler.types()));
+    }
+    headers.set(CRAWLER_MATCH_HEADER, match.label);
   }
 }

@@ -785,7 +785,7 @@ class CompleteTest {
     }
 
     /// The known crawler, `vendor/list`, and the bypass reason in the request log line of the last
-    /// request, `null` for an absent field
+    /// request, `null` for an absent field; a crawler is logged with how it matched
     @Step
     Steps then_the_request_log_has_crawler_and_bypass(String crawler, String bypass) {
       JsonNode line;
@@ -798,6 +798,9 @@ class CompleteTest {
       String list = logField(line, SensepitchLogFields.CRAWLER_LIST);
       assertThat(vendor == null ? null : vendor + KnownCrawler.NAME_SEPARATOR + list)
           .isEqualTo(crawler);
+      assertThat(logField(line, SensepitchLogFields.CRAWLER_MATCH))
+          .as("how the crawler matched, logged with it")
+          .matches(match -> (match != null) == (crawler != null));
       assertThat(logField(line, SensepitchLogFields.BYPASS)).isEqualTo(bypass);
       return this;
     }

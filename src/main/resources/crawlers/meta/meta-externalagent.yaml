@@ -1,0 +1,5 @@
+# ASN 32934
+tier: 2
+types: [ai-training-crawler]
+agent: "meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"
+fragment: "+https://developers.facebook.com/docs/sharing/webmasters/crawler"

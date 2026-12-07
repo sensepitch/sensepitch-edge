@@ -2,7 +2,7 @@
 
 The edge downloads the data it needs from outside itself: the Sensepitch Known Crawlers release,
 read by [`ReleasedListsKnownCrawlerIpLookup`](../../src/main/java/org/sensepitch/edge/ReleasedListsKnownCrawlerIpLookup.java)
-(see [known-crawlers-draft.md](known-crawlers-draft.md)), and the IPinfo Lite database
+(see [crawler-detection.md](crawler-detection.md)), and the IPinfo Lite database
 (`ipLookup.ipInfo.path`, see [ip-database-volume-draft.md](ip-database-volume-draft.md)). This
 document records how, and why the edge does it and not a sidecar. Written on 2026-12-01; marked
 as decided are the maintainer's choices, and the defaults taken when the work was split into steps

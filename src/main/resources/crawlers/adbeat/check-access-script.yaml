@@ -1,0 +1,3 @@
+tier: 3
+types: [ads-crawler]
+agent: "adbeat-check-access-script adbeat.com/policy"
