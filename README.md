@@ -686,6 +686,16 @@ the requests of crawler addresses, admitted or not, in `sensepitch_crawler_reque
 Without `ipLookup.knownCrawlers` the edge logs a warning at startup and detects crawlers
 only by their `User-Agent`. IP crawler detection needs `ipLookup`, a block without databases is enough.
 
+The built-in `User-Agent` list leaves out the crawlers that are in the release, of every tier,
+e.g. Googlebot, bingbot, Applebot, GPTBot, ClaudeBot, AhrefsBot: they are let through only by
+their address. Without the release, or with their tier above `admittedTierLevel` (GPTBot,
+AhrefsBot, Barkrowler and Geedo are tier 2 or 3), they get the challenge.
+
+Upgrading from a release before 2026-12-07: the `User-Agent`s of Googlebot, bingbot, Applebot,
+ChatGPT-User, OAI-SearchBot, GPTBot, ClaudeBot, PerplexityBot, AhrefsBot, Barkrowler,
+GeedoProductSearch and CensysInspect no longer bypass the protection. To keep the tier 2 and 3
+crawlers among them, raise `detectCrawler.admittedTierLevel`.
+
 Upgrading: earlier releases used IP lists of Google and Amazon embedded in the jar when
 `ipLookup.knownCrawlers` was not set, with crawler names like `google/googlebot`. They are
 removed. To keep detecting crawlers by their address, download the release's zips and set

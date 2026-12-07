@@ -24,7 +24,8 @@ release has many vendors, a tier per list (how trustworthy the list is, 1 the mo
 (e.g. `search-engine-crawler`, `ai-training-crawler`), updated independently of the edge.
 
 - Only the IP lists are replaced. The User-Agent list (`crawlers.tsv`, `DetectCrawlerConfig`)
-  stays as it is.
+  stays, without the crawlers the release covers, see "User-Agent rows of crawlers in the release
+  are removed".
 - A breaking change is allowed, see "Operator-visible changes".
 - The format is described in the release's README; the fixture in
   [`src/test/resources/sensepitch-known-crawlers/`](../../src/test/resources/sensepitch-known-crawlers/README.md)
@@ -115,6 +116,40 @@ now checks the address first (implemented).
 (decided 2026-11-28): real crawlers send a User-Agent, a request without one is suspicious. The
 class doc of `DetectCrawler` says so.
 
+### User-Agent rows of crawlers in the release are removed
+
+Decided on 2026-12-07: a crawler on a list of the release, whatever its tier, is no longer in the
+built-in `crawlers.tsv`. Anyone can send a crawler's User-Agent, so a row for a crawler with
+published addresses only opens the protection to whoever copies it; it also bypassed
+`excludeTypes` and `admittedTierLevel`, e.g. GPTBot (`ai-training-crawler`) was let through by
+its User-Agent when the operator excluded the type. The release has no User-Agents, so the rows
+were matched to the lists by vendor and bot name, checked against release
+[2026.12.07.01](https://github.com/sensepitch/sensepitch-known-crawlers/releases/tag/2026.12.07.01):
+
+| Removed row | List (tier) |
+|---|---|
+| Googlebot (with the fragment `+http://www.google.com/bot.html`) | `google/common-crawlers` (1) |
+| bingbot (with its fragment) | `microsoft/bingbot` (1) |
+| Applebot | `apple/applebot` (1) |
+| ChatGPT-User (with its fragment) | `openai/chatgpt-user` (1) |
+| OAI-SearchBot | `openai/oai-searchbot` (1) |
+| ClaudeBot | `anthropic/bots` (1) |
+| PerplexityBot | `perplexity/perplexitybot` (1) |
+| AhrefsBot | `ahrefs/crawler` (2) |
+| Barkrowler | `babbar/barkrowler` (2) |
+| GeedoProductSearch | `geedo/product-finder` (2) |
+| GPTBot (with its fragment) | `openai/gptbot` (3) |
+| CensysInspect | `censys/scanner` (3) |
+
+SemrushBot stays: the release has only `semrush/siteauditbot`, a different bot. The other rows
+are of vendors not in the release. The spreadsheet `crawlers.ods`, from which the TSV was
+exported, is removed; the TSV is the only source.
+
+Consequence: with the default `admittedTierLevel` of 1, the tier 2 and 3 crawlers above get the
+challenge, and without the release (no scratch directory, downloads disabled, the first download
+not yet done) all of them do. A crawler added to the release later is removed from the TSV the
+same way.
+
 ### Updates by the file watcher
 
 The directory is watched by
@@ -176,6 +211,8 @@ configured bypass counts as `false`.
 - The bypass reason of a request that matches by User-Agent and address changes from
   `crawler-agent-match` to `crawler-ip-match`.
 - The new counter `sensepitch_crawler_requests_total`.
+- The User-Agents of the crawlers in the release no longer bypass, see "User-Agent rows of
+  crawlers in the release are removed"; the tier 2 and 3 ones need a raised `admittedTierLevel`.
 - A zip added, removed or renamed into the directory reloads the configuration; the new counter
   `sensepitch_known_crawlers_rejected_total` counts rejected reads.
 

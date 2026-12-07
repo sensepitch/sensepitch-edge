@@ -26,8 +26,14 @@ public class DetectCrawlerTest {
     assertThat(checkBypass(detectCrawler, "Any")).isFalse();
     assertThat(checkBypass(detectCrawler, null)).isFalse();
     assertThat(checkBypass(detectCrawler, "Twitterbot/1.0")).isTrue();
-    assertThat(checkBypass(detectCrawler, "+https://openai.com/gptbot")).isTrue();
+    assertThat(checkBypass(detectCrawler, "+http://www.facebook.com/externalhit_uatext.php"))
+        .isTrue();
+    // in the release, so only admitted by its address
+    assertThat(checkBypass(detectCrawler, GOOGLEBOT_AGENT)).isFalse();
   }
+
+  static final String GOOGLEBOT_AGENT =
+      "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
 
   /// A list of the most trustworthy tier, admitted by default
   static final KnownCrawler AMAZONBOT =
