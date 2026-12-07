@@ -13,7 +13,7 @@
 #
 # Pinned by digest, so the same JAR always gives the same image; Dependabot
 # proposes the newest 25-jre digest weekly, and a change here is a new version.
-FROM eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa
+FROM eclipse-temurin:25-jre@sha256:9d77fb5aea608a432ba5d27f56955e785b8f7f2f646672f702d1c662d4de556c
 WORKDIR /app
 
 # Non-root, matching the Helm chart's runAsUser/runAsGroup. The numeric IDs need
