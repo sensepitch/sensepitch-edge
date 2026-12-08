@@ -10,7 +10,8 @@ import java.util.regex.Pattern;
 /// of [DetectCrawler], see [CrawlerAgent]. The `tier` of a list is the one of the zip's
 /// `meta.json`, the tier in the `info` file is not used.
 ///
-/// @param vendor who publishes the list, e.g. `example-search`, the organization of an entry
+/// @param vendor who publishes the list, e.g. `example-search`, or the crawler operator of an
+///   entry, the party responsible for the client that sends the request
 /// @param listName the name of the list of the vendor, e.g. `crawler`, the bot of an entry
 /// @param tier how trustworthy the list is, 1 the most
 /// @param types the `tags` of the release, in registry order, e.g. `search-engine-crawler`

@@ -160,18 +160,26 @@ challenge, and without the release (no scratch directory, downloads disabled, th
 not yet done) all of them do. A crawler added to the release later is removed from the list the
 same way.
 
-### One YAML file per User-Agent entry, `<organization>/<bot>.yaml`
+### One YAML file per User-Agent entry, `<operator>/<bot>.yaml`
 
 Decided on 2026-12-07: the built-in list
 [`src/main/resources/crawlers/`](../../src/main/resources/crawlers/) has one file per entry,
 read into [`CrawlerAgent`](../../src/main/java/org/sensepitch/edge/CrawlerAgent.java), in the
 layout of the release's registry (`registry/<vendor>/<listname>.yaml`). It replaces
 `crawlers.tsv`, where most rows had no organization and the columns were mostly empty. A file
-states the organization by its directory, so the list can be compared with the release by vendor;
-an entry is added, removed or reviewed as one file. The category column became `types`, see the
-next section (WhatsApp, a user triggered client, is its own organization with
-`types: [user-triggered-client]`). The ASN of the Meta rows, which no code read, became a
-comment.
+states its crawler operator by its directory, so the list can be compared with the release by
+vendor; an entry is added, removed or reviewed as one file. The category column became `types`,
+see the next section. The ASN of the Meta rows, which no code read, became a comment.
+
+The directory is the crawler operator (decided 2026-12-07, see the [glossary](../glossary.md)):
+the party responsible for the client that sends the request, not the brand or project the
+`User-Agent` names. So Twitterbot is under `x`, YaK of Linkfluence under `meltwater` and the
+OpenINTEL crawler under `utwente`; the ownership was taken from memory, not verified. The
+WhatsApp app fetches a link preview from the user's device, so its crawler operator is the user,
+`user/whatsapp` with `types: [user-triggered-client]`, not Meta. A pseudo name with an
+underscore, like the pseudo host names, was considered for `user` and not taken: a crawler
+operator is named by whoever writes the list, not by the client, so a collision cannot be
+forced, and `user` reads better in headers and metrics.
 
 The operator's own list, `detectCrawler.crawlerDirectory`, has the same layout and replaces
 `detectCrawler.crawlerTsv`, so there is one format and one reader. A file at another place, or not
@@ -189,7 +197,7 @@ construction; not measured, inferred to be small next to building the rest of th
 
 Decided on 2026-12-07. A `User-Agent` entry has a `tier` and `types` like a list of the release
 and becomes a [`KnownCrawler`](../../src/main/java/org/sensepitch/edge/KnownCrawler.java), its
-organization the vendor, its bot the list name. The same admission rule applies,
+crawler operator the vendor, its bot the list name. The same admission rule applies,
 `admittedTierLevel` and `excludeTypes`, so the operator states one policy for both kinds of
 evidence; before, a listed `User-Agent` bypassed whatever the policy said, e.g. Bytespider with
 `ai-training-crawler` excluded. The headers, the log fields and
@@ -206,20 +214,22 @@ its reason, not which entry, and was not counted.
 - **Ways to match and their order**: exact, prefix, fragment, regexp (maintainer's order). Exact
   is one map lookup; prefixes use [`PrefixTree`](../../src/main/java/org/sensepitch/edge/PrefixTree.java),
   the longest prefix wins; fragments are only tried if the `User-Agent` contains `http`; regexps
-  last, the only scan that runs for every browser. Fragments and regexps of several entries are
-  tried in `KnownCrawler.ORDER`, so the result does not depend on the order of the directory
-  listing. Two entries with the same value for the same way are refused, they could not be told
-  apart.
+  last, the only scan that runs for every browser. The one built-in regexp, `user/whatsapp-ios`,
+  is anchored with `^ShareExtension/`, so a browser fails at the first character; the WhatsApp
+  iOS share extension sends a `User-Agent` with a build number and no other mark. Fragments and
+  regexps of several entries are tried in `KnownCrawler.ORDER`, so the result does not depend on
+  the order of the directory listing. Two entries with the same value for the same way are
+  refused, they could not be told apart.
 - **Carrier**: the request headers, as for the list of the address: `IpTraitsHandler` sets them
   with `Sp-Crawler-Match: ip`, `DetectCrawler` replaces them through the same writer, and
   `DeflectorHandler` counts from them. A client cannot send them, every `Sp-` header is stripped.
   The counter reads back the tier and the types as strings; their values come from the loaded
   lists and entries, so the cardinality stays bounded by them.
-- **Built-in tiers**, proposed by the agent for review: 1 for link previews users trigger, the
+- **Built-in tiers**, proposed by the agent for review: 1 for link previews, the
   large search engines and price comparison; 2 for SEO tools, Meta's AI crawler and PetalBot; 3
   for small or data harvesting bots. Types use the release vocabulary, except
   `user-triggered-client` (maintainer's choice) and `price-comparison`, which the release lacks.
-- **Own entries replace built-in ones** of the same organization and bot, so an operator can
+- **Own entries replace built-in ones** of the same crawler operator and bot, so an operator can
   change the tier of one built-in entry without copying the whole list.
 
 ### Updates by the file watcher
@@ -272,7 +282,7 @@ list without types with `tag="none"`. `admitted` is `true` only for a bypass wit
 `crawler-ip-match`; a request let through by an admission cookie, a listed `User-Agent` or a
 configured bypass counts as `false`. Since 2026-12-07 it counts the deciding crawler, a list or
 a `User-Agent` entry, with the label `match`, see "One model for address and User-Agent
-matches"; the built-in entries add at most 23 vendor and list pairs to the bound above.
+matches"; the built-in entries add at most 24 vendor and list pairs to the bound above.
 
 ## Operator-visible changes
 
@@ -288,7 +298,7 @@ matches"; the built-in entries add at most 23 vendor and list pairs to the bound
 - The User-Agents of the crawlers in the release no longer bypass, see "User-Agent entries of
   crawlers in the release are removed"; the tier 2 and 3 ones need a raised `admittedTierLevel`.
 - `detectCrawler.crawlerTsv` is replaced by `detectCrawler.crawlerDirectory`, a directory of
-  `<organization>/<bot>.yaml` files, see "One YAML file per User-Agent entry".
+  `<operator>/<bot>.yaml` files, see "One YAML file per User-Agent entry".
 - `User-Agent` entries have a tier and types and are admitted like lists: the built-in entries of
   tier 2 and 3 get the challenge by default, `excludeTypes` applies to them. A deciding entry is
   reported in the `Sp-Crawler-*` headers and `sensepitch.crawler.*` fields and counted in

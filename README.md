@@ -343,7 +343,7 @@ delay is not observed, the request log shows it in `sensepitch.protection.challe
 Requests of a known crawler (see [Crawler IP lists](#crawler-ip-lists)) that reach the
 deflector, by `ingress` and the crawler the request carries: the most relevant list of the
 address, or the `User-Agent` entry that let the request through instead, or the matched entry if
-the address matches no list. Its `vendor` (the organization of an entry), `tier` and each of its
+the address matches no list. Its `vendor` (the crawler operator of an entry), `tier` and each of its
 types as `tag`, so a request counts once per type; a crawler without types counts once with
 `tag="none"`. `match` is how it was recognized: `ip`, `ua-exact`, `ua-prefix`, `ua-fragment` or
 `ua-regexp`. `admitted` is `true` when that crawler let the request bypass the protection and
@@ -703,8 +703,10 @@ their address. Without the release, or with their tier above `admittedTierLevel`
 AhrefsBot, Barkrowler and Geedo are tier 2 or 3), they get the challenge.
 
 The built-in `User-Agent` list is in `src/main/resources/crawlers/`, one file
-`<organization>/<bot>.yaml` per crawler; organization and bot are reported like vendor and list
-name of the release:
+`<operator>/<bot>.yaml` per crawler. The directory is the crawler operator, the party responsible
+for the client that sends the request, e.g. `meta` or `x`; `user` for a client a user runs on
+their own device, e.g. `user/whatsapp`. Crawler operator and bot are reported like vendor and
+list name of the release:
 
 ```yaml
 tier: 1                  # required, admitted like a list of the release
@@ -724,12 +726,12 @@ or not:
   catastrophic backtracking.
 
 Of several fragments or regexps, the one of the most relevant entry is tried first: the lowest
-tier, then organization and bot. The built-in entries are of tier 1 (link previews, large search
+tier, then crawler operator and bot. The built-in entries are of tier 1 (link previews, large search
 engines, price comparison), 2 (SEO tools, Meta's AI crawler, PetalBot) or 3 (small or data
 harvesting bots); with the default `admittedTierLevel` only tier 1 is let through.
 
 An own list in the same layout is added with `detectCrawler.crawlerDirectory`; its entries replace
-built-in ones of the same organization and bot, and `detectCrawler.disableBuiltinDatabase: true`
+built-in ones of the same crawler operator and bot, and `detectCrawler.disableBuiltinDatabase: true`
 leaves out the built-in list. Any other file in the directory, an unknown key, an entry without
 `tier` or way to match, an invalid regexp, a name or type that is not visible ASCII without
 whitespace, `,` or `/`, or two entries matching the same way with the same value refuse the
@@ -740,7 +742,7 @@ ChatGPT-User, OAI-SearchBot, GPTBot, ClaudeBot, PerplexityBot, AhrefsBot, Barkro
 GeedoProductSearch and CensysInspect no longer bypass the protection. To keep the tier 2 and 3
 crawlers among them, raise `detectCrawler.admittedTierLevel`.
 `detectCrawler.crawlerTsv` is replaced by `detectCrawler.crawlerDirectory`: convert the rows of
-an own TSV into one file `<organization>/<bot>.yaml` each, with a `tier`, `agent-match` as
+an own TSV into one file `<operator>/<bot>.yaml` each, with a `tier`, `agent-match` as
 `agent` and `fragment-agent-match` as `fragment`. The built-in entries of tier 2 and 3 (SEO tools,
 Bytespider and other small bots) get the challenge with the default `admittedTierLevel: 1`;
 `excludeTypes` applies to `User-Agent` entries too. A `User-Agent` entry that lets a request
@@ -855,7 +857,7 @@ a client cannot pretend to be a crawler or human traffic.
 | `Sp-Country`, `Sp-Asn` | ISO country code and autonomous system number of the client address, if the IP lookup knows it | `upstreamHeaders.location` |
 | `Sp-Crawler-Vendor`, `Sp-Crawler-List`, `Sp-Crawler-Tier` | the most relevant [known crawler](#crawler-ip-lists) whose list holds the client address, admitted or not, e.g. `example-search`, `crawler`, `1`. Absent if it matches none | `upstreamHeaders.crawler` |
 | `Sp-Crawler-Types` | the types of that list, comma separated, e.g. `search-engine-crawler, seo-tool`. Absent if the list has none | `upstreamHeaders.crawler` |
-| `Sp-Crawler-Match` | how the crawler was recognized: `ip`, or `ua-exact`, `ua-prefix`, `ua-fragment`, `ua-regexp` when a [`User-Agent` entry](#crawler-ip-lists) let the request through instead, or matched while the address matches no list; the other `Sp-Crawler-*` headers then name the entry, its organization as vendor and its bot as list | `upstreamHeaders.crawler` |
+| `Sp-Crawler-Match` | how the crawler was recognized: `ip`, or `ua-exact`, `ua-prefix`, `ua-fragment`, `ua-regexp` when a [`User-Agent` entry](#crawler-ip-lists) let the request through instead, or matched while the address matches no list; the other `Sp-Crawler-*` headers then name the entry, its crawler operator as vendor and its bot as list | `upstreamHeaders.crawler` |
 | `Sp-Ja4`, `Sp-Ja4-Raw` | JA4 TLS fingerprint, if enabled, the raw one only if configured | opt-in, `fingerprint.ja4` |
 | `Sp-Fingerprint-Sp1`, `Sp-Fingerprint-Sp1-Raw` | fingerprint of the request headers, version 1, if `fingerprint.sp1.enable` is set, the raw one only with `fingerprint.sp1.raw`, see [Fingerprinting](#fingerprinting) | opt-in, `fingerprint.sp1` |
 

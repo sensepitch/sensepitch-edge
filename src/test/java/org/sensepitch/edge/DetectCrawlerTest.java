@@ -125,10 +125,9 @@ public class DetectCrawlerTest {
     return f;
   }
 
-  /// Writes the entry `<organization>/<bot>.yaml` of an own crawler list
-  static void writeEntry(Path list, String organization, String bot, String yaml)
-      throws IOException {
-    Path directory = Files.createDirectories(list.resolve(organization));
+  /// Writes the entry `<operator>/<bot>.yaml` of an own crawler list
+  static void writeEntry(Path list, String operator, String bot, String yaml) throws IOException {
+    Path directory = Files.createDirectories(list.resolve(operator));
     Files.writeString(directory.resolve(bot + DetectCrawler.FILE_SUFFIX), yaml);
   }
 
@@ -275,7 +274,8 @@ public class DetectCrawlerTest {
     assertThat(entryOnly.headers().get(BypassCheck.HEADER)).isNull();
   }
 
-  /// The built-in entries have a tier: a tier 3 entry gets the challenge with the defaults
+  /// The built-in entries have a tier: a tier 3 entry gets the challenge with the defaults; the
+  /// regexp of the WhatsApp iOS share extension needs the ten digit build
   @Test
   public void builtinEntriesHaveATier() {
     DetectCrawler detectCrawler = new DetectCrawler(DetectCrawlerConfig.builder().build());
@@ -287,15 +287,25 @@ public class DetectCrawlerTest {
         "bytedance/bytespider",
         CrawlerMatch.UA_EXACT);
     assertCrawler(
-        check(detectCrawler, "Twitterbot/1.0", null, true),
-        "twitter/twitterbot",
-        CrawlerMatch.UA_EXACT);
+        check(detectCrawler, "Twitterbot/1.0", null, true), "x/twitterbot", CrawlerMatch.UA_EXACT);
+    assertCrawler(
+        check(
+            detectCrawler,
+            WHATSAPP_IOS + "1234567890 CFNetwork/1498.700.2 Darwin/23.6.0",
+            null,
+            true),
+        "user/whatsapp-ios",
+        CrawlerMatch.UA_REGEXP);
+    check(detectCrawler, WHATSAPP_IOS + "123 CFNetwork/1498.700.2 Darwin/23.6.0", null, false);
   }
 
-  /// An own entry replaces the built-in one of the same organization and bot
+  /// The start of the `User-Agent` of the WhatsApp iOS share extension, a ten digit build follows
+  static final String WHATSAPP_IOS = "ShareExtension/";
+
+  /// An own entry replaces the built-in one of the same crawler operator and bot
   @Test
   public void ownEntryReplacesBuiltin(@TempDir Path list) throws Exception {
-    writeEntry(list, "twitter", "twitterbot", "{tier: 3, agent: Twitterbot/1.0}");
+    writeEntry(list, "x", "twitterbot", "{tier: 3, agent: Twitterbot/1.0}");
     DetectCrawler detectCrawler =
         new DetectCrawler(DetectCrawlerConfig.builder().crawlerDirectory(list.toString()).build());
     check(detectCrawler, "Twitterbot/1.0", null, false);
@@ -364,7 +374,7 @@ public class DetectCrawlerTest {
         .hasStackTraceContaining("Unclosed group");
   }
 
-  /// Only `<organization>/<bot>.yaml` is an entry: a file directly in the list, a file of
+  /// Only `<operator>/<bot>.yaml` is an entry: a file directly in the list, a file of
   /// another type or a deeper directory is refused, not ignored. The error names the path that
   /// is not an entry.
   @ParameterizedTest
@@ -380,12 +390,12 @@ public class DetectCrawlerTest {
         .hasMessageEndingWith(named);
   }
 
-  /// The organization and bot are reported in headers, they follow the name rule of the release
+  /// The crawler operator and bot are reported in headers, they follow the name rule of the release
   @ParameterizedTest
-  @CsvSource({"my org, mybot, my org", "me, 'my,bot', 'my,bot'"})
-  public void entryNameIsChecked(String organization, String bot, String named, @TempDir Path list)
+  @CsvSource({"my operator, mybot, my operator", "me, 'my,bot', 'my,bot'"})
+  public void entryNameIsChecked(String operator, String bot, String named, @TempDir Path list)
       throws Exception {
-    writeEntry(list, organization, bot, MY_BOT);
+    writeEntry(list, operator, bot, MY_BOT);
     assertThatThrownBy(() -> ownList(list))
         .hasMessageContaining("Crawler entry name '" + named + "' is not visible ASCII");
   }

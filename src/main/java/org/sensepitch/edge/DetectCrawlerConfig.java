@@ -8,7 +8,7 @@ import lombok.Builder;
 ///
 /// @param disableBuiltinDatabase disable the crawler database that ships with Sensepitch
 /// @param crawlerDirectory a directory with an additional or alternative crawler list, in the
-///   layout of the built-in one: one file `<organization>/<bot>.yaml` per entry, see
+///   layout of the built-in one: one file `<operator>/<bot>.yaml` per entry, see
 ///   [CrawlerAgent]. Every other file is an error; a missing directory or an invalid entry refuses
 ///   the start. Read when the configuration is built, it is not watched for changes.
 /// @param admittedTierLevel a known crawler of tier 1 up to this tier is admitted. Tier 1 are the

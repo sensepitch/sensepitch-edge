@@ -313,7 +313,7 @@ class ShadedJarIT {
   void readsBuiltinCrawlerList() throws IOException {
     assertThat(DetectCrawler.readBuiltin(jar))
         .containsOnlyKeys(DetectCrawler.readBuiltin(Path.of("target/classes")).keySet())
-        .containsKey("twitter/twitterbot");
+        .containsKey("x/twitterbot");
   }
 
   /// A snapshot build gets the version of its commit, e.g. `0.1-20261112.153045-dbe0c1a` (commit

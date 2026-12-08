@@ -49,10 +49,10 @@ import java.util.regex.Pattern;
 /// are replaced by the entry that lets the request through, or by the matched entry if the
 /// address has no crawler.
 ///
-/// The entries are read from a directory with one file per entry, `<organization>/<bot>.yaml`,
+/// The entries are read from a directory with one file per entry, `<operator>/<bot>.yaml`,
 /// see [CrawlerAgent]: the built-in list, the resource directory [#BUILTIN_DIRECTORY], and the
 /// one of [DetectCrawlerConfig#crawlerDirectory()], whose entries replace built-in ones of the
-/// same organization and bot. Every other file in the directory is an error, so a misplaced entry
+/// same crawler operator and bot. Every other file in the directory is an error, so a misplaced entry
 /// does not go unnoticed, and two entries matching the same way with the same value are an error.
 /// The built-in list leaves out the crawlers of the Sensepitch Known Crawlers release, they are
 /// recognized by their address.
@@ -179,7 +179,7 @@ public class DetectCrawler implements BypassCheck {
   /// constructions running at the same time do not collide.
   ///
   /// @param codeSource see [#codeSource()], a parameter for the test
-  /// @return the entries by `<organization>/<bot>`, see [#readDirectory]
+  /// @return the entries by `<operator>/<bot>`, see [#readDirectory]
   static Map<String, CrawlerAgent> readBuiltin(Path codeSource) throws IOException {
     if (Files.isDirectory(codeSource)) {
       return readDirectory(codeSource.resolve(BUILTIN_DIRECTORY));
@@ -189,26 +189,26 @@ public class DetectCrawler implements BypassCheck {
     }
   }
 
-  /// Reads the entries `<organization>/<bot>.yaml` of a list
+  /// Reads the entries `<operator>/<bot>.yaml` of a list
   ///
-  /// @return the entries by `<organization>/<bot>`, the [KnownCrawler#name()] of their crawler
+  /// @return the entries by `<operator>/<bot>`, the [KnownCrawler#name()] of their crawler
   /// @throws IllegalArgumentException for a file at another place, a name that is not a
   ///   [KnownCrawler#NAME] or an invalid entry, naming the file
   static Map<String, CrawlerAgent> readDirectory(Path directory) throws IOException {
     Map<String, CrawlerAgent> entriesByName = new HashMap<>();
-    try (DirectoryStream<Path> organizations = Files.newDirectoryStream(directory)) {
-      for (Path organization : organizations) {
-        if (!Files.isDirectory(organization)) {
-          throw misplaced(organization);
+    try (DirectoryStream<Path> operators = Files.newDirectoryStream(directory)) {
+      for (Path operator : operators) {
+        if (!Files.isDirectory(operator)) {
+          throw misplaced(operator);
         }
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(organization)) {
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(operator)) {
           for (Path entry : entries) {
             String file = entry.getFileName().toString();
             if (!Files.isRegularFile(entry) || !file.endsWith(FILE_SUFFIX)) {
               throw misplaced(entry);
             }
             String name =
-                checkName(organization.getFileName().toString(), entry)
+                checkName(operator.getFileName().toString(), entry)
                     + KnownCrawler.NAME_SEPARATOR
                     + checkName(file.substring(0, file.length() - FILE_SUFFIX.length()), entry);
             entriesByName.put(name, readEntry(entry));
@@ -222,10 +222,10 @@ public class DetectCrawler implements BypassCheck {
   /// The error of [#readDirectory] for a file that is not an entry
   private static IllegalArgumentException misplaced(Path path) {
     return new IllegalArgumentException(
-        "Not a crawler entry <organization>/<bot>" + FILE_SUFFIX + ": " + path);
+        "Not a crawler entry <operator>/<bot>" + FILE_SUFFIX + ": " + path);
   }
 
-  /// Rejects an organization or bot that cannot be reported as it is, see [KnownCrawler#NAME]; a
+  /// Rejects a crawler operator or bot that cannot be reported as it is, see [KnownCrawler#NAME]; a
   /// helper of [#readDirectory]
   private static String checkName(String name, Path entry) {
     if (!KnownCrawler.NAME.matcher(name).matches()) {

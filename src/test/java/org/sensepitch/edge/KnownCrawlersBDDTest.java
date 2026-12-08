@@ -54,7 +54,7 @@ class KnownCrawlersBDDTest {
       Map.of(HttpHeaderNames.USER_AGENT.toString(), "Twitterbot/1.0");
 
   /// The built-in entry of [#LISTED_AGENT]
-  static final String TWITTERBOT = "twitter/twitterbot";
+  static final String TWITTERBOT = "x/twitterbot";
 
   /// A User-Agent of the built-in list, tier 3, not admitted by default
   static final Map<String, String> TIER3_AGENT =
@@ -287,10 +287,9 @@ class KnownCrawlersBDDTest {
         // no User-Agent: not admitted
         Arguments.of(1, none, "192.0.2.1", NO_AGENT, searchTags("false")),
         // let through by the User-Agent entry, which is counted instead of the list
-        Arguments.of(
-            1, none, "198.51.100.1", LISTED_AGENT, List.of("twitter 1 preview true ua-exact")),
+        Arguments.of(1, none, "198.51.100.1", LISTED_AGENT, List.of("x 1 preview true ua-exact")),
         // a User-Agent entry without a crawler address
-        Arguments.of(1, none, "8.8.8.8", LISTED_AGENT, List.of("twitter 1 preview true ua-exact")),
+        Arguments.of(1, none, "8.8.8.8", LISTED_AGENT, List.of("x 1 preview true ua-exact")),
         // a User-Agent entry above the tier level
         Arguments.of(
             1,

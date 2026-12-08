@@ -1,0 +1,4 @@
+# the share extension of the WhatsApp iOS app, fetching a link preview
+tier: 1
+types: [user-triggered-client]
+regexp: '^ShareExtension/[0-9]{10} CFNetwork/[0-9.]+ Darwin/[0-9.]+$'

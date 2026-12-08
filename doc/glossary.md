@@ -20,6 +20,14 @@ a detected crawler; the reason is logged as `sensepitch.protection.bypass`. See
 **challenge**: the proof of work page the deflector sends to a client without admission, and its
 answer. See [`Deflector`](../src/main/java/org/sensepitch/edge/Deflector.java).
 
+**crawler operator**: the party responsible for the client that sends a crawler's request, e.g.
+`meta` for facebookexternalhit, not the brand or project the `User-Agent` names; `user` for a
+client a user runs on their own device, e.g. the WhatsApp app fetching a link preview. It is the
+directory of a `User-Agent` entry, `<operator>/<bot>.yaml`, and is reported as its `vendor`. Not
+the operator of the edge. The release's vendor is the publisher of a list, usually the same
+party. See [`CrawlerAgent`](../src/main/java/org/sensepitch/edge/CrawlerAgent.java) and
+[crawler detection](design/crawler-detection.md).
+
 **deflector**: the protection handler that answers requests without admission or bypass with the
 challenge, see [`DeflectorHandler`](../src/main/java/org/sensepitch/edge/DeflectorHandler.java).
 
