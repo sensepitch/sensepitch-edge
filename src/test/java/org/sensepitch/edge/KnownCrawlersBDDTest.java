@@ -60,8 +60,7 @@ class KnownCrawlersBDDTest {
   static final Map<String, String> TIER3_AGENT =
       Map.of(
           HttpHeaderNames.USER_AGENT.toString(),
-          "Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile"
-              + " Safari/537.36 (compatible; Bytespider; spider-feedback@bytedance.com)");
+          "Mozilla/5.0 (compatible; Sansec Security Monitor/1.0; +https://sansec.io/monitor)");
 
   static final Map<String, String> NO_AGENT = Map.of();
 
@@ -97,7 +96,7 @@ class KnownCrawlersBDDTest {
             TWITTERBOT,
             BypassCheck.REASON_CRAWLER_AGENT_MATCH),
         // a User-Agent entry above the tier level: challenged, reported
-        Arguments.of(1, none, "8.8.8.8", TIER3_AGENT, FORBIDDEN, "bytedance/bytespider", null),
+        Arguments.of(1, none, "8.8.8.8", TIER3_AGENT, FORBIDDEN, "sansec/security-monitor", null),
         // the address is reported when neither the address nor the entry is admitted
         Arguments.of(1, none, "198.51.100.1", TIER3_AGENT, FORBIDDEN, SEO, null),
         // no match at all
@@ -292,11 +291,7 @@ class KnownCrawlersBDDTest {
         Arguments.of(1, none, "8.8.8.8", LISTED_AGENT, List.of("x 1 preview true ua-exact")),
         // a User-Agent entry above the tier level
         Arguments.of(
-            1,
-            none,
-            "8.8.8.8",
-            TIER3_AGENT,
-            List.of("bytedance 3 ai-training-crawler false ua-exact")),
+            1, none, "8.8.8.8", TIER3_AGENT, List.of("sansec 3 security-crawler false ua-exact")),
         // no crawler address: nothing counted
         Arguments.of(1, none, "8.8.8.8", BROWSER, none));
   }

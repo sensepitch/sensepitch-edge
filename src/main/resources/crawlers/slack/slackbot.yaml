@@ -1,0 +1,5 @@
+# Slack's general fetcher, e.g. for the URLs of apps and webhooks
+tier: 2
+info_url: https://api.slack.com/robots
+agent: "Slackbot 1.0 (+https://api.slack.com/robots)"
+prefix: "Slackbot "

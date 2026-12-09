@@ -1,3 +1,4 @@
 tier: 2
 types: [seo-tool]
+info_url: https://moz.com/help/moz-procedures/crawlers/dotbot
 agent: "Mozilla/5.0 (compatible; DotBot/1.2; +https://opensiteexplorer.org/dotbot; help@moz.com)"

@@ -1,0 +1,5 @@
+tier: 1
+types: [media-proxy]
+info_url: https://api.slack.com/robots
+agent: "Slack-ImgProxy 0.19 (+https://api.slack.com/robots)"
+prefix: "Slack-ImgProxy "

@@ -1,0 +1,5 @@
+# ASN 32934
+tier: 2
+types: [ads-crawler]
+info_url: https://developers.facebook.com/docs/sharing/webmasters/crawler/
+prefix: "meta-externalads/"

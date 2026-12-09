@@ -1,0 +1,7 @@
+tier: 2
+types: [ai-search-crawler]
+info_url: https://crawler.exa.ai/
+agent: "Mozilla/5.0 (compatible; ExaSearchBot/1.0; +https://crawler.exa.ai/)"
+fragment: "+https://crawler.exa.ai/"
+verification:
+  web_bot_auth: "https://crawler.exa.ai"

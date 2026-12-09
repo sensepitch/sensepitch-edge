@@ -1,3 +1,4 @@
 tier: 2
 types: [seo-tool]
+info_url: https://www.semrush.com/bot/
 agent: "Mozilla/5.0 (compatible; SemrushBot/7~bl; +http://www.semrush.com/bot.html)"

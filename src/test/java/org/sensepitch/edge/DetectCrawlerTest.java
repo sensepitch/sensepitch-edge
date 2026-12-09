@@ -275,19 +275,27 @@ public class DetectCrawlerTest {
   }
 
   /// The built-in entries have a tier: a tier 3 entry gets the challenge with the defaults; the
-  /// regexp of the WhatsApp iOS share extension needs the ten digit build
+  /// regexp of the WhatsApp iOS share extension needs the ten digit build, the one of the Yandex
+  /// mobile robot the bot at the end
   @Test
   public void builtinEntriesHaveATier() {
     DetectCrawler detectCrawler = new DetectCrawler(DetectCrawlerConfig.builder().build());
-    String bytespider =
-        "Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile"
-            + " Safari/537.36 (compatible; Bytespider; spider-feedback@bytedance.com)";
+    String sansec =
+        "Mozilla/5.0 (compatible; Sansec Security Monitor/1.0; +https://sansec.io/monitor)";
     assertCrawler(
-        check(detectCrawler, bytespider, null, false),
-        "bytedance/bytespider",
+        check(detectCrawler, sansec, null, false),
+        "sansec/security-monitor",
         CrawlerMatch.UA_EXACT);
     assertCrawler(
         check(detectCrawler, "Twitterbot/1.0", null, true), "x/twitterbot", CrawlerMatch.UA_EXACT);
+    assertCrawler(
+        check(
+            detectCrawler,
+            "Slackbot-LinkExpanding 1.1 (+https://api.slack.com/robots)",
+            null,
+            true),
+        "slack/slackbot-linkexpanding",
+        CrawlerMatch.UA_PREFIX);
     assertCrawler(
         check(
             detectCrawler,
@@ -297,9 +305,30 @@ public class DetectCrawlerTest {
         "user/whatsapp-ios",
         CrawlerMatch.UA_REGEXP);
     check(detectCrawler, WHATSAPP_IOS + "123 CFNetwork/1498.700.2 Darwin/23.6.0", null, false);
+    assertCrawler(
+        check(
+            detectCrawler,
+            IPHONE + " " + YANDEX_MOBILE + "3.0; +http://yandex.com/bots)",
+            null,
+            true),
+        "yandex/yandexmobilebot",
+        CrawlerMatch.UA_REGEXP);
+    check(
+        detectCrawler,
+        IPHONE + " " + YANDEX_MOBILE + "3.0; +http://yandex.com/bots) X",
+        null,
+        false);
   }
 
   /// The start of the `User-Agent` of the WhatsApp iOS share extension, a ten digit build follows
+  /// A `User-Agent` of Safari on an iPhone, which the Yandex mobile robot extends
+  static final String IPHONE =
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 8_1 like Mac OS X) AppleWebKit/600.1.4 (KHTML, like"
+          + " Gecko) Version/8.0 Mobile/12B411 Safari/600.1.4";
+
+  /// The bot part of the `User-Agent` of the Yandex mobile robot up to its version
+  static final String YANDEX_MOBILE = "(compatible; YandexMobileBot/";
+
   static final String WHATSAPP_IOS = "ShareExtension/";
 
   /// An own entry replaces the built-in one of the same crawler operator and bot
@@ -322,7 +351,8 @@ public class DetectCrawlerTest {
 
   /// An invalid entry refuses the list, the error names the file: the fragment is matched as a
   /// part of the agent and must contain a URL, a way to match and the tier are required, an empty
-  /// way to match would match every agent, a type must be a name, and a mistyped key is not
+  /// way to match would match every agent, a type must be a name, the documentation link must be
+  /// a web URL, the ways of verification must be usable as written, and a mistyped key is not
   /// ignored
   @ParameterizedTest
   @CsvSource(
@@ -337,6 +367,19 @@ public class DetectCrawlerTest {
         "'{tier: 0, agent: MyBot/1.0}'                   | tier is missing or below 1",
         "'{tier: 1, types: [a b], agent: MyBot/1.0}'     | type 'a b' is not visible ASCII",
         "'{tier: 1, agent: MyBot/1.0, fragmnet: http}'   | fragmnet",
+        "'{tier: 1, agent: MyBot/1.0, info_url: example.com/bot}' | is no http or https URL",
+        "'{tier: 1, agent: MyBot/1.0, info_url: \"ftp://example.com\"}' | is no http or https URL",
+        "'{tier: 1, agent: MyBot/1.0, info_url: \"https:opaque\"}' | is no http or https URL",
+        "'{tier: 1, agent: MyBot/1.0, info_url: \"http://exa mple\"}' | is no http or https URL",
+        "'{tier: 1, agent: MyBot, verification: {reverse_dns: [.example.com]}}' | not a lowercase DNS",
+        "'{tier: 1, agent: MyBot, verification: {reverse_dns: [Example.com]}}' | not a lowercase DNS",
+        "'{tier: 1, agent: MyBot, verification: {reverse_dns: [com]}}' | not a lowercase DNS",
+        "'{tier: 1, agent: MyBot, verification: {web_bot_auth: \"http://example.com\"}}' | no https",
+        "'{tier: 1, agent: MyBot, verification: {web_bot_auth: \"https://example.com/\"}}' | no https",
+        "'{tier: 1, agent: MyBot, verification: {web_bot_auth: \"https:opaque\"}}' | no https",
+        "'{tier: 1, agent: MyBot, verification: {web_bot_auth: \"https://exa mple\"}}' | no https",
+        "'{tier: 1, agent: MyBot, verification: {header: \"Ident: x\"}}' | is no header name",
+        "'{tier: 1, agent: MyBot, verification: {reverse-dns: [example.com]}}' | reverse-dns",
       })
   public void invalidEntryIsRejected(String yaml, String message, @TempDir Path list)
       throws Exception {
@@ -345,6 +388,39 @@ public class DetectCrawlerTest {
         .hasMessageContaining("Error reading crawler entry")
         .hasMessageContaining("mybot.yaml")
         .hasStackTraceContaining(message);
+  }
+
+  /// The documentation link and the other ways of verification are read as written, missing ones
+  /// are empty
+  @Test
+  public void documentationAndVerification(@TempDir Path list) throws Exception {
+    writeEntry(
+        list,
+        "me",
+        "full",
+        """
+        tier: 2
+        info_url: http://example.com/bot
+        agent: FullBot
+        verification:
+          reverse_dns: [crawl.example.com, example.net]
+          web_bot_auth: "https://example.com:8443"
+          header: CRAWLER-IDENT
+        """);
+    writeEntry(list, "me", "mybot", MY_BOT);
+    var entriesByName = DetectCrawler.readDirectory(list);
+    CrawlerAgent full = entriesByName.get("me/full");
+    assertThat(full.infoUrl()).isEqualTo("http://example.com/bot");
+    assertThat(full.verification())
+        .isEqualTo(
+            new CrawlerVerification(
+                List.of("crawl.example.com", "example.net"),
+                "https://example.com:8443",
+                "CRAWLER-IDENT"));
+    CrawlerAgent plain = entriesByName.get("me/mybot");
+    assertThat(plain.infoUrl()).isNull();
+    assertThat(plain.verification()).isEqualTo(CrawlerVerification.NONE);
+    assertThat(plain.verification().reverseDns()).isEmpty();
   }
 
   /// Entries that cannot be told apart, or a regexp that does not compile, refuse the list,

@@ -1,0 +1,8 @@
+# an iPhone User-Agent with the bot at its end; the regexp starts with a literal, so a browser
+# costs a string search
+tier: 1
+types: [search-engine-crawler]
+info_url: https://yandex.com/support/webmaster/en/robot-workings/check-yandex-robots
+regexp: '\(compatible; YandexMobileBot/[0-9.]+; \+http://yandex\.com/bots\)$'
+verification:
+  reverse_dns: [yandex.ru, yandex.net, yandex.com]

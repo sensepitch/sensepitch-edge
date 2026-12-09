@@ -1,0 +1,7 @@
+# the crawl endpoint of Browser Run, crawling for any Cloudflare customer
+tier: 3
+info_url: https://developers.cloudflare.com/browser-run/quick-actions/crawl-endpoint/
+agent: "CloudflareBrowserRenderingCrawler/1.0"
+prefix: "CloudflareBrowserRenderingCrawler/"
+verification:
+  web_bot_auth: "https://web-bot-auth.cloudflare-browser-rendering-085.workers.dev"

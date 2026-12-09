@@ -1,3 +1,6 @@
 tier: 3
 types: [security-crawler]
+info_url: https://sansec.io/monitor
 agent: "Mozilla/5.0 (compatible; Sansec Security Monitor/1.0; +https://sansec.io/monitor)"
+verification:
+  reverse_dns: [sansec.io]

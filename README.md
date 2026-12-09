@@ -711,9 +711,17 @@ list name of the release:
 ```yaml
 tier: 1                  # required, admitted like a list of the release
 types: [preview]         # optional
+info_url: https://developers.facebook.com/docs/sharing/webmasters/crawler/  # optional
 agent: "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
 fragment: "+http://www.facebook.com/externalhit_uatext.php"
+verification:            # optional, how else the operator lets a site verify the crawler
+  reverse_dns: [example.com]               # forward-confirmed reverse DNS
+  web_bot_auth: "https://crawler.example"  # Signature-Agent of Web Bot Auth
+  header: CRAWLER-IDENT                    # a header with an ident arranged with the operator
 ```
+
+`info_url` links the operator's documentation, `verification` records what it documents
+besides the `User-Agent`. Both are not evaluated yet, a `User-Agent` match is not verified.
 
 An entry has at least one way to match, tried in this order, the first match decides, admitted
 or not:
@@ -727,13 +735,15 @@ or not:
 
 Of several fragments or regexps, the one of the most relevant entry is tried first: the lowest
 tier, then crawler operator and bot. The built-in entries are of tier 1 (link previews, large search
-engines, price comparison), 2 (SEO tools, Meta's AI crawler, PetalBot) or 3 (small or data
-harvesting bots); with the default `admittedTierLevel` only tier 1 is let through.
+engines, price comparison), 2 (SEO tools, Meta's crawlers other than the link preview, PetalBot,
+Baiduspider, AI search) or 3 (small or data harvesting bots, fetchers any customer of a platform
+can direct); with the default `admittedTierLevel` only tier 1 is let through.
 
 An own list in the same layout is added with `detectCrawler.crawlerDirectory`; its entries replace
 built-in ones of the same crawler operator and bot, and `detectCrawler.disableBuiltinDatabase: true`
 leaves out the built-in list. Any other file in the directory, an unknown key, an entry without
-`tier` or way to match, an invalid regexp, a name or type that is not visible ASCII without
+`tier` or way to match, an invalid regexp, an `info_url` that is no `http` or `https` URL, a
+`verification` value that is not usable as written, a name or type that is not visible ASCII without
 whitespace, `,` or `/`, or two entries matching the same way with the same value refuse the
 start. The directory is read at startup and on a reload, it is not watched.
 
@@ -741,10 +751,12 @@ Upgrading from a release before 2026-12-07: the `User-Agent`s of Googlebot, bing
 ChatGPT-User, OAI-SearchBot, GPTBot, ClaudeBot, PerplexityBot, AhrefsBot, Barkrowler,
 GeedoProductSearch and CensysInspect no longer bypass the protection. To keep the tier 2 and 3
 crawlers among them, raise `detectCrawler.admittedTierLevel`.
+Since 2026-12-09 Bytespider is in the release (tier 3) and no longer recognized by its
+`User-Agent`.
 `detectCrawler.crawlerTsv` is replaced by `detectCrawler.crawlerDirectory`: convert the rows of
 an own TSV into one file `<operator>/<bot>.yaml` each, with a `tier`, `agent-match` as
 `agent` and `fragment-agent-match` as `fragment`. The built-in entries of tier 2 and 3 (SEO tools,
-Bytespider and other small bots) get the challenge with the default `admittedTierLevel: 1`;
+small bots) get the challenge with the default `admittedTierLevel: 1`;
 `excludeTypes` applies to `User-Agent` entries too. A `User-Agent` entry that lets a request
 through is reported in the `Sp-Crawler-*` headers, the `sensepitch.crawler.*` fields and
 `sensepitch_crawler_requests_total` instead of a list of the address that is not admitted; the

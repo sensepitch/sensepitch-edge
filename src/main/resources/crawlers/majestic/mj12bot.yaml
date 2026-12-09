@@ -1,4 +1,8 @@
 tier: 2
 types: [seo-tool]
+info_url: https://www.mj12bot.com/
 agent: "Mozilla/5.0 (compatible; MJ12bot/v2.0.4; http://mj12bot.com/)"
 fragment: "http://mj12bot.com/"
+# an ident arranged with Majestic, sent with every request of the site
+verification:
+  header: CRAWLER-IDENT

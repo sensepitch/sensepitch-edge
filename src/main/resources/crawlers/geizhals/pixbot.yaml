@@ -1,0 +1,5 @@
+# fetches product images, "via PixE" or "via dsimg"
+tier: 2
+types: [price-comparison]
+info_url: https://geizhals.at/botinfo
+prefix: "Geizhals PixBot/"

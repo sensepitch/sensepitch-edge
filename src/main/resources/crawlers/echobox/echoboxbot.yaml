@@ -1,0 +1,6 @@
+# the hash in the User-Agent differs per customer. Requests sent with the User-Agent of
+# facebookexternalhit or Twitterbot carry the EchoboxBot User-Agent in X-Requested-By.
+tier: 2
+types: [preview]
+info_url: https://help.echobox.com/user-agents-and-whitelisting
+prefix: "Mozilla/5.0 (compatible; EchoboxBot/"

@@ -1,3 +1,6 @@
 tier: 1
 types: [search-engine-crawler]
+info_url: https://o-seznam.cz/napoveda/vyhledavani/en/seznambot-crawler/
 agent: "Mozilla/5.0 (compatible; SeznamBot/4.0; +https://o-seznam.cz/napoveda/vyhledavani/en/seznambot-crawler/)"
+verification:
+  reverse_dns: [seznam.cz]

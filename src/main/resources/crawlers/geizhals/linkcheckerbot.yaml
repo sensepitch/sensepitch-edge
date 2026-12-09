@@ -1,0 +1,5 @@
+tier: 1
+types: [price-comparison]
+info_url: https://geizhals.at/botinfo
+agent: "Geizhals LinkCheckerBot/2.0 (+https://geizhals.at/botinfo)"
+prefix: "Geizhals LinkCheckerBot/"

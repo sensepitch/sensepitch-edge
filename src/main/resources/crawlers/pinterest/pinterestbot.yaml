@@ -1,3 +1,7 @@
 tier: 1
 types: [preview]
+info_url: https://help.pinterest.com/en/business/article/pinterestbot
 agent: "Mozilla/5.0 (compatible; Pinterestbot/1.0; +http://www.pinterest.com/bot.html)"
+fragment: "+https://www.pinterest.com/bot.html"
+verification:
+  reverse_dns: [pinterest.com, pinterestcrawler.com]

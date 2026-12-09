@@ -116,6 +116,20 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
 
 ## Protection, admission
 
+- [ ] P3 Verify a `User-Agent` match by forward-confirmed reverse DNS, the `reverse_dns` of its
+  entry, so a forged `User-Agent` does not pass; the lookup must not block the event loop. Entries
+  with it: `yandex/yandexbot`, `yandex/yandexmobilebot`, `pinterest/pinterestbot`,
+  `baidu/baiduspider`, `seznam/seznambot`, `sansec/security-monitor`, `majestic/ort`;
+  `huawei/petalbot` once its suffixes are known. See
+  [crawler-detection.md](doc/design/crawler-detection.md).
+- [ ] P3 Verify Web Bot Auth (HTTP message signatures, RFC 9421) against the key directory of the
+  `web_bot_auth` origin of an entry, so a forged `User-Agent` does not pass. Entries with it:
+  `exa/exasearchbot`, `shopify/cloudsurf`, `cloudflare/browser-rendering-crawler`. Recognized
+  only by their signature, without a `User-Agent` to match: ChatGPT agent
+  (`https://chatgpt.com`), Shopify Cloudsurf emulating a phone, the quick actions and CDP
+  sessions of Cloudflare Browser Run. See
+  [crawler-detection.md](doc/design/crawler-detection.md).
+
 ## Evergreen / Cleanups
 
 - [ ] Review this file and CI regularly: suggest removals or a lower priority for entries without

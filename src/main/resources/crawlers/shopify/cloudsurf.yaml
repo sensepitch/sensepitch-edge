@@ -1,0 +1,7 @@
+# appended to a browser User-Agent; not every request is signed
+tier: 3
+types: [user-triggered-fetcher]
+info_url: https://help.shopify.com/en/manual/intro-to-shopify/bots/cloudsurf
+fragment: "Shopify/Cloudsurf (bot; +https://www.shopify.com)"
+verification:
+  web_bot_auth: "https://cloudsurf.shopify.io"

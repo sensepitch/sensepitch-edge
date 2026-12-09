@@ -149,6 +149,7 @@ were matched to the lists by vendor and bot name, checked against release
 | GeedoProductSearch | `geedo/product-finder` (2) |
 | GPTBot (with its fragment) | `openai/gptbot` (3) |
 | CensysInspect | `censys/scanner` (3) |
+| Bytespider, removed on 2026-12-09 | `bytedance/bytespider` (3), in release [2026.12.08.18](https://github.com/sensepitch/sensepitch-known-crawlers/releases/tag/2026.12.08.18) |
 
 SemrushBot stays: the release has only `semrush/siteauditbot`, a different bot. The other rows
 are of vendors not in the release. The spreadsheet `crawlers.ods`, from which the TSV was
@@ -214,9 +215,13 @@ its reason, not which entry, and was not counted.
 - **Ways to match and their order**: exact, prefix, fragment, regexp (maintainer's order). Exact
   is one map lookup; prefixes use [`PrefixTree`](../../src/main/java/org/sensepitch/edge/PrefixTree.java),
   the longest prefix wins; fragments are only tried if the `User-Agent` contains `http`; regexps
-  last, the only scan that runs for every browser. The one built-in regexp, `user/whatsapp-ios`,
+  last, the only scan that runs for every browser. The built-in regexp of `user/whatsapp-ios`
   is anchored with `^ShareExtension/`, so a browser fails at the first character; the WhatsApp
-  iOS share extension sends a `User-Agent` with a build number and no other mark. Fragments and
+  iOS share extension sends a `User-Agent` with a build number and no other mark. The one of
+  `yandex/yandexmobilebot` starts with the literal `(compatible; YandexMobileBot/`, so
+  `Pattern` searches it with Boyer-Moore (`BnM` in `java.util.regex.Pattern` of JDK 25, read in
+  the source, not measured); the bot appends its name to an iPhone `User-Agent`, so the start
+  cannot be anchored. Fragments and
   regexps of several entries are tried in `KnownCrawler.ORDER`, so the result does not depend on
   the order of the directory listing. Two entries with the same value for the same way are
   refused, they could not be told apart.
@@ -225,12 +230,125 @@ its reason, not which entry, and was not counted.
   `DeflectorHandler` counts from them. A client cannot send them, every `Sp-` header is stripped.
   The counter reads back the tier and the types as strings; their values come from the loaded
   lists and entries, so the cardinality stays bounded by them.
-- **Built-in tiers**, proposed by the agent for review: 1 for link previews, the
-  large search engines and price comparison; 2 for SEO tools, Meta's AI crawler and PetalBot; 3
-  for small or data harvesting bots. Types use the release vocabulary, except
+- **Built-in tiers**, proposed by the agent for review: 1 for link previews (the Slack link
+  preview and image proxy among them), the large search engines and price comparison; 2 for SEO
+  tools, Meta's crawlers other than the link preview, search engines outside our market (PetalBot,
+  Baiduspider) and AI search (ExaSearchBot); 3 for small or data harvesting bots and for fetchers
+  any customer of a platform can direct (Shopify Cloudsurf, the Cloudflare Browser Run crawler). Types use the release vocabulary, except
   `user-triggered-client` (maintainer's choice) and `price-comparison`, which the release lacks.
 - **Own entries replace built-in ones** of the same crawler operator and bot, so an operator can
   change the tier of one built-in entry without copying the whole list.
+
+### Entries record their documentation and other verification
+
+An entry links the operator's documentation in `info_url`
+and records in `verification` how else the operator lets a site verify its crawler:
+`reverse_dns` (the host name suffixes of forward-confirmed reverse DNS), `web_bot_auth` (the
+`Signature-Agent` origin, the keys below it) and `header` (an ident arranged with the operator,
+MJ12bot's `CRAWLER-IDENT`), see
+[`CrawlerVerification`](../../src/main/java/org/sensepitch/edge/CrawlerVerification.java). The
+`User-Agent` is the weakest evidence, so the next step is to verify a match by these; with the
+details in the entry that needs no new research. Nothing evaluates them yet. The keys are snake
+case like `info_url` and `download_url` of the release registry. The values are checked when the
+entry is read, so an entry with an unusable value is refused, not silently unverifiable. A
+crawler with a public IP list gets no `ip_list` flag: it belongs in the release.
+
+### Crawlers without published IP
+
+We did a review of significant crawlers that have no published IP (tech#1049). Their documentation was read on 2026-12-09 by web fetch;
+the entries take their `User-Agent`s, `info_url` and `verification` from it, except where noted.
+
+Not read: the PetalBot and Instapaper pages are rendered by
+JavaScript, moz.com refused the fetch, see `OPEN.md`.
+
+#### Verifiable by reverse DNS or Web Bot Auth
+
+A `User-Agent` match of these can be confirmed once `verification` is evaluated, see `TODO.md`.
+
+- Forward-confirmed reverse DNS:
+  - `yandex/yandexbot`, and `yandex/yandexmobilebot`, new: `yandex.ru`, `yandex.net`,
+    `yandex.com`. The mobile robot appends `(compatible; YandexMobileBot/3.0;
+    +http://yandex.com/bots)` to an iPhone `User-Agent` and is matched by a regexp. The other
+    Yandex robots (images, news, favicons, …), which send `+http://yandex.com/bots` as well, and
+    the `MirrorDetector` variant of YandexBot have no entry.
+  - `pinterest/pinterestbot`: `pinterest.com`, `pinterestcrawler.com`. Pinterest publishes only
+    its US range and recommends reverse DNS instead. The new fragment matches the `https` URL that
+    its documentation now gives in all three `User-Agent`s.
+  - `baidu/baiduspider`, new: `baidu.com`, `baidu.jp`. The documentation names only the token
+    `Baiduspider`; the fragment `+http://www.baidu.com/search/spider.html` is inferred from
+    memory, not verified.
+  - `huawei/petalbot`: reverse DNS according to the review, the suffixes are not recorded yet.
+- Web Bot Auth:
+  - `exa/exasearchbot`, new: `https://crawler.exa.ai`.
+  - `shopify/cloudsurf`, new: `https://cloudsurf.shopify.io`. Not every request is signed.
+  - `cloudflare/browser-rendering-crawler`, new:
+    `https://web-bot-auth.cloudflare-browser-rendering-085.workers.dev`.
+  - ChatGPT agent, no entry: it sends a browser `User-Agent`, so only its signature
+    (`Signature-Agent: "https://chatgpt.com"`) can recognize it.
+
+#### User-Agent only
+
+Anyone can send these `User-Agent`s; the tier is the only safeguard.
+
+- `slack/slackbot-linkexpanding`, `slack/slack-imgproxy`, `slack/slackbot`, new. They share
+  the URL `+https://api.slack.com/robots`, and two entries cannot have the same fragment, so they
+  match by prefix.
+- `meta/facebookexternalhit`, `meta/meta-externalagent`, and new `meta/meta-externalfetcher`,
+  `meta/meta-webindexer`, `meta/meta-externalads`. The documentation says to allow-list the
+  `User-Agent` or "the IP addresses (more secure)", but publishes none. The new `User-Agent`s
+  end in a relative URL without `http`, so they match by prefix.
+- `echobox/echoboxbot`, new. Requests it sends with the `User-Agent` of facebookexternalhit or
+  Twitterbot carry its own in `X-Requested-By`.
+- `moz/dotbot`, `semrush/semrushbot`. Semrush says it does "not use any consecutive IP blocks".
+  Its documentation names its other bots only by robots.txt tokens (`SemrushBot-BA`, `-SI`,
+  `-OCOB`, …), not by `User-Agent`, so they have no entry.
+- `majestic/mj12bot`. Its `verification` records the `CRAWLER-IDENT` header, which carries an
+  ident that has to be arranged with Majestic for each site, so it is no general check.
+- Instapaper: user agent only according to the review. There is no entry yet, because its
+  `User-Agent` could not be read.
+
+#### No detection mechanism
+
+These have no entry: there is no distinct `User-Agent` and no other way to recognize them.
+
+- Brave: it "does not advertise a differentiated user agent".
+- Grok Bot: its IP ranges are given only on request, and it may use the user's desktop address.
+- Cognipeer, Epochal: nothing documented.
+- Retool: not a crawler. Its published IPs are those of its connections to data sources.
+
+### Review of the older entries
+
+The entries from before 2026-12-09 were checked against their operator's documentation on
+2026-12-09, by web fetch.
+
+- Publish IP lists, so they are candidates for the release, which would then remove their entry:
+  Seznam (`https://search.seznam.cz/ipranges/seznambot.json`), Sansec
+  (`https://api.sansec.io/downloads/monitor-ips.txt`), idealo (per bot on its page) and MetaJob
+  (three addresses on its page, "can change over time"). OpenINTEL gives its addresses only on
+  request.
+- Reverse DNS: `seznam/seznambot` (`seznam.cz`), `sansec/security-monitor` (`sansec.io`),
+  `majestic/ort` (`openrobotstxt.org`).
+- ORT is a project of Majestic ("The OpenRobotsTXT project is led by Majestic"), which archives
+  robots.txt files, so its entry moved from `ortc/ort` to `majestic/ort`, with the type
+  `dataset-crawler`.
+- The other bots on the pages of Geizhals and idealo got entries: `geizhals/linkcheckerbot`,
+  `geizhals/pixbot` (product images, two `User-Agent`s, so a prefix), `idealo/inventoryanalyser`,
+  `idealo/inventory-image-downloader` and `idealo/badgechecker`. The image downloaders are tier
+  2, the others tier 1 like the bots of their operator already listed.
+- The `User-Agent`s of SeznamBot, GrabberBot, idealo's Price Validator, Sansec and ORT are
+  current. MetaJob documents only its robots.txt token, OpenINTEL no `User-Agent` at all, so
+  theirs are not confirmed.
+- No documentation read, so no `info_url` or an unconfirmed one:
+  - BLEXBot: the help page answers automated requests with 403, as for the other SE Ranking
+    pages in the review of the release.
+  - Owler: the page, now `openwebindex.eu/docs/owler`, is rendered by JavaScript.
+  - trendictionbot: `trendiction.de` and `trendiction.com` present a certificate of
+    `*.talkwalker.com`, so the documentation could not be read; no `info_url`.
+  - Adbeat: `adbeat.com/policy` is gone (404); no `info_url`.
+  - YaK: `linkfluence.com` redirects to a Meltwater product page that does not mention it; no
+    `info_url`.
+  - Twitterbot: the X developer documentation answers with 402; no `info_url`.
+  - WhatsApp, both entries: no official page documents these `User-Agent`s; no `info_url`.
 
 ### Updates by the file watcher
 
@@ -282,7 +400,7 @@ list without types with `tag="none"`. `admitted` is `true` only for a bypass wit
 `crawler-ip-match`; a request let through by an admission cookie, a listed `User-Agent` or a
 configured bypass counts as `false`. Since 2026-12-07 it counts the deciding crawler, a list or
 a `User-Agent` entry, with the label `match`, see "One model for address and User-Agent
-matches"; the built-in entries add at most 24 vendor and list pairs to the bound above.
+matches"; the built-in entries add at most 40 vendor and list pairs to the bound above.
 
 ## Operator-visible changes
 

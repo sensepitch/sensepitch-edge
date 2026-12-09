@@ -1,3 +1,6 @@
 tier: 1
 types: [search-engine-crawler]
+info_url: https://yandex.com/support/webmaster/en/robot-workings/check-yandex-robots
 agent: "Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots)"
+verification:
+  reverse_dns: [yandex.ru, yandex.net, yandex.com]

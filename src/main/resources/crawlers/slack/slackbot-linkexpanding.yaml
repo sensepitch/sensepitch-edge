@@ -1,0 +1,5 @@
+tier: 1
+types: [preview]
+info_url: https://api.slack.com/robots
+agent: "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"
+prefix: "Slackbot-LinkExpanding "

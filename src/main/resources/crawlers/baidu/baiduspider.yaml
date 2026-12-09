@@ -1,0 +1,7 @@
+# the fragment is not from the documentation, which names only the token Baiduspider
+tier: 2
+types: [search-engine-crawler]
+info_url: https://help.baidu.com/question?class=476&id=3001&prod_id=99
+fragment: "+http://www.baidu.com/search/spider.html"
+verification:
+  reverse_dns: [baidu.com, baidu.jp]
