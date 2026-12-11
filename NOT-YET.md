@@ -108,6 +108,9 @@ from the standalone chart. The numbers continue those of the Kubernetes section 
   - P3: define provider-independent bypass semantics and migration of existing configuration.
 - [ ] minimise + compress challenge resources
   - P3: measure transfer and CPU costs; decide build-time compression and cache behavior.
+- [ ] pass the browser traits of the challenge answer (`webdriver`, timezone) on with the admission, so later requests and the upstream see them; see
+  [browser fingerprinting](doc/design/browser-fingerprinting.md)
+  - P3.
 - [ ] abnormal admission usage detection
   - P3: Define abnormal behavior, data sources, alerting versus enforcement, and privacy/retention.
     Needs a stream per admission token

@@ -193,5 +193,5 @@ Both together allow a consistency check: an IANA name whose offset at that momen
 
 ## Planned improvements
 
-Listed in [`TODO.md`](../../TODO.md) under "Protection, admission": passing the challenge traits
+Listed in [`NOT-YET.md`](../../NOT-YET.md) under "Protection, admission": passing the challenge traits
 on with the admission.

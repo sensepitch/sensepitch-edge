@@ -464,7 +464,7 @@ section "Request log", item 3 (the backoff part) under "Circuit breaker".
 2. **Post latency.** Done: `sensepitch_request_log_post_duration_seconds`, a histogram of the
    post duration per destination, to see a slow log server before it fails.
 3. **Configurable backoff and stdout queue size,** with the current values as defaults. The
-   backoff is tracked in TODO.md under "Circuit breaker".
+   backoff is tracked in NOT-YET.md under "Circuit breaker".
 4. **Compression executor and level.** Done: one bounded executor per destination and
    `otlp.compressionLevel`. zstd remains open until the target log servers support it.
 5. **Failover endpoints.** Several endpoints per destination, each with its own breaker, see the

@@ -31,8 +31,8 @@ links to, not here.
     deterministically (see the `ConfigFileWatcher` case in `doc/design/test-speed.md`). The
     floor's gap of 3 lines and branches hides such a variation from the gate.
   - Act only on what the workflows reported on the recent run; a failure seen once in a local
-    or agent build is not added here. The general remedies are in "Fast tests without
-    flakiness" above.
+    or agent build is not added here. The general remedies are in
+    [test-speed.md](doc/design/test-speed.md).
 
 ## Kubernetes, direct node ingress
 
@@ -56,9 +56,7 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
   the node addresses.
   - P1.
   - `hostPort` 80/443 to container ports 17080/17443, `maxSurge: 0`; verify on kind that
-    `portmap` keeps the client address, and check whether the clients that matter (e.g. payment
-    provider webhooks) retry on a refused connection.
-  - The node firewall must let 80 and 443 through.
+    `portmap` keeps the client address.
   - The plain HTTP redirect uses `listen.redirectHttpsPort` (the chart sets 443), not the
     container port 17443; the chart has no `httpPort` yet, item 9 adds it with `hostPort` 80.
 - [ ] 12. certificates on Kubernetes, today an ACME client on the host writes the Let's Encrypt
@@ -66,10 +64,9 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
   - P1.
   - cert-manager with DNS-01, `_acme-challenge` delegated by CNAME to a separate challenge zone.
   - Left: get the certificates of many hosts from cert-manager's `kubernetes.io/tls` Secrets
-    into the edge pods, without edge code.
-    1. Confirm that cert-manager supports the production DNS provider (built in or webhook), set
-       up the challenge zone and the `_acme-challenge` CNAMEs, and try `cnameStrategy: Follow`.
-    2. Chart: a value such as `tls.hostSecrets: [{host, secretName}]` builds a projected volume,
+    into the edge pods, without edge code. The production DNS provider and the challenge zone are
+    in [OPEN.md](OPEN.md).
+    1. Chart: a value such as `tls.hostSecrets: [{host, secretName}]` builds a projected volume,
        one `secret` source per host with `items` mapping `tls.key` to `<host>/privkey.pem` and
        `tls.crt` to `<host>/fullchain.pem`, the layout `ListenConfig.letsEncryptSsl` reads (a
        wildcard from the directory of its suffix). When set, the default config uses
@@ -79,13 +76,13 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
        test verifies for `tls.existingSecret`.
        The sources may now be `optional`: the edge starts without a host's files, that host
        gets the default certificate and is counted in `sensepitch_tls_hosts_without_certificate`.
-    3. The operator creates the `Certificate`s and the `Issuer` with the DNS-01 solver, the chart
+    2. The operator creates the `Certificate`s and the `Issuer` with the DNS-01 solver, the chart
        does not (no cert-manager CRD dependency); an example in the chart README (item 15).
-    4. Verify on kind, extending `charts/kind-deployment-test.sh`: cert-manager with a
+    3. Verify on kind, extending `charts/kind-deployment-test.sh`: cert-manager with a
        self-signed CA `ClusterIssuer`, two `Certificate`s (one a wildcard), the chart with
        `tls.hostSecrets`; HTTPS serves both certificates, and after `cmctl renew` of one the new
-       certificate without restart. The DNS-01 exchange is cert-manager's, checked once against
-       Let's Encrypt staging with the production provider, not on kind.
+       certificate without restart. The DNS-01 exchange is cert-manager's and is not tested on
+       kind, see [OPEN.md](OPEN.md).
 - [ ] 13. IP database on the pods: production reads the IPinfo database (`ipLookup.ipInfo.path`).
   - P1.
   - The edge downloads the database itself into a scratch directory (decided 2026-12-01, no
@@ -100,18 +97,20 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
   ingress nodes, TTL 60 s; a drain unlabels the node, waits the TTL and the sync interval, then
   drains.
   - P2: until then, drain at quiet times.
-  - external-dns in the chart README (item 15) or as an example: node source, label filter, TTL,
-    its own credentials; check how the version used treats a cordoned node.
+  - external-dns in the chart README (item 15): node source, label filter, TTL, its own
+    credentials. How it treats a cordoned node is in [OPEN.md](OPEN.md).
   - Verify on kind that unlabelling a node removes its record (external-dns with an in-memory or
     test provider).
 - [ ] 15. operator documentation for the direct node ingress: chart values, DNS, certificates,
-  firewall, the restart and drain procedure, in the chart README
+  firewall (the node must let 80 and 443 through), the restart and drain procedure, in the chart
+  README
   - P1, with items 9 to 14.
-- [ ] 16. port the two production configurations (shop production, staging and demo, see
-  "Production configurations versus Gateway API" in
-  [3-gap-analysis.md](doc/kubernetes-support/3-gap-analysis.md)) to the chart: `localhost:<port>`
-  upstreams become Service names, the upstream still served by old infrastructure
-  (`127.0.0.1:3080`) a host address on the private network; list what does not fit.
+- [ ] 16. find what the chart or the edge lacks for the two production configurations (shop
+  production, staging and demo, see "Production configurations versus Gateway API" in
+  [3-gap-analysis.md](doc/kubernetes-support/3-gap-analysis.md)): `localhost:<port>` upstreams
+  become Service names, the upstream still served by old infrastructure (`127.0.0.1:3080`) a host
+  address on the private network. Record what does not fit in the gap analysis and add an entry
+  here per gap; the ported values live in the deployment repository, see [OPEN.md](OPEN.md).
   - P1: shows early what the chart or the edge lacks.
 
 ## Protection, admission
@@ -122,19 +121,23 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
   `baidu/baiduspider`, `seznam/seznambot`, `sansec/security-monitor`, `majestic/ort`;
   `huawei/petalbot` once its suffixes are known. See
   [crawler-detection.md](doc/design/crawler-detection.md).
+  - First a design section in `crawler-detection.md`: the resolver, the cache of results, what
+    the admission does while a lookup is pending, and the outcome of a failed or timed out
+    lookup.
 - [ ] P3 Verify Web Bot Auth (HTTP message signatures, RFC 9421) against the key directory of the
   `web_bot_auth` origin of an entry, so a forged `User-Agent` does not pass. Entries with it:
-  `exa/exasearchbot`, `shopify/cloudsurf`, `cloudflare/browser-rendering-crawler`. Recognized
-  only by their signature, without a `User-Agent` to match: ChatGPT agent
-  (`https://chatgpt.com`), Shopify Cloudsurf emulating a phone, the quick actions and CDP
-  sessions of Cloudflare Browser Run. See
-  [crawler-detection.md](doc/design/crawler-detection.md).
+  `exa/exasearchbot`, `shopify/cloudsurf`, `cloudflare/browser-rendering-crawler`. See
+  [crawler-detection.md](doc/design/crawler-detection.md). Bots recognized only by their
+  signature, without a `User-Agent` to match, are in [OPEN.md](OPEN.md).
+  - First a design section in `crawler-detection.md`: fetching and caching the key directory,
+    what the admission does while it is fetched, and the outcome of a failed fetch or
+    verification.
 
 ## Evergreen / Cleanups
 
 - [ ] Review this file and CI regularly: suggest removals or a lower priority for entries without
   a visible effect for the operator, move optional work to [NOT-YET.md](NOT-YET.md), and check the
   GitHub CI actions; add an entry or fix right away if something is broken
-- [ ] Improve code according to rules; Ongoing review principle; record concrete inconsistencies as separate tasks.
-- [ ] improve code coverage towards 100%, prioritize uncovered risk and meaningful behavior rather than a percentage alone.
-- [ ] Check and fix that no unit tests waits in real time, replace with a simulated clock, see [doc/design/test-speed.md](doc/design/test-speed.md)
+- [ ] Review the uncovered lines and branches in `target/site/jacoco/jacoco.csv` by risk (request
+  handling, validation, cleanup before the rest) and add an entry per gap worth closing, rather
+  than chasing a percentage.

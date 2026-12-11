@@ -4,7 +4,26 @@ Open questions and work outside this project or not yet clear enough to do, e.g.
 documentation that could not be read, or changes to another repository. An entry moves to
 [TODO.md](TODO.md) when it becomes clear work in this project.
 
+## Kubernetes, direct node ingress
+
+The items are those of "Kubernetes, direct node ingress" in [TODO.md](TODO.md).
+
+- [ ] Item 9: check whether the clients that matter (e.g. payment provider webhooks) retry on a
+  refused connection, which a node restart with `maxSurge: 0` causes.
+- [ ] Item 12: confirm that cert-manager supports the production DNS provider (built in or
+  webhook), set up the challenge zone and the `_acme-challenge` CNAMEs, and try
+  `cnameStrategy: Follow`; then check the DNS-01 exchange once against Let's Encrypt staging.
+- [ ] Item 14: find how the external-dns version used treats a cordoned node.
+- [ ] Item 16: port the two production configurations to chart values in the deployment
+  repository; the gaps found go to item 16.
+
 ## Crawler entries
+
+- [ ] Recognize bots that only a Web Bot Auth signature identifies, without a `User-Agent` to
+  match: ChatGPT agent (`https://chatgpt.com`), Shopify Cloudsurf emulating a phone, the quick
+  actions and CDP sessions of Cloudflare Browser Run. An entry needs a `User-Agent` today; decide
+  how an entry without one is modelled. See "Crawlers without published IP" in
+  [crawler-detection.md](doc/design/crawler-detection.md).
 
 - [ ] Complete the crawler entries whose documentation could not be read on 2026-12-09: the
   reverse DNS suffixes of `huawei/petalbot`, the `User-Agent` of Instapaper (no entry yet), and

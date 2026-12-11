@@ -186,7 +186,7 @@ Sensepitch Edge is a low-latency, public-facing reverse proxy on Java 25 and Net
   testable. `./mvnw verify` with the integration tests and the JaCoCo floor is the final check,
   it must not be the only place where code of ours is executed. So do not move a test to `*IT` to
   make `./mvnw test` faster when that takes coverage away from the unit tests; make the test fast
-  instead (fake clock, no real timers, see `TODO.md`). Check with
+  instead (fake clock, no real timers, see `doc/design/test-speed.md`). Check with
   `./mvnw clean test jacoco:report` and `target/site/jacoco/jacoco.csv` before and after.
 - Tests that mainly exercise the JDK, Netty or other libraries rather than our code (e.g. real TLS
   handshakes, GC or RSS behaviour) belong in `*IT`, so `./mvnw test` stays fast. An `*IT` may
@@ -230,9 +230,8 @@ delay.
   passed is fine (the timer did not fire early), asserting that *at most* some time has passed is
   not. A timer that must not fire during a test is set to `TestingParameters.OUT_OF_REACH_MILLIS`,
   never a literal.
-- Until a class has the clock seam, its real time unit tests stay for coverage (see above) and
-  are listed under "Real time and races in the remaining tests" in `TODO.md`; do not add new
-  ones. The fake clock is `FakeTime`; `FakeLogServer` stands in for the log server of a request
+- A unit test does not wait real time; a class without the clock seam gets one before its
+  timed behaviour is unit tested. The fake clock is `FakeTime`; `FakeLogServer` stands in for the log server of a request
   log sender. The production seams take JDK or Netty types.
 - A transient state can be missed. `await` only monotonic conditions (`>=` on a counter) or a
   state the test freezes by holding the other side (worker, server, upstream on a latch or
@@ -313,6 +312,8 @@ delay.
 - **Check `git diff` before committing** to review exactly what changed — reject any accidental reformatting of unrelated files.
 - **Keep docs and tasks current**: update the documentation the change affects and its `TODO.md`
   entry in the same change; finished work is removed from `TODO.md`, not marked done.
+  `TODO.md` holds only work in this project that is clear enough to do; research, open
+  questions and changes to other repositories go to `OPEN.md`, optional work to `NOT-YET.md`.
 
 ## Security & Configuration Tips
 - Test TLS keys/certs live under `src/test/resources/ssl/` and `src/test/resources/letsencrypt/`; do not reuse these in production.

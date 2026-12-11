@@ -38,7 +38,7 @@ same loader can read JSON snapshots.
 | Bind address | One `listen.address` for all listeners | Bind address per listener, so one node can serve several IPs (one IP per Gateway in HostNetwork mode) |
 | Gateway merging | One listen configuration | Listeners from several Gateways merged by port in a shared fleet; hostname and SNI keep them apart |
 | Reserved paths | Only the deflector's `/.sensepitch.challenge.*` paths | Block `/.well-known/sensepitch-edge/*` from external requests (profile exposure) |
-| Response headers | Only `Connection` and `Keep-Alive` removed, see `TODO.md` | Hop-by-hop header handling for conformance |
+| Response headers | Done: hop-by-hop headers removed, including those named in `Connection` (`DownstreamHandler`) | Done |
 
 ## Multiple replicas
 

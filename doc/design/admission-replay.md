@@ -28,7 +28,7 @@ parallel, copy challenges, answers and cookies between clients, and repeat reque
 read the secrets or break SHA-256 or HMAC-SHA256. The goal: one solved challenge yields one
 admission, on every replica. As long as an admission is an unlimited bearer cookie, many
 admissions from one solve are worth no more than one admission copied to many clients; the goal
-pays off fully together with per-token accounting, the abnormal-use entry in `TODO.md`.
+pays off fully together with per-token accounting, the abnormal-use entry in `NOT-YET.md`.
 
 Out of scope: abnormal-use detection, CAPTCHA, fingerprinting or reputation services, a
 compromised secret, browser or TLS endpoint, and authorization after admission.

@@ -176,5 +176,5 @@ upstream reuse.
 
 ## Planned improvements
 
-The decisions on the proposals, then the implementation, in `TODO.md`, "Metrics: strip and
+The decisions on the proposals, then the implementation, in `NOT-YET.md`, "Metrics: strip and
 resolve in advance".

@@ -87,7 +87,7 @@ Linux 7.0), 2026-12-01, the same commit apart from the transport: NIO
   single steps -36 to +72 %, both directions.
 - So the numbers neither show the gain GSO and GRO should give for 10 KB over HTTP/3 nor rule it
   out. To be measured on a quiet machine, both transports in one run, interleaved step by step,
-  e.g. the edge started once with `-Dio.netty.transport.noNative=true`, see `TODO.md`.
+  e.g. the edge started once with `-Dio.netty.transport.noNative=true`, see `NOT-YET.md`.
 
 ## Alternatives considered
 

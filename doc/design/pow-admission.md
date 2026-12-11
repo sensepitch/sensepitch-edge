@@ -330,4 +330,4 @@ as a visitor either way, and GPUs keep their lead because the work still grows w
 
 One admission per solved challenge is the `v1` scheme, see
 [admission-replay.md](admission-replay.md); abnormal-use detection remains a separate task in
-[TODO.md](../../TODO.md).
+[NOT-YET.md](../../NOT-YET.md).

@@ -220,7 +220,7 @@ swapped and its path events report it so: a peer on port 48875 (0xBEEB) was repo
 Workaround, `QuicConnectionHandler#reportedPeer`: a path event is handled right after the datagram
 that caused it, so the connection's address is the event's peer; it is taken when it matches the
 event's peer with the port in either byte order, otherwise the event is ignored. It stays right
-when Netty is fixed. The report upstream is in `TODO.md`.
+when Netty is fixed. The report upstream is in `NOT-YET.md`.
 
 ### Fitting a QUIC stream into the request pipeline
 
@@ -393,5 +393,5 @@ All read on 2026-11-29 unless stated.
 
 ## Planned improvements
 
-In `TODO.md`, "QUIC support, HTTP/3 to the clients": the adaptive Retry, the chart's UDP port,
+In `NOT-YET.md`, "QUIC support, HTTP/3 to the clients, the rest": the adaptive Retry, the chart's UDP port,
 and the report of the port byte order to Netty.
