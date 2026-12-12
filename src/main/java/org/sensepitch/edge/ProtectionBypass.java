@@ -13,24 +13,11 @@ public class ProtectionBypass {
 
   private static final ProxyLogger LOG = ProxyLogger.get(ProtectionBypass.class);
 
-  private final Map<String, Boolean> uriMatch = new HashMap<>();
-  private final PrefixTree<Boolean> uriPrefixList = new PrefixTree<>();
+  private final UriBypassMatch uriMatch;
   private final Map<String, Boolean> remoteAddressMap = new HashMap<>();
 
   public ProtectionBypass(ProtectionBypassConfig cfg) {
-    if (cfg.uris() != null) {
-      cfg.uris()
-          .forEach(
-              uri -> {
-                if (uri.startsWith("*")) {
-                  throw new UnsupportedOperationException("URI suffix not supported: " + uri);
-                } else if (uri.endsWith("*")) {
-                  uriPrefixList.put(uri.substring(0, uri.length() - 1), true);
-                } else {
-                  uriMatch.put(uri, true);
-                }
-              });
-    }
+    uriMatch = new UriBypassMatch(cfg.uris(), cfg.uriRegexps());
     if (cfg.remotes() != null) {
       for (String remote : cfg.remotes()) {
         try {
@@ -52,8 +39,7 @@ public class ProtectionBypass {
         return true;
       }
     }
-    String uri = request.uri();
-    if (uriMatch.containsKey(uri) || uriPrefixList.lookup(uri) != null) {
+    if (uriMatch.matches(request.uri())) {
       BypassCheck.setBypassReason(request, BypassCheck.REASON_CONFIG_URI_MATCH);
       request.headers().set(Deflector.TRAFFIC_TYPE_HEADER, Deflector.TRAFFIC_UNKNOWN);
       return true;

@@ -2,7 +2,6 @@ package org.sensepitch.edge;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.channel.Channel;
@@ -98,10 +97,21 @@ public class DefaultBypassCheckTest {
     assertFalse(check.allowBypass(channel, get("/")));
   }
 
+  /// The matching rules are in [UriBypassMatchTest]
   @Test
-  public void suffixIsNotSupported() {
-    BypassConfig cfg = BypassConfig.builder().uris(List.of("*.png")).build();
-    assertThrows(UnsupportedOperationException.class, () -> new DefaultBypassCheck(cfg));
+  public void uriRegexp() {
+    BypassCheck check =
+        new DefaultBypassCheck(
+            BypassConfig.builder()
+                .uriRegexps(List.of(UriBypassMatchTest.PRODUCT_IMAGE_REGEXP))
+                .build());
+    Channel channel = new EmbeddedChannel();
+    HttpRequest request = get(UriBypassMatchTest.PRODUCT_IMAGE);
+    assertTrue(check.allowBypass(channel, request));
+    assertThat(request.headers().get(BypassCheck.HEADER)).isEqualTo("config-uri-match");
+    HttpRequest noBypass = get("/index.php/x.jpg");
+    assertFalse(check.allowBypass(channel, noBypass));
+    assertThat(noBypass.headers().contains(BypassCheck.HEADER)).isFalse();
   }
 
   @Test

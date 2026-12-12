@@ -17,8 +17,7 @@ public class DefaultBypassCheck implements BypassCheck {
 
   private static final ProxyLogger LOG = ProxyLogger.get(DefaultBypassCheck.class);
 
-  private final Map<String, BypassCheck> uriMatch = new HashMap<>();
-  private final PrefixTree<BypassCheck> uriPrefixList = new PrefixTree<>();
+  private final UriBypassMatch uriMatch;
   private final Map<String, BypassCheck> remoteAddressMap = new HashMap<>();
   private final DetectCrawler detectCrawler;
 
@@ -36,20 +35,7 @@ public class DefaultBypassCheck implements BypassCheck {
   ///   [Deflector#detectCrawlerConfig]; `cfg.detectCrawler()` is not read
   public DefaultBypassCheck(BypassConfig cfg, DetectCrawler detectCrawler) {
     this.detectCrawler = detectCrawler;
-    if (cfg.uris() != null) {
-      cfg.uris()
-          .forEach(
-              uri -> {
-                if (uri.startsWith("*")) {
-                  throw new UnsupportedOperationException("URI suffix not supported: " + uri);
-                } else if (uri.endsWith("*")) {
-                  uriPrefixList.put(
-                      uri.substring(0, uri.length() - 1), BypassCheck.CONFIG_URI_MATCH_BYPASS);
-                } else {
-                  uriMatch.put(uri, BypassCheck.CONFIG_URI_MATCH_BYPASS);
-                }
-              });
-    }
+    uriMatch = new UriBypassMatch(cfg.uris(), cfg.uriRegexps());
     if (cfg.remotes() != null) {
       for (String remote : cfg.remotes()) {
         try {
@@ -76,12 +62,7 @@ public class DefaultBypassCheck implements BypassCheck {
     if (detectCrawler.allowBypass(channel, request)) {
       return true;
     }
-    String uri = request.uri();
-    BypassCheck check = uriMatch.get(uri);
-    if (check != null) {
-      return check.allowBypass(channel, request);
-    }
-    check = uriPrefixList.lookup(uri);
-    return check != null && check.allowBypass(channel, request);
+    return uriMatch.matches(request.uri())
+        && BypassCheck.CONFIG_URI_MATCH_BYPASS.allowBypass(channel, request);
   }
 }

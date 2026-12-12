@@ -10,7 +10,12 @@ import lombok.Builder;
 ///   [Deflector#detectCrawlerConfig]. Without either, the defaults of [DetectCrawlerConfig].
 /// @param uris URIs let through, a trailing `*` matches a prefix
 /// @param remotes client addresses let through
+/// @param uriRegexps regular expressions, a request is let through if one matches the whole
+///   path, the request target before `?`, not decoded; see [UriBypassMatch]
 /// @author Jens Wilke
 @Builder(toBuilder = true)
 public record BypassConfig(
-    DetectCrawlerConfig detectCrawler, List<String> uris, List<String> remotes) {}
+    DetectCrawlerConfig detectCrawler,
+    List<String> uris,
+    List<String> remotes,
+    List<String> uriRegexps) {}

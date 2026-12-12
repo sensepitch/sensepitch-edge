@@ -1,7 +1,6 @@
 package org.sensepitch.edge;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
@@ -43,7 +42,7 @@ public class ProtectionBypassTest {
   public void testPathBypassSkipsProtection() throws Exception {
     ProtectionConfig protection =
         ProtectionConfig.builder()
-            .bypass(new ProtectionBypassConfig(List.of(ACCESS_URI), null))
+            .bypass(new ProtectionBypassConfig(List.of(ACCESS_URI), null, null))
             .cookieGates(
                 List.of(CookieGateConfig.builder().name(COOKIE_NAME).accessUri(ACCESS_URI).build()))
             .build();
@@ -65,7 +64,7 @@ public class ProtectionBypassTest {
   public void testRemoteBypassSkipsProtection() throws Exception {
     ProtectionConfig protection =
         ProtectionConfig.builder()
-            .bypass(new ProtectionBypassConfig(null, List.of("127.0.0.1")))
+            .bypass(new ProtectionBypassConfig(null, List.of("127.0.0.1"), null))
             .cookieGates(List.of(CookieGateConfig.builder().name(COOKIE_NAME).build()))
             .build();
     Supplier<ChannelHandler> supplier =
@@ -88,7 +87,7 @@ public class ProtectionBypassTest {
   public void requestOutsideTheBypassIsProtected() throws Exception {
     ProtectionConfig protection =
         ProtectionConfig.builder()
-            .bypass(new ProtectionBypassConfig(List.of("/public*"), null))
+            .bypass(new ProtectionBypassConfig(List.of("/public*"), null, null))
             .cookieGates(List.of(CookieGateConfig.builder().name(COOKIE_NAME).build()))
             .build();
     init(Protection.handlerSupplier(protection, new ProxyMetrics(), new ConfigFiles()).get());
@@ -107,7 +106,8 @@ public class ProtectionBypassTest {
   @Test
   public void overlappingPathPrefixes() throws Exception {
     ProtectionBypass bypass =
-        new ProtectionBypass(new ProtectionBypassConfig(List.of("/a*", "/ab*", "/exact"), null));
+        new ProtectionBypass(
+            new ProtectionBypassConfig(List.of("/a*", "/ab*", "/exact"), null, null));
     EmbeddedChannel ch = new EmbeddedChannel(new ChannelInboundHandlerAdapter());
     ChannelHandlerContext ctx = ch.pipeline().firstContext();
     for (String uri : List.of("/a", "/ab", "/abc", "/ac", "/exact")) {
@@ -124,7 +124,7 @@ public class ProtectionBypassTest {
   public void unresolvableRemoteIsLoggedAndSkipped() {
     ProtectionBypass bypass =
         new ProtectionBypass(
-            new ProtectionBypassConfig(null, List.of("does-not-exist.invalid", "192.0.2.8")));
+            new ProtectionBypassConfig(null, List.of("does-not-exist.invalid", "192.0.2.8"), null));
     assertThat(logs.messages(ProtectionBypass.class))
         .anySatisfy(m -> assertThat(m).contains("does-not-exist.invalid"));
     assertThat(bypass.allowBypass(contextFrom("192.0.2.8"), get("/"))).isTrue();
@@ -137,11 +137,19 @@ public class ProtectionBypassTest {
     return channel.pipeline().firstContext();
   }
 
+  /// The matching rules are in [UriBypassMatchTest]
   @Test
-  public void suffixIsNotSupported() {
-    assertThatThrownBy(
-            () -> new ProtectionBypass(new ProtectionBypassConfig(List.of("*.png"), null)))
-        .isInstanceOf(UnsupportedOperationException.class);
+  public void uriRegexp() {
+    ProtectionBypass bypass =
+        new ProtectionBypass(
+            new ProtectionBypassConfig(
+                null, null, List.of(UriBypassMatchTest.PRODUCT_IMAGE_REGEXP)));
+    EmbeddedChannel ch = new EmbeddedChannel(new ChannelInboundHandlerAdapter());
+    ChannelHandlerContext ctx = ch.pipeline().firstContext();
+    HttpRequest request = get(UriBypassMatchTest.PRODUCT_IMAGE);
+    assertThat(bypass.allowBypass(ctx, request)).isTrue();
+    assertThat(request.headers().get(BypassCheck.HEADER)).isEqualTo("config-uri-match");
+    assertThat(bypass.allowBypass(ctx, get("/index.php/x.jpg"))).isFalse();
   }
 
   private static HttpRequest get(String uri) {

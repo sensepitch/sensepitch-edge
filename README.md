@@ -637,6 +637,38 @@ the same clock as the admission. A `hashTargetPrefix` that is not 0 to 64 lowerc
 `[0-9a-f]` is now rejected when the configuration is loaded; before, it loaded, and no visitor
 could solve the challenge.
 
+### Bypass for images
+
+A client without admission cookie, e.g. a site or a mail embedding a product image, or an image
+bot that is not a known crawler, gets the challenge page instead of an image. `bypass.uris`
+matches only exact URIs and prefixes (`/img/*`). `bypass.uriRegexps`, new on 2026-12-12, in the
+`bypass` block of the protection and of the deflector, lets a request through if a regular
+expression matches its whole path: the request target before `?`, as sent, not decoded. The bypass
+reason is `config-uri-match`, as for `uris`. An invalid expression rejects the configuration.
+Example for the image URLs of PrestaShop 8:
+
+````yaml
+protection:
+  deflector:
+    bypass:
+      uriRegexps:
+        - '/[0-9]+(-[\w-]*)?/[\w-]+\.(jpe?g|webp|png|avif)'
+        - '/c/[0-9]+-[\w-]+/[\w-]+\.(jpe?g|webp|png|avif)'
+        - '/c/[a-zA-Z_-]+(-[0-9]+)?/[\w-]+\.(jpe?g|webp|png|avif)'
+        - '/img/[\w/-]+\.(jpe?g|webp|png|avif|gif|svg)'
+````
+
+The first three follow the rewrite rules for product and category images that PrestaShop writes
+into the shop's `.htaccess`, see `Tools::generateHtaccess()` in
+[PrestaShop 8.2.x](https://github.com/PrestaShop/PrestaShop/blob/8.2.x/classes/Tools.php). They
+are stricter where a rule allows `.` or `/` in a part (`.+`), so they hold even where the shop's
+`.htaccess` differs; compare them with the image rules there. The last one, optional, is the
+image directory itself (logos, manufacturers, suppliers), served without a rewrite. Single quotes
+keep the backslash in YAML. Keep the expression strict: a loose one like `.*\.jpg`
+also lets `/index.php/x.jpg` through, which a PHP upstream runs as `index.php` (`PATH_INFO`), so
+the page is served without the challenge. A suffix in `uris` (`*.jpg`) is refused, express it
+as an expression.
+
 ### Crawler IP lists
 
 Known crawlers bypass the protection by their address or by their `User-Agent`, see
@@ -1599,7 +1631,7 @@ Attributes without a semantic convention:
 | `sensepitch.protection.admission_original_token`, `sensepitch.protection.admission_revisits` | the original admission token and number of expired admissions from verified `admission0` history, or the values issued with the response. Present in JSON and OTLP logs when history is available |
 | `sensepitch.protection.challenge_delay_ms` | on the request of the challenge page's stylesheet or script: milliseconds from issuing the challenge in the browser's `sensepitch-ch` cookie to receiving the request, about one round trip for the stylesheet, plus the parse time of the page for the script. Negative if another node with a clock ahead issued the challenge. Absent without a valid challenge cookie, see `sensepitch_challenge_delay_seconds` |
 | `sensepitch.traffic.type` | `human`, `bot` or `unknown`, see the `Sp-Traffic-Type` header |
-| `sensepitch.protection.bypass` | reason the protection was bypassed: `config-ip-match`, `config-uri-match` (a configured `bypass.remotes` or `bypass.uris`), `crawler-agent-match`, `crawler-prefix-agent-match`, `crawler-fragment-agent-match`, `crawler-regexp-agent-match` (an admitted `User-Agent` entry, matched exactly, by prefix, fragment or regexp), `crawler-ip-match` (admitted IP list with a User-Agent, including a listed agent) |
+| `sensepitch.protection.bypass` | reason the protection was bypassed: `config-ip-match`, `config-uri-match` (a configured `bypass.remotes`, `bypass.uris` or `bypass.uriRegexps`), `crawler-agent-match`, `crawler-prefix-agent-match`, `crawler-fragment-agent-match`, `crawler-regexp-agent-match` (an admitted `User-Agent` entry, matched exactly, by prefix, fragment or regexp), `crawler-ip-match` (admitted IP list with a User-Agent, including a listed agent) |
 | `sensepitch.request.cookie_present` | whether a cookie header was sent, not its content |
 | `sensepitch.request.header_names` | names of the request headers in the order and spelling the client sent them, without the headers the edge added or changed. Before, `host` came last in lower case and the edge's headers were listed |
 | `sensepitch.duration.receive_ns`, `…response_ns`, `…total_ns` | durations, see `RequestLogInfo` |

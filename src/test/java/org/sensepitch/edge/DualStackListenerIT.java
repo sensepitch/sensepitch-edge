@@ -93,7 +93,8 @@ class DualStackListenerIT {
                                 .build())
                         .protection(
                             ProtectionConfig.builder()
-                                .bypass(new ProtectionBypassConfig(null, List.of(IPV4_LOOPBACK)))
+                                .bypass(
+                                    new ProtectionBypassConfig(null, List.of(IPV4_LOOPBACK), null))
                                 .cookieGates(
                                     List.of(CookieGateConfig.builder().name("gate").build()))
                                 .build())

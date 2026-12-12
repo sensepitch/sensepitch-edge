@@ -587,7 +587,8 @@ class QuicListenerIT {
                                 .bypass(
                                     new ProtectionBypassConfig(
                                         null,
-                                        List.of(Loopback.ADDRESS, MigratingRelay.MIGRATED_ADDRESS)))
+                                        List.of(Loopback.ADDRESS, MigratingRelay.MIGRATED_ADDRESS),
+                                        null))
                                 .cookieGates(
                                     List.of(CookieGateConfig.builder().name("gate").build()))
                                 .build())
