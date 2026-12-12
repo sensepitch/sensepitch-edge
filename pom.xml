@@ -524,8 +524,8 @@
                  branches, rounded down to 4 decimals, set again after every change that raises
                  it. The gap absorbs a test path that depends on timing or on the host until it is
                  fixed at the cause, see doc/design/test-speed.md; a larger drop still fails.
-                 2026-12-09: lines 8345 of 8362, branches 3486 of 3579; floor 8342 lines (0.9976),
-                 3483 branches (0.9731). Without a gap, one branch of a race (ConfigFileWatcher,
+                 2026-12-12: lines 8352 of 8369, branches 3502 of 3595; floor 8349 lines (0.9976),
+                 3499 branches (0.9732). Without a gap, one branch of a race (ConfigFileWatcher,
                  since fixed) failed 8 of 25 runs of the flaky test hunt -->
             <id>jacoco-check</id>
             <phase>verify</phase>
@@ -545,7 +545,7 @@
                     <limit>
                       <counter>BRANCH</counter>
                       <value>COVEREDRATIO</value>
-                      <minimum>0.9731</minimum>
+                      <minimum>0.9732</minimum>
                     </limit>
                   </limits>
                 </rule>

@@ -13,9 +13,9 @@ import java.util.List;
 /// ```yaml
 /// tier: 1
 /// types: [preview]
-/// info_url: https://developers.facebook.com/docs/sharing/webmasters/crawler/
-/// agent: "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
-/// fragment: "+http://www.facebook.com/externalhit_uatext.php"
+/// info_url: https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/
+/// prefix: "facebookexternalhit/"
+/// require_asn: 32934
 /// ```
 ///
 /// With its crawler operator and bot it is a [KnownCrawler], see [#crawler], admitted by the rule of
@@ -38,6 +38,10 @@ import java.util.List;
 ///   matched, so it should be cheap and free of catastrophic backtracking
 /// @param verification how else the operator lets a site verify its crawler, e.g. reverse DNS;
 ///   recorded, not evaluated. Optional, [CrawlerVerification#NONE] when missing.
+/// @param requireAsn the autonomous system number the client address must have for the entry to
+///   match, at least 1, key `require_asn`: with another or an unknown ASN, e.g. without an ASN
+///   database, the entry does not match. Evaluated, unlike `verification`. Optional, `null` for
+///   no requirement.
 /// @author Jens Wilke
 record CrawlerAgent(
     int tier,
@@ -47,7 +51,8 @@ record CrawlerAgent(
     String prefix,
     String fragment,
     String regexp,
-    CrawlerVerification verification) {
+    CrawlerVerification verification,
+    @JsonProperty("require_asn") Long requireAsn) {
 
   /// Contained in every fragment
   static final String FRAGMENT_SEQUENCE = "http";
@@ -59,7 +64,8 @@ record CrawlerAgent(
 
   /// @throws IllegalArgumentException if the tier is missing or below 1, a type is not a
   ///   [KnownCrawler#NAME], no way to match is given or one is empty, or the fragment does not
-  ///   contain [#FRAGMENT_SEQUENCE], or the `info_url` is not an absolute `http` or `https` URL
+  ///   contain [#FRAGMENT_SEQUENCE], or the `info_url` is not an absolute `http` or `https` URL,
+  ///   or `require_asn` is below 1
   CrawlerAgent {
     if (tier < 1) {
       throw new IllegalArgumentException("tier is missing or below 1");
@@ -84,6 +90,9 @@ record CrawlerAgent(
       throw new IllegalArgumentException("info_url '" + infoUrl + "' is no http or https URL");
     }
     verification = verification == null ? CrawlerVerification.NONE : verification;
+    if (requireAsn != null && requireAsn < 1) {
+      throw new IllegalArgumentException("require_asn " + requireAsn + " is below 1");
+    }
   }
 
   /// Rejects an empty way to match, a helper of the constructor: an empty prefix or regexp would
@@ -103,6 +112,12 @@ record CrawlerAgent(
     } catch (URISyntaxException e) {
       return false;
     }
+  }
+
+  /// Whether the client address with the autonomous system number `asn`, `-1` if unknown, meets
+  /// the [#requireAsn] of this entry, so the entry may match; for [DetectCrawler]
+  boolean acceptsAsn(long asn) {
+    return requireAsn == null || requireAsn == asn;
   }
 
   /// The known crawler of this entry, reported and admitted like a list of the address

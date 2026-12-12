@@ -711,9 +711,9 @@ list name of the release:
 ```yaml
 tier: 1                  # required, admitted like a list of the release
 types: [preview]         # optional
-info_url: https://developers.facebook.com/docs/sharing/webmasters/crawler/  # optional
-agent: "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
-fragment: "+http://www.facebook.com/externalhit_uatext.php"
+info_url: https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/  # optional
+prefix: "facebookexternalhit/"
+require_asn: 32934       # optional, the entry matches only from this autonomous system
 verification:            # optional, how else the operator lets a site verify the crawler
   reverse_dns: [example.com]               # forward-confirmed reverse DNS
   web_bot_auth: "https://crawler.example"  # Signature-Agent of Web Bot Auth
@@ -722,6 +722,11 @@ verification:            # optional, how else the operator lets a site verify th
 
 `info_url` links the operator's documentation, `verification` records what it documents
 besides the `User-Agent`. Both are not evaluated yet, a `User-Agent` match is not verified.
+
+`require_asn` is evaluated: the entry matches only if the ASN of the client address, from the
+IPinfo or GeoIP2 lookup, equals it; with another ASN, or an unknown one, e.g. without an ASN
+database, the entry is passed over as if it did not exist. The built-in Meta entries require
+AS32934, so without an ASN database facebookexternalhit gets the challenge.
 
 An entry has at least one way to match, tried in this order, the first match decides, admitted
 or not:
@@ -743,7 +748,7 @@ An own list in the same layout is added with `detectCrawler.crawlerDirectory`; i
 built-in ones of the same crawler operator and bot, and `detectCrawler.disableBuiltinDatabase: true`
 leaves out the built-in list. Any other file in the directory, an unknown key, an entry without
 `tier` or way to match, an invalid regexp, an `info_url` that is no `http` or `https` URL, a
-`verification` value that is not usable as written, a name or type that is not visible ASCII without
+`verification` value that is not usable as written, a `require_asn` below 1, a name or type that is not visible ASCII without
 whitespace, `,` or `/`, or two entries matching the same way with the same value refuse the
 start. The directory is read at startup and on a reload, it is not watched.
 

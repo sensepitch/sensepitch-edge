@@ -170,7 +170,8 @@ layout of the release's registry (`registry/<vendor>/<listname>.yaml`). It repla
 `crawlers.tsv`, where most rows had no organization and the columns were mostly empty. A file
 states its crawler operator by its directory, so the list can be compared with the release by
 vendor; an entry is added, removed or reviewed as one file. The category column became `types`,
-see the next section. The ASN of the Meta rows, which no code read, became a comment.
+see the next section. The ASN of the Meta rows, which no code read, became a comment, and then
+`require_asn`, see below.
 
 The directory is the crawler operator (decided 2026-12-07, see the [glossary](../glossary.md)):
 the party responsible for the client that sends the request, not the brand or project the
@@ -253,6 +254,27 @@ case like `info_url` and `download_url` of the release registry. The values are 
 entry is read, so an entry with an unusable value is refused, not silently unverifiable. A
 crawler with a public IP list gets no `ip_list` flag: it belongs in the release.
 
+### An entry can require the ASN of the client address
+
+Decided on 2026-12-12: an entry may have `require_asn`, see
+[`CrawlerAgent`](../../src/main/java/org/sensepitch/edge/CrawlerAgent.java); it matches only if
+the ASN of the client address equals it. Meta publishes no IP addresses, but its crawlers come
+from its own autonomous system, AS32934; so a forged Meta `User-Agent` from elsewhere is no
+longer let through as tier 1 `meta/facebookexternalhit`. Unlike `verification` it is evaluated,
+so it is a key of its own, not part of `verification`. The ASN comes from the connection like
+the address crawler, [`IpTraits`](../../src/main/java/org/sensepitch/edge/IpTraits.java), so it
+costs no lookup.
+
+- An unknown ASN, without an ASN database or for an address the lookup does not know, does not
+  match (decided 2026-12-12): the requirement fails closed, as a forged `User-Agent` cannot be
+  told apart then.
+- Proposed, for review: an entry whose ASN does not match is passed over as if it did not exist, and the search goes
+  on with the next way to match, so the crawler headers name no Meta crawler for such a
+  request. Of several prefixes only the longest is looked up, a shorter one of another entry is
+  not tried; no built-in entries overlap that way.
+- Proposed, for review: one ASN per entry, an operator with several needs one entry per ASN with different matching
+  values, or a list later, when an entry needs it.
+
 ### Crawlers without published IP
 
 We did a review of significant crawlers that have no published IP (tech#1049). Their documentation was read on 2026-12-09 by web fetch;
@@ -293,12 +315,18 @@ Anyone can send these `User-Agent`s; the tier is the only safeguard.
 - `slack/slackbot-linkexpanding`, `slack/slack-imgproxy`, `slack/slackbot`, new. They share
   the URL `+https://api.slack.com/robots`, and two entries cannot have the same fragment, so they
   match by prefix.
-- `meta/facebookexternalhit`, `meta/meta-externalagent`, and new `meta/meta-externalfetcher`,
-  `meta/meta-webindexer`, `meta/meta-externalads`. The documentation says to allow-list the
-  `User-Agent` or "the IP addresses (more secure)", but publishes none. The new `User-Agent`s
-  end in a relative URL without `http`, so they match by prefix.
+- Meta: `meta/facebookexternalhit`, `meta/meta-externalagent`, and new
+  `meta/meta-externalfetcher`, `meta/meta-webindexer`, `meta/meta-externalads`. The
+  documentation says to allow-list the `User-Agent` or "the IP addresses (more secure)", but
+  publishes none. Since 2026-12-12 they require AS32934, see above. The documentation (read
+  2026-12-12, `https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/`) gives two
+  forms of each `User-Agent`, with and without the URL, and the URL of the `meta-*` crawlers is
+  relative, without `http`; so all match by prefix, e.g. `facebookexternalhit/`.
+  `meta/facebookcatalog`, new, matches `facebookcatalog/`: the `User-Agent` is from memory, no
+  Meta page read states it, the catalog documentation names no crawler.
 - `echobox/echoboxbot`, new. Requests it sends with the `User-Agent` of facebookexternalhit or
-  Twitterbot carry its own in `X-Requested-By`.
+  Twitterbot carry its own in `X-Requested-By`; with the former they come from outside AS32934
+  and match no entry.
 - `moz/dotbot`, `semrush/semrushbot`. Semrush says it does "not use any consecutive IP blocks".
   Its documentation names its other bots only by robots.txt tokens (`SemrushBot-BA`, `-SI`,
   `-OCOB`, …), not by `User-Agent`, so they have no entry.

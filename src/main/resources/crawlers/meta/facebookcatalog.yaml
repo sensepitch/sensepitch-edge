@@ -1,0 +1,6 @@
+# the product catalog crawler of Meta's commerce products; the User-Agent is from memory, no Meta
+# page states it
+tier: 2
+types: [ads-crawler]
+prefix: "facebookcatalog/"
+require_asn: 32934

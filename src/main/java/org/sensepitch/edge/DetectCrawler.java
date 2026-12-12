@@ -42,7 +42,10 @@ import java.util.regex.Pattern;
 ///   [CrawlerMatch#UA_FRAGMENT]
 /// - regexp: found in the `User-Agent`, [CrawlerMatch#UA_REGEXP]
 ///
-/// Fragments and regexps are tried in [KnownCrawler#ORDER], the most relevant entry first.
+/// Fragments and regexps are tried in [KnownCrawler#ORDER], the most relevant entry first. An
+/// entry with a [CrawlerAgent#requireAsn()] matches only if the ASN of the client address, from
+/// the connection like its crawler, is known and equal; otherwise the search goes on as if the
+/// entry did not exist, with the next way to match.
 ///
 /// The request carries one crawler in the `Sp-Crawler-*` headers, for the upstream, the request
 /// log and the count of [DeflectorHandler]: [IpTraitsHandler] sets those of the address, and they
@@ -69,9 +72,9 @@ public class DetectCrawler implements BypassCheck {
   /// Reads one entry, rejects unknown keys
   private static final ObjectReader ENTRY_READER = new YAMLMapper().readerFor(CrawlerAgent.class);
 
-  private final Map<String, KnownCrawler> agentToCrawler = new HashMap<>();
-  private final PrefixTree<KnownCrawler> prefixes = new PrefixTree<>();
-  private final Map<String, KnownCrawler> fragmentToCrawler = new LinkedHashMap<>();
+  private final Map<String, IndexedEntry> agentToEntry = new HashMap<>();
+  private final PrefixTree<IndexedEntry> prefixes = new PrefixTree<>();
+  private final Map<String, IndexedEntry> fragmentToEntry = new LinkedHashMap<>();
   private final List<RegexpEntry> regexps = new ArrayList<>();
   private final int admittedTierLevel;
   private final Set<String> excludeTypes;
@@ -101,12 +104,13 @@ public class DetectCrawler implements BypassCheck {
     if (agent == null) {
       return false;
     }
-    KnownCrawler addressCrawler = IpTraitsHandler.ipTraits(channel).crawler();
+    IpTraits traits = IpTraitsHandler.ipTraits(channel);
+    KnownCrawler addressCrawler = traits.crawler();
     if (addressCrawler != null && isAdmitted(addressCrawler)) {
       bypass(request, CrawlerMatch.IP);
       return true;
     }
-    AgentMatch match = matchAgent(agent);
+    AgentMatch match = matchAgent(agent, traits.asn());
     if (match == null) {
       return false;
     }
@@ -121,26 +125,29 @@ public class DetectCrawler implements BypassCheck {
     return false;
   }
 
-  /// The first entry matching `agent`, in the order of the class doc, `null` if none; a helper of
+  /// The first entry matching `agent` from a client address with the autonomous system number
+  /// `asn`, `-1` if unknown, in the order of the class doc, `null` if none; a helper of
   /// [#allowBypass]
-  private AgentMatch matchAgent(String agent) {
-    KnownCrawler crawler = agentToCrawler.get(agent);
-    if (crawler != null) {
-      return new AgentMatch(crawler, CrawlerMatch.UA_EXACT);
+  private AgentMatch matchAgent(String agent, long asn) {
+    IndexedEntry entry = agentToEntry.get(agent);
+    if (entry != null && entry.agent().acceptsAsn(asn)) {
+      return new AgentMatch(entry.crawler(), CrawlerMatch.UA_EXACT);
     }
-    crawler = prefixes.lookup(agent);
-    if (crawler != null) {
-      return new AgentMatch(crawler, CrawlerMatch.UA_PREFIX);
+    entry = prefixes.lookup(agent);
+    if (entry != null && entry.agent().acceptsAsn(asn)) {
+      return new AgentMatch(entry.crawler(), CrawlerMatch.UA_PREFIX);
     }
     if (agent.contains(CrawlerAgent.FRAGMENT_SEQUENCE)) {
-      for (Map.Entry<String, KnownCrawler> entry : fragmentToCrawler.entrySet()) {
-        if (agent.contains(entry.getKey())) {
-          return new AgentMatch(entry.getValue(), CrawlerMatch.UA_FRAGMENT);
+      for (Map.Entry<String, IndexedEntry> fragment : fragmentToEntry.entrySet()) {
+        entry = fragment.getValue();
+        if (agent.contains(fragment.getKey()) && entry.agent().acceptsAsn(asn)) {
+          return new AgentMatch(entry.crawler(), CrawlerMatch.UA_FRAGMENT);
         }
       }
     }
-    for (RegexpEntry entry : regexps) {
-      if (entry.pattern().matcher(agent).find()) {
+    for (RegexpEntry regexp : regexps) {
+      entry = regexp.entry();
+      if (regexp.pattern().matcher(agent).find() && entry.agent().acceptsAsn(asn)) {
         return new AgentMatch(entry.crawler(), CrawlerMatch.UA_REGEXP);
       }
     }
@@ -162,8 +169,12 @@ public class DetectCrawler implements BypassCheck {
   /// The entry that matched a `User-Agent` and how, see [#matchAgent]
   private record AgentMatch(KnownCrawler crawler, CrawlerMatch match) {}
 
-  /// A compiled [CrawlerAgent#regexp()] and its crawler
-  private record RegexpEntry(Pattern pattern, KnownCrawler crawler) {}
+  /// An entry in the matchers: its crawler, reported and admitted, and the entry for its
+  /// [CrawlerAgent#acceptsAsn]
+  private record IndexedEntry(KnownCrawler crawler, CrawlerAgent agent) {}
+
+  /// A compiled [CrawlerAgent#regexp()] and its entry
+  private record RegexpEntry(Pattern pattern, IndexedEntry entry) {}
 
   // reading the lists
 
@@ -262,41 +273,39 @@ public class DetectCrawler implements BypassCheck {
                   entry));
         });
     sorted.sort(Map.Entry.comparingByKey(KnownCrawler.ORDER));
-    Map<String, KnownCrawler> regexpToCrawler = new HashMap<>();
+    Map<String, IndexedEntry> regexpToEntry = new HashMap<>();
     for (Map.Entry<KnownCrawler, CrawlerAgent> item : sorted) {
       KnownCrawler crawler = item.getKey();
       CrawlerAgent entry = item.getValue();
+      IndexedEntry indexed = new IndexedEntry(crawler, entry);
       if (entry.agent() != null) {
-        unique("agent", entry.agent(), crawler, agentToCrawler.putIfAbsent(entry.agent(), crawler));
+        unique("agent", entry.agent(), crawler, agentToEntry.putIfAbsent(entry.agent(), indexed));
       }
       if (entry.prefix() != null) {
-        unique("prefix", entry.prefix(), crawler, prefixes.put(entry.prefix(), crawler));
+        unique("prefix", entry.prefix(), crawler, prefixes.put(entry.prefix(), indexed));
       }
       if (entry.fragment() != null) {
         unique(
             "fragment",
             entry.fragment(),
             crawler,
-            fragmentToCrawler.putIfAbsent(entry.fragment(), crawler));
+            fragmentToEntry.putIfAbsent(entry.fragment(), indexed));
       }
       if (entry.regexp() != null) {
         unique(
-            "regexp",
-            entry.regexp(),
-            crawler,
-            regexpToCrawler.putIfAbsent(entry.regexp(), crawler));
-        regexps.add(new RegexpEntry(compile(entry.regexp(), crawler), crawler));
+            "regexp", entry.regexp(), crawler, regexpToEntry.putIfAbsent(entry.regexp(), indexed));
+        regexps.add(new RegexpEntry(compile(entry.regexp(), crawler), indexed));
       }
     }
   }
 
   /// Rejects a value of `key` that `previous` already matches with, a helper of [#index]
   private static void unique(
-      String key, String value, KnownCrawler crawler, KnownCrawler previous) {
+      String key, String value, KnownCrawler crawler, IndexedEntry previous) {
     if (previous != null) {
       throw new IllegalArgumentException(
           "Crawler entries "
-              + previous.name()
+              + previous.crawler().name()
               + " and "
               + crawler.name()
               + " have the same "

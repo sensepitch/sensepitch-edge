@@ -30,8 +30,6 @@ public class DetectCrawlerTest {
     assertThat(checkBypass(detectCrawler, "Any")).isFalse();
     assertThat(checkBypass(detectCrawler, null)).isFalse();
     assertThat(checkBypass(detectCrawler, "Twitterbot/1.0")).isTrue();
-    assertThat(checkBypass(detectCrawler, "+http://www.facebook.com/externalhit_uatext.php"))
-        .isTrue();
     // in the release, so only admitted by its address
     assertThat(checkBypass(detectCrawler, GOOGLEBOT_AGENT)).isFalse();
   }
@@ -148,11 +146,15 @@ public class DetectCrawlerTest {
   /// @param address `null` for an address without one
   private static HttpRequest check(
       DetectCrawler detectCrawler, String agent, KnownCrawler address, boolean bypassed) {
+    return checkFrom(detectCrawler, agent, IpTraits.builder().crawler(address).build(), bypassed);
+  }
+
+  /// Runs the check for `agent` from a client whose address has the `traits`
+  private static HttpRequest checkFrom(
+      DetectCrawler detectCrawler, String agent, IpTraits traits, boolean bypassed) {
     HttpRequest request = request(agent);
     var channel = new EmbeddedChannel();
-    if (address != null) {
-      channel.attr(IpTraitsHandler.IP_TRAITS).set(IpTraits.builder().crawler(address).build());
-    }
+    channel.attr(IpTraitsHandler.IP_TRAITS).set(traits);
     assertThat(detectCrawler.allowBypass(channel, request)).as(agent).isEqualTo(bypassed);
     channel.finishAndReleaseAll();
     return request;
@@ -320,6 +322,52 @@ public class DetectCrawlerTest {
         false);
   }
 
+  /// The Meta entries match only from Meta's network: a forged `User-Agent` from another or an
+  /// unknown network is no Meta crawler, also not in the crawler headers
+  @ParameterizedTest
+  @CsvSource({
+    "'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)', true",
+    "facebookexternalhit/1.1, true",
+    "'meta-externalagent/1.1 (+/documentation/sharing/webmasters/web-crawlers)', false",
+  })
+  public void metaEntriesRequireMetaAsn(String agent, boolean admitted) {
+    DetectCrawler detectCrawler = new DetectCrawler(DetectCrawlerConfig.builder().build());
+    String bot = agent.substring(0, agent.indexOf('/'));
+    assertCrawler(
+        checkFrom(detectCrawler, agent, IpTraits.builder().asn(META_ASN).build(), admitted),
+        "meta/" + bot,
+        CrawlerMatch.UA_PREFIX);
+    assertCrawler(
+        checkFrom(detectCrawler, agent, IpTraits.builder().asn(META_ASN + 1).build(), false),
+        null,
+        null);
+    assertCrawler(checkFrom(detectCrawler, agent, IpTraits.EMPTY, false), null, null);
+  }
+
+  /// The autonomous system of Meta
+  static final long META_ASN = 32934;
+
+  /// An entry whose `require_asn` the address does not meet is passed over by each way to match,
+  /// as if it did not exist: the next way decides, here the regexp of another entry
+  @Test
+  public void entryWithOtherAsnIsPassedOver(@TempDir Path list) throws Exception {
+    String agent = "MyBot/1.0 (+http://example.com/bot)";
+    writeEntry(list, "me", "exact", "{tier: 1, agent: \"" + agent + "\", require_asn: 64500}");
+    writeEntry(list, "me", "prefix", "{tier: 1, prefix: MyBot/, require_asn: 64500}");
+    writeEntry(
+        list, "me", "fragment", "{tier: 1, fragment: \"http://example\", require_asn: 64500}");
+    writeEntry(list, "me", "regexp", "{tier: 1, regexp: MyBot, require_asn: 64500}");
+    writeEntry(list, "you", "anybot", "{tier: 3, regexp: Bot/}");
+    DetectCrawler detectCrawler = ownList(list);
+    IpTraits required = IpTraits.builder().asn(64500).build();
+    assertCrawler(
+        checkFrom(detectCrawler, agent, required, true), "me/exact", CrawlerMatch.UA_EXACT);
+    assertCrawler(
+        checkFrom(detectCrawler, agent, IpTraits.builder().asn(64501).build(), false),
+        "you/anybot",
+        CrawlerMatch.UA_REGEXP);
+  }
+
   /// The start of the `User-Agent` of the WhatsApp iOS share extension, a ten digit build follows
   /// A `User-Agent` of Safari on an iPhone, which the Yandex mobile robot extends
   static final String IPHONE =
@@ -365,6 +413,8 @@ public class DetectCrawlerTest {
         "'{tier: 1, regexp: \"\"}'                        | regexp is empty",
         "'{agent: MyBot/1.0}'                            | tier is missing or below 1",
         "'{tier: 0, agent: MyBot/1.0}'                   | tier is missing or below 1",
+        "'{tier: 1, agent: MyBot/1.0, require_asn: 0}'   | require_asn 0 is below 1",
+        "'{tier: 1, agent: MyBot/1.0, require_asn: -1}'  | require_asn -1 is below 1",
         "'{tier: 1, types: [a b], agent: MyBot/1.0}'     | type 'a b' is not visible ASCII",
         "'{tier: 1, agent: MyBot/1.0, fragmnet: http}'   | fragmnet",
         "'{tier: 1, agent: MyBot/1.0, info_url: example.com/bot}' | is no http or https URL",
