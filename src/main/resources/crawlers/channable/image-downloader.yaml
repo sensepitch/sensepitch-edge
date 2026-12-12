@@ -1,0 +1,6 @@
+# fetches product images; Channable publishes no IPs for it, it "can use different IP
+# addresses", so only the User-Agent identifies it
+tier: 2
+types: [price-comparison]
+info_url: https://helpcenter.channable.com/import-data/import-concepts/channable-ip-addresses-and-user-agents.md
+agent: "www.channable.com (image-downloader)"

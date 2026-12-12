@@ -351,9 +351,11 @@ The entries from before 2026-12-09 were checked against their operator's documen
 
 - Publish IP lists, so they are candidates for the release, which would then remove their entry:
   Seznam (`https://search.seznam.cz/ipranges/seznambot.json`), Sansec
-  (`https://api.sansec.io/downloads/monitor-ips.txt`), idealo (per bot on its page) and MetaJob
-  (three addresses on its page, "can change over time"). OpenINTEL gives its addresses only on
-  request.
+  (`https://api.sansec.io/downloads/monitor-ips.txt`), idealo and MetaJob (three addresses on
+  its page, "can change over time"). OpenINTEL gives its addresses only on request. idealo's
+  page (read again 2026-12-12) lists addresses only for `pricevalidator` and `badgechecker`, all
+  in AWS Frankfurt by their prefixes (not checked against AWS's list); the other two bots stay
+  `User-Agent` entries.
 - Reverse DNS: `seznam/seznambot` (`seznam.cz`), `sansec/security-monitor` (`sansec.io`),
   `majestic/ort` (`openrobotstxt.org`).
 - ORT is a project of Majestic ("The OpenRobotsTXT project is led by Majestic"), which archives
@@ -363,6 +365,15 @@ The entries from before 2026-12-09 were checked against their operator's documen
   `geizhals/pixbot` (product images, two `User-Agent`s, so a prefix), `idealo/inventoryanalyser`,
   `idealo/inventory-image-downloader` and `idealo/badgechecker`. The image downloaders are tier
   2, the others tier 1 like the bots of their operator already listed.
+- Two more image downloaders of price comparison, added 2026-12-12 after their requests for
+  product images were challenged, both tier 2 and `price-comparison` (maintainer's choice for
+  Channable):
+  - `guenstiger/bot`: the `User-Agent` `Mozilla/5.0 (compatible; BOT guenstiger.de)` is taken
+    from the request log of 2026-12-11, a request from AWS (AS16509). No documentation was found
+    by web search, so it has no `info_url`; one request is too little to require the ASN.
+  - `channable/image-downloader`: Channable's help center page on IP addresses and user agents
+    gives `www.channable.com (image-downloader)`. The image downloader "can use different IP
+    addresses"; the 28 addresses on the page are for imports, a candidate for the release.
 - The `User-Agent`s of SeznamBot, GrabberBot, idealo's Price Validator, Sansec and ORT are
   current. MetaJob documents only its robots.txt token, OpenINTEL no `User-Agent` at all, so
   theirs are not confirmed.
