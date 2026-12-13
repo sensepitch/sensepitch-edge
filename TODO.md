@@ -7,12 +7,15 @@ Current focus (2026-11-21): first fast tests without flakiness, then run the sta
 Kubernetes as the ingress of our own infrastructure, terminating TLS directly on the nodes,
 without a provider load balancer. Optional work outside this focus is parked in
 [NOT-YET.md](NOT-YET.md), among it the Gateway API controller, the failover endpoints and disk
-spool of the request log, and the circuit breaker for upstreams. Bugs and robustness issues stay
-here.
+spool of the request log, the circuit breaker for upstreams, and the verification of crawlers by
+reverse DNS or Web Bot Auth. Bugs and robustness issues stay here.
 
 Priorities: P1 = fast and reliable tests, bugs, and what the direct node ingress on Kubernetes
 needs; P2 = robustness; P3 = the rest. Decisions are recorded in the design documents an entry
 links to, not here.
+
+At most 6 open work entries; the standing entries (Bugs, Evergreen / Cleanups) do not count. A
+new entry displaces the lowest priority one to [NOT-YET.md](NOT-YET.md).
 
 ## Bugs
 
@@ -113,32 +116,13 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
   here per gap; the ported values live in the deployment repository, see [OPEN.md](OPEN.md).
   - P1: shows early what the chart or the edge lacks.
 
-## Protection, admission
-
-- [ ] P3 Verify a `User-Agent` match by forward-confirmed reverse DNS, the `reverse_dns` of its
-  entry, so a forged `User-Agent` does not pass; the lookup must not block the event loop. Entries
-  with it: `yandex/yandexbot`, `yandex/yandexmobilebot`, `pinterest/pinterestbot`,
-  `baidu/baiduspider`, `seznam/seznambot`, `sansec/security-monitor`, `majestic/ort`;
-  `huawei/petalbot` once its suffixes are known. See
-  [crawler-detection.md](doc/design/crawler-detection.md).
-  - First a design section in `crawler-detection.md`: the resolver, the cache of results, what
-    the admission does while a lookup is pending, and the outcome of a failed or timed out
-    lookup.
-- [ ] P3 Verify Web Bot Auth (HTTP message signatures, RFC 9421) against the key directory of the
-  `web_bot_auth` origin of an entry, so a forged `User-Agent` does not pass. Entries with it:
-  `exa/exasearchbot`, `shopify/cloudsurf`, `cloudflare/browser-rendering-crawler`. See
-  [crawler-detection.md](doc/design/crawler-detection.md). Bots recognized only by their
-  signature, without a `User-Agent` to match, are in [OPEN.md](OPEN.md).
-  - First a design section in `crawler-detection.md`: fetching and caching the key directory,
-    what the admission does while it is fetched, and the outcome of a failed fetch or
-    verification.
-
 ## Evergreen / Cleanups
 
-- [ ] Review this file and CI regularly: suggest removals or a lower priority for entries without
-  a visible effect for the operator, move optional work to [NOT-YET.md](NOT-YET.md), move things 
-  that require decisions or work not within this repository to [OPEN.md](OPEN.md), and check the
-  GitHub CI actions; add an entry or fix right away if something is broken
+- [ ] Review this file and CI regularly: keep at most 6 work entries, suggest removals or a lower
+  priority for entries without a visible effect for the operator, move optional work to
+  [NOT-YET.md](NOT-YET.md), move things that require decisions or work not within this
+  repository to [OPEN.md](OPEN.md), and check the GitHub CI actions; add an entry or fix right
+  away if something is broken
 - [ ] Review the uncovered lines and branches in `target/site/jacoco/jacoco.csv` by risk (request
   handling, validation, cleanup before the rest) and add an entry per gap worth closing, rather
   than chasing a percentage.

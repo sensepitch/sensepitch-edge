@@ -314,6 +314,7 @@ delay.
   entry in the same change; finished work is removed from `TODO.md`, not marked done.
   `TODO.md` holds only work in this project that is clear enough to do; research, open
   questions and changes to other repositories go to `OPEN.md`, optional work to `NOT-YET.md`.
+  `TODO.md` holds at most 6 open work entries besides the standing ones (Bugs, Evergreen).
 
 ## Security & Configuration Tips
 - Test TLS keys/certs live under `src/test/resources/ssl/` and `src/test/resources/letsencrypt/`; do not reuse these in production.

@@ -285,7 +285,7 @@ JavaScript, moz.com refused the fetch, see `OPEN.md`.
 
 #### Verifiable by reverse DNS or Web Bot Auth
 
-A `User-Agent` match of these can be confirmed once `verification` is evaluated, see `TODO.md`.
+A `User-Agent` match of these can be confirmed once `verification` is evaluated, see `NOT-YET.md`.
 
 - Forward-confirmed reverse DNS:
   - `yandex/yandexbot`, and `yandex/yandexmobilebot`, new: `yandex.ru`, `yandex.net`,

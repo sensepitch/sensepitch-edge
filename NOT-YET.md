@@ -103,6 +103,25 @@ from the standalone chart. The numbers continue those of the Kubernetes section 
 
 ## Protection, admission
 
+- [ ] Verify a `User-Agent` match by forward-confirmed reverse DNS, the `reverse_dns` of its
+  entry, so a forged `User-Agent` does not pass; the lookup must not block the event loop. Entries
+  with it: `yandex/yandexbot`, `yandex/yandexmobilebot`, `pinterest/pinterestbot`,
+  `baidu/baiduspider`, `seznam/seznambot`, `sansec/security-monitor`, `majestic/ort`;
+  `huawei/petalbot` once its suffixes are known. See
+  [crawler-detection.md](doc/design/crawler-detection.md).
+  - P3, moved from `TODO.md` on 2026-12-13.
+  - First a design section in `crawler-detection.md`: the resolver, the cache of results, what
+    the admission does while a lookup is pending, and the outcome of a failed or timed out
+    lookup.
+- [ ] Verify Web Bot Auth (HTTP message signatures, RFC 9421) against the key directory of the
+  `web_bot_auth` origin of an entry, so a forged `User-Agent` does not pass. Entries with it:
+  `exa/exasearchbot`, `shopify/cloudsurf`, `cloudflare/browser-rendering-crawler`. See
+  [crawler-detection.md](doc/design/crawler-detection.md). Bots recognized only by their
+  signature, without a `User-Agent` to match, are in [OPEN.md](OPEN.md).
+  - P3, moved from `TODO.md` on 2026-12-13.
+  - First a design section in `crawler-detection.md`: fetching and caching the key directory,
+    what the admission does while it is fetched, and the outcome of a failed fetch or
+    verification.
 - [ ] bypass config should be in the protection and not in the protection providers => we need a
   proper API for the protection provider
   - P3: define provider-independent bypass semantics and migration of existing configuration.
