@@ -38,3 +38,8 @@ The items are those of "Kubernetes, direct node ingress" in [TODO.md](TODO.md).
   WhatsApp, which could not be read on 2026-12-09, and confirm their `User-Agent`s; drop an entry
   whose bot no longer exists. See "Review of the older entries" in
   [crawler-detection.md](doc/design/crawler-detection.md).
+
+## WAF
+
+- Instead of having explicit regexps to allow image access, we could allow any `*.jpg`, 
+  but detect links that try to address a php in the path, like /xy/index.php/hello.jpg

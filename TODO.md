@@ -136,7 +136,8 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
 ## Evergreen / Cleanups
 
 - [ ] Review this file and CI regularly: suggest removals or a lower priority for entries without
-  a visible effect for the operator, move optional work to [NOT-YET.md](NOT-YET.md), and check the
+  a visible effect for the operator, move optional work to [NOT-YET.md](NOT-YET.md), move things 
+  that require decisions or work not within this repository to [OPEN.md](OPEN.md), and check the
   GitHub CI actions; add an entry or fix right away if something is broken
 - [ ] Review the uncovered lines and branches in `target/site/jacoco/jacoco.csv` by risk (request
   handling, validation, cleanup before the rest) and add an entry per gap worth closing, rather
