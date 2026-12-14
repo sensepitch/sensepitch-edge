@@ -42,7 +42,7 @@ class DeflectorAdmissionExpiryTest {
 
   @Test
   void builderAppliesDefaults() {
-    DeflectorConfig defaults = DeflectorConfig.builder().build();
+    DeflectorConfig defaults = withGenerator().build();
     assertThat(defaults.admissionMaxAgeMillis()).isEqualTo(MAX_AGE);
     assertThat(defaults.admissionClockSkewMillis()).isEqualTo(SKEW);
     assertThat(defaults.hashTargetPrefix()).isEqualTo("8888");
@@ -50,10 +50,10 @@ class DeflectorAdmissionExpiryTest {
 
   @Test
   void admissionMaxAgeMustBePositive() {
-    assertThatThrownBy(() -> DeflectorConfig.builder().admissionMaxAgeMillis(0).build())
+    assertThatThrownBy(() -> withGenerator().admissionMaxAgeMillis(0).build())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("admissionMaxAgeMillis must be positive");
-    assertThatThrownBy(() -> DeflectorConfig.builder().admissionMaxAgeMillis(-1).build())
+    assertThatThrownBy(() -> withGenerator().admissionMaxAgeMillis(-1).build())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("admissionMaxAgeMillis must be positive");
   }
@@ -63,7 +63,7 @@ class DeflectorAdmissionExpiryTest {
   @ParameterizedTest
   @ValueSource(strings = {"ABC", "xyz", "8'", "8 "})
   void hashTargetPrefixMustBeLowercaseHex(String target) {
-    assertThatThrownBy(() -> DeflectorConfig.builder().hashTargetPrefix(target).build())
+    assertThatThrownBy(() -> withGenerator().hashTargetPrefix(target).build())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("hashTargetPrefix must be 0 to 64 lowercase hex digits [0-9a-f]");
   }
@@ -71,20 +71,71 @@ class DeflectorAdmissionExpiryTest {
   @Test
   void hashTargetPrefixLengthAndAbsence() {
     String digits64 = "0123456789abcdef".repeat(4);
-    assertThat(DeflectorConfig.builder().hashTargetPrefix("").build().hashTargetPrefix()).isEmpty();
-    assertThat(DeflectorConfig.builder().hashTargetPrefix(digits64).build().hashTargetPrefix())
+    assertThat(withGenerator().hashTargetPrefix("").build().hashTargetPrefix()).isEmpty();
+    assertThat(withGenerator().hashTargetPrefix(digits64).build().hashTargetPrefix())
         .isEqualTo(digits64);
-    assertThatThrownBy(() -> DeflectorConfig.builder().hashTargetPrefix(digits64 + "0").build())
+    assertThatThrownBy(() -> withGenerator().hashTargetPrefix(digits64 + "0").build())
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> DeflectorConfig.builder().hashTargetPrefix(null).build())
+    assertThatThrownBy(() -> withGenerator().hashTargetPrefix(null).build())
         .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
   void admissionClockSkewMustNotBeNegative() {
-    assertThatThrownBy(() -> DeflectorConfig.builder().admissionClockSkewMillis(-1).build())
+    assertThatThrownBy(() -> withGenerator().admissionClockSkewMillis(-1).build())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("admissionClockSkewMillis must not be negative");
+  }
+
+  /// The prefix selects the generator that verifies a challenge or token, so two entries with the
+  /// same one would replace each other, across both schemes.
+  @Test
+  void tokenGeneratorPrefixesMustDiffer() {
+    AdmissionTokenGeneratorConfig legacyX = generator("X", AdmissionTokenGeneratorConfig.LEGACY);
+    AdmissionTokenGeneratorConfig v1V = generator("V", SignedAdmissionTokenGenerator.SCHEME);
+    assertThatThrownBy(
+            () ->
+                DeflectorConfig.builder()
+                    .tokenGenerators(
+                        List.of(v1V, legacyX, generator("X", SignedAdmissionTokenGenerator.SCHEME)))
+                    .build())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            "tokenGenerators[2].prefix is the same as tokenGenerators[1].prefix,"
+                + " the prefix selects the generator")
+        .hasMessageNotContaining(SECRET);
+    List<AdmissionTokenGeneratorConfig> distinct =
+        List.of(v1V, legacyX, generator("x", AdmissionTokenGeneratorConfig.LEGACY));
+    assertThat(DeflectorConfig.builder().tokenGenerators(distinct).build().tokenGenerators())
+        .isEqualTo(distinct);
+  }
+
+  /// Without a generator no challenge can be issued, a missing list failed with a
+  /// `NullPointerException` when the deflector was built.
+  @Test
+  void tokenGeneratorIsMandatory() {
+    String expected =
+        "deflector needs at least one tokenGenerators entry, the first issues the challenges";
+    assertThatThrownBy(() -> DeflectorConfig.builder().build())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(expected);
+    assertThatThrownBy(() -> DeflectorConfig.builder().tokenGenerators(List.of()).build())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(expected);
+  }
+
+  /// A builder with one generator, for the tests of the other values
+  private static DeflectorConfig.Builder withGenerator() {
+    return DeflectorConfig.builder()
+        .tokenGenerators(List.of(generator("X", AdmissionTokenGeneratorConfig.LEGACY)));
+  }
+
+  private static AdmissionTokenGeneratorConfig generator(String prefix, String scheme) {
+    return AdmissionTokenGeneratorConfig.builder()
+        .prefix(prefix)
+        .scheme(scheme)
+        .secret(SecretConfig.builder().value(SECRET).build())
+        .build();
   }
 
   @Test

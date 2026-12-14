@@ -611,8 +611,13 @@ Each `tokenGenerators` entry has a `scheme`. `legacy`, the default, issues the c
 admission token as before: the challenge is the time, the token random. `v1` signs the challenge
 and derives the admission token from it, so a solved challenge yields one admission on every node,
 however often it is answered; see [admission-replay.md](doc/design/admission-replay.md). A `v1`
-generator needs a prefix of `[0-9A-Za-z]`. The first generator issues the challenges, so switching
-is a key rotation:
+generator needs a prefix of `[0-9A-Za-z]`. The prefix, a single character, selects the generator
+that checks a challenge or token. Changed on 2026-12-14: the configuration is refused when the
+deflector has no `tokenGenerators` entry, when an entry has no prefix or a prefix longer than one
+character, or when two entries have the same prefix. Before, only the first character of a longer
+prefix was used, so `prefix: Xy` acted as `X`, and two entries starting with the same character
+silently replaced each other; a missing list or a missing `legacy` prefix failed at startup with
+a `NullPointerException`. The first generator issues the challenges, so switching is a key rotation:
 
 ````yaml
 protection:

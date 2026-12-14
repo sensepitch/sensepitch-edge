@@ -6,8 +6,9 @@ import lombok.Builder;
 
 /// One admission token generator.
 ///
-/// @param prefix first character of the challenges and tokens it issues, selects the generator
-///   when one is verified
+/// @param prefix mandatory, a single character: it starts the challenges and tokens it issues and
+///   selects the generator when one is verified; the prefixes of the entries must differ, see
+///   [DeflectorConfig]
 /// @param secret mandatory: the secret of the token hash, inline or from a file, see
 ///   [SecretConfig]
 /// @param scheme how challenges and tokens are made: {@value #LEGACY} (default), a challenge of
@@ -31,6 +32,10 @@ public record AdmissionTokenGeneratorConfig(String prefix, SecretConfig secret, 
   }
 
   public AdmissionTokenGeneratorConfig {
+    if (prefix == null || prefix.isEmpty() || prefix.length() > 1) {
+      throw new IllegalArgumentException(
+          "tokenGenerators entry needs a single char prefix, e.g. prefix: X");
+    }
     if (secret == null) {
       throw new IllegalArgumentException(
           "tokenGenerators entry needs a secret, e.g. secret: {file: /path/to/secret}");
@@ -43,7 +48,7 @@ public record AdmissionTokenGeneratorConfig(String prefix, SecretConfig secret, 
               + SignedAdmissionTokenGenerator.SCHEME);
     }
     if (scheme.equals(SignedAdmissionTokenGenerator.SCHEME)
-        && (prefix == null || !V1_PREFIX.matcher(prefix).lookingAt())) {
+        && !V1_PREFIX.matcher(prefix).lookingAt()) {
       throw new IllegalArgumentException(
           "tokenGenerators with scheme "
               + SignedAdmissionTokenGenerator.SCHEME

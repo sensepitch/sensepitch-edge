@@ -7,7 +7,7 @@ package org.sensepitch.edge;
 /// @author Jens Wilke
 public interface AdmissionTokenGenerator {
 
-  /// The prefix of the challenges and tokens of this generator, the first character of
+  /// The prefix of the challenges and tokens of this generator, the single character of
   /// `tokenGenerators[].prefix`.
   char prefix();
 

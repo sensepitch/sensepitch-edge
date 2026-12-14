@@ -165,12 +165,21 @@ class SignedAdmissionTokenGeneratorTest {
         .hasMessage("tokenGenerators scheme must be legacy or v1");
     assertThatThrownBy(() -> config("-", "v1"))
         .hasMessage("tokenGenerators with scheme v1 needs a prefix starting with [0-9A-Za-z]");
-    assertThatThrownBy(() -> config("", "v1"))
-        .hasMessage("tokenGenerators with scheme v1 needs a prefix starting with [0-9A-Za-z]");
-    assertThatThrownBy(() -> config(null, "v1"))
-        .hasMessage("tokenGenerators with scheme v1 needs a prefix starting with [0-9A-Za-z]");
     assertThatThrownBy(() -> config("V", null))
         .hasMessage("tokenGenerators scheme must be legacy or v1");
+  }
+
+  /// Every scheme needs a prefix of a single character, which selects the generator; a longer
+  /// one is refused rather than silently cut to its first character.
+  @ParameterizedTest
+  @ValueSource(strings = {"legacy", "v1"})
+  void prefixIsOneCharacter(String scheme) {
+    for (String prefix : new String[] {null, "", "Vx"}) {
+      assertThatThrownBy(() -> config(prefix, scheme))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("tokenGenerators entry needs a single char prefix, e.g. prefix: X");
+    }
+    assertThat(config("V", scheme).prefix()).isEqualTo("V");
   }
 
   static AdmissionTokenGeneratorConfig config(String prefix, String scheme) {

@@ -545,7 +545,7 @@
                     <limit>
                       <counter>BRANCH</counter>
                       <value>COVEREDRATIO</value>
-                      <minimum>0.9733</minimum>
+                      <minimum>0.9734</minimum>
                     </limit>
                   </limits>
                 </rule>

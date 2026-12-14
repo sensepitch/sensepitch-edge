@@ -1,6 +1,8 @@
 package org.sensepitch.edge;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 import lombok.Builder;
 
@@ -13,6 +15,9 @@ import lombok.Builder;
 ///   `doc/design/pow-admission.md`
 /// @param powMaxIterations maximum number of iterations for solving the PoW in the browser, default
 ///   is {@value #DEFAULT_POW_MAX_ITERATIONS}
+/// @param tokenGenerators mandatory, at least one: the admission token generators, the first
+///   issues the challenges; their prefixes must differ, since the prefix selects the generator that
+///   verifies a challenge or token
 /// @param admissionMaxAgeMillis maximum age of a granted admission token; an older token is
 ///   rejected and re-challenged, default is {@value #DEFAULT_ADMISSION_MAX_AGE_MILLIS}
 /// @param admissionClockSkewMillis allowance for a token whose creation time lies in the future,
@@ -49,8 +54,8 @@ public record DeflectorConfig(
   private static final Pattern HASH_TARGET_PREFIX = Pattern.compile("[0-9a-f]{0,64}");
 
   /// @throws IllegalArgumentException if the admission maximum age is not positive, the clock
-  ///   skew allowance is negative or the hash target prefix is no lowercase hex of at most 64
-  ///   digits
+  ///   skew allowance is negative, the hash target prefix is no lowercase hex of at most 64
+  ///   digits, no token generator is configured or two token generators have the same prefix
   public DeflectorConfig {
     if (hashTargetPrefix == null || !HASH_TARGET_PREFIX.matcher(hashTargetPrefix).matches()) {
       throw new IllegalArgumentException(
@@ -61,6 +66,22 @@ public record DeflectorConfig(
     }
     if (admissionClockSkewMillis < 0) {
       throw new IllegalArgumentException("admissionClockSkewMillis must not be negative");
+    }
+    if (tokenGenerators == null || tokenGenerators.isEmpty()) {
+      throw new IllegalArgumentException(
+          "deflector needs at least one tokenGenerators entry, the first issues the challenges");
+    }
+    Map<String, Integer> indexByPrefix = new HashMap<>();
+    for (int i = 0; i < tokenGenerators.size(); i++) {
+      Integer earlier = indexByPrefix.putIfAbsent(tokenGenerators.get(i).prefix(), i);
+      if (earlier != null) {
+        throw new IllegalArgumentException(
+            "tokenGenerators["
+                + i
+                + "].prefix is the same as tokenGenerators["
+                + earlier
+                + "].prefix, the prefix selects the generator");
+      }
     }
   }
 }

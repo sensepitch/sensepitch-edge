@@ -14,8 +14,14 @@ The items are those of "Kubernetes, direct node ingress" in [TODO.md](TODO.md).
   webhook), set up the challenge zone and the `_acme-challenge` CNAMEs, and try
   `cnameStrategy: Follow`; then check the DNS-01 exchange once against Let's Encrypt staging.
 - [ ] Item 14: find how the external-dns version used treats a cordoned node.
-- [ ] Item 16: port the two production configurations to chart values in the deployment
-  repository; the gaps found go to item 16.
+  - [ ] 16. find what the chart or the edge lacks for the two production configurations (shop
+  production, staging and demo, see "Production configurations versus Gateway API" in
+  [3-gap-analysis.md](doc/kubernetes-support/3-gap-analysis.md)): `localhost:<port>` upstreams
+  become Service names, the upstream still served by old infrastructure (`127.0.0.1:3080`) a host
+  address on the private network. Record what does not fit in the gap analysis and add an entry
+  here per gap; the ported values live in the deployment repository, see [OPEN.md](OPEN.md).
+  - BLOCKED: the ported production values are in the deployment repository, not available here.
+  - P1: shows early what the chart or the edge lacks.
 
 ## Crawler entries
 

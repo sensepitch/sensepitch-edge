@@ -108,13 +108,6 @@ are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
   firewall (the node must let 80 and 443 through), the restart and drain procedure, in the chart
   README
   - P1, with items 9 to 14.
-- [ ] 16. find what the chart or the edge lacks for the two production configurations (shop
-  production, staging and demo, see "Production configurations versus Gateway API" in
-  [3-gap-analysis.md](doc/kubernetes-support/3-gap-analysis.md)): `localhost:<port>` upstreams
-  become Service names, the upstream still served by old infrastructure (`127.0.0.1:3080`) a host
-  address on the private network. Record what does not fit in the gap analysis and add an entry
-  here per gap; the ported values live in the deployment repository, see [OPEN.md](OPEN.md).
-  - P1: shows early what the chart or the edge lacks.
 
 ## Evergreen / Cleanups
 

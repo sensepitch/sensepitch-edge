@@ -265,6 +265,43 @@ class ConfigReloadTest {
     steps.when_requesting("a.com", "/").then_expect_content("A");
   }
 
+  /// Two admission token generators with the same prefix would replace each other; the reload is
+  /// rejected without naming the secrets, the active configuration stays.
+  @Test
+  void duplicateTokenGeneratorPrefixIsRejected(@TempDir Path dir) throws Exception {
+    Path configFile =
+        Files.writeString(
+            dir.resolve("config.yaml"),
+            """
+            protection:
+              deflector:
+                tokenGenerators:
+                  - prefix: X
+                    secret:
+                      value: first-admission-key
+                  - prefix: X
+                    secret:
+                      value: second-admission-key
+            """
+                + ConfigFileWatcher.END_MARKER);
+    String expected =
+        "Configuration reload failed: java.lang.IllegalArgumentException: "
+            + "Invalid DeflectorConfig in line 3: tokenGenerators[1].prefix is the same as"
+            + " tokenGenerators[0].prefix, the prefix selects the generator";
+    try (ConfigFileWatcher watcher = new ConfigFileWatcher(configFile)) {
+      watcher.start(
+          content -> steps.proxy.reload(Main.parseConfig(content)), steps.proxy::referencedFiles);
+      assertThat(watcher.forceReload()).isEqualTo(ReloadResult.rejected(expected));
+    }
+    assertThat(logs.errors())
+        .extracting(LogCapture.Entry::message)
+        .containsOnly(
+            "Configuration reload failed, keeping the active configuration: "
+                + expected.substring("Configuration reload failed: ".length()))
+        .noneMatch(m -> m.contains("admission-key"));
+    steps.when_requesting("a.com", "/").then_expect_content("A");
+  }
+
   @Test
   void unchangedUpstreamsAreKept() {
     ProxyConfig cfg =
