@@ -11,7 +11,7 @@ file as its only argument. CI publishes that image to `ghcr.io/sensepitch/sensep
 ## Prerequisites
 
 - Kubernetes 1.25 or newer.
-- Helm 3.8 or newer.
+- Helm 3.8 or newer; the deployment test below runs Helm 4.3.
 - An image that starts `java -jar sensepitch-edge-*-with-dependencies.jar <config file>` and runs
   as a non-root user.
 - A TLS certificate and key in a Secret. The edge always terminates TLS; it refuses to start
@@ -52,6 +52,25 @@ helm upgrade --install edge ./charts/sensepitch-edge \
 
 The default Service is `ClusterIP`. Set `service.type=LoadBalancer` or `NodePort` when the edge
 is the public entry point. A `LoadBalancer` Service does not expose the admin or metrics ports.
+
+### Direct node ingress
+
+Label each public node with `kubectl label node NODE edge.sensepitch.org/public=true`.
+Enable these values to run a DaemonSet with one edge on each matching node:
+
+```yaml
+nodeIngress:
+  enabled: true
+nodeSelector:
+  edge.sensepitch.org/public: "true"
+```
+
+The CNI must support host ports and preserve the external client's address. Allow inbound TCP
+80 and 443 and reserve both ports on the selected nodes. The edge listens on unprivileged pod
+ports (`config.listen.httpPort` defaults to 17080 in this mode, `config.listen.httpsPort` to
+17443). HTTP redirects use public HTTPS port 443. During a rolling update each node releases its
+host ports before the replacement starts, so that node briefly refuses connections.
+`replicaCount` applies only to the Deployment.
 
 ## Configuration
 
@@ -195,7 +214,8 @@ manifests with `kubeconform` against the schemas in
 disposable single-node kind cluster: image built from the JAR in `target/` (run `./mvnw verify`
 first), readiness, HTTPS through the Service from a pod in the cluster, rotation of the TLS Secret
 without a restart, and the graceful shutdown of a deleted pod within
-`terminationGracePeriodSeconds`. The script's header lists the tools it needs; it pins the kind
+`terminationGracePeriodSeconds`. It then enables node ingress and checks the redirect, TLS
+response and logged client address from a container on the kind network. The script's header lists the tools it needs; it pins the kind
 version and the node image.
 
 ````
@@ -209,10 +229,11 @@ pull request, with the JAR the build job verified.
 the chart starts to render needs its schema added to the script's lists first, the validation
 fails without it.
 
-Measured on 2026-12-01 on a Linux workstation (kind v0.30.0, Kubernetes 1.34.0): the whole script
-took about 2 minutes in each of two runs. The pods reloaded the rotated Secret 65 to 79 seconds
-after its update, the delay of the kubelet's periodic pod sync. A deleted pod completed its shutdown
-in 5 seconds, the `process.shutdown.acceptGraceMillis` default, and was gone after 6.
+Measured on 2026-12-14 on a Linux workstation (kind v0.33.0, Kubernetes 1.37.0, Helm 4.3.3): the
+whole script took 142 seconds with the images already pulled, 361 seconds on the first run, which
+pulled the node image. The pods reloaded the rotated Secret 69 to 75 seconds after its update, the
+delay of the kubelet's periodic pod sync. A deleted pod completed its shutdown in 5 seconds, the
+`process.shutdown.acceptGraceMillis` default, and was gone after 6.
 
 ## Values
 

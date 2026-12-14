@@ -5,6 +5,10 @@
 
 replicaCount: 2
 
+# Run one edge on each selected ingress node. Requires a nonempty nodeSelector.
+nodeIngress:
+  enabled: false
+
 image:
   # The image CI publishes, see doc/design/oci-image.md; point these values at
   # your own build of the shaded JAR to use that instead.

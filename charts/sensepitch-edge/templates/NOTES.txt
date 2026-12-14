@@ -14,4 +14,4 @@ Before the first pod can serve traffic:
 
 The configuration is mounted read-only at /etc/sensepitch/config/config.yml and ends
 with #END, so a complete ConfigMap update is reloaded by the edge. Helm also changes
-the pod template checksum, which rolls the Deployment for restart-only settings.
+the pod template checksum, which rolls the pods for restart-only settings.

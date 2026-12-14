@@ -23,11 +23,13 @@ component for it.
 ### `hostPort` 80 and 443 to the container ports 17080 and 17443
 
 Decided before 2026-11-29 (item 9). The pod stays non-root in its own network namespace; the CNI
-`portmap` plugin forwards with DNAT, which keeps the client address (to verify with the chosen
-CNI, first on kind, whose default CNI supports `portmap`). Cilium serves host ports only with its
-host port support enabled; the chart README lists such CNI prerequisites (item 15). The plain
-HTTP redirect uses `listen.redirectHttpsPort`, which the chart sets to 443, not the container
-port.
+`portmap` plugin forwards with DNAT, which keeps the client address. Verified on 2026-12-14 on
+kind v0.33.0 with Kubernetes 1.37.0 and kind's default CNI, which supports `portmap`:
+[charts/kind-deployment-test.sh](../../charts/kind-deployment-test.sh) finds in the request log
+the address the client container reports for its own socket. Other CNIs are not verified. Cilium
+serves host ports only with its host port support enabled; the chart README lists such CNI
+prerequisites (item 15). The plain HTTP redirect uses `listen.redirectHttpsPort`, which the chart
+sets to 443, not the container port.
 
 Not chosen: `hostNetwork: true`, because ports below 1024 as non-root would need file
 capabilities on `java` or the node's `ip_unprivileged_port_start` (inferred, not verified);
@@ -118,8 +120,10 @@ description above is the state before.
 
 ## Limitations
 
-- Nothing of the node ingress setup has run yet; the standalone chart passes its kind deployment
-  test ([charts/kind-deployment-test.sh](../../charts/kind-deployment-test.sh)), item 9 extends it.
+- Only the single-node part has run: the kind deployment test
+  ([charts/kind-deployment-test.sh](../../charts/kind-deployment-test.sh)) checks the DaemonSet's
+  redirect, HTTPS and client address on one labelled node. DNS spreading over several nodes and a
+  CNI other than kind's have not run.
 - DNS spreading has no health check: a failed node stays in DNS until it is unlabelled or
   external-dns drops it, and clients keep it for the TTL.
 - The external-dns node source and cert-manager's `cnameStrategy` are taken from their

@@ -55,13 +55,6 @@ or merged. The items build on the deployment test of the standalone chart on a k
 [ci.yml](.github/workflows/ci.yml) runs on every push and pull request. The decisions of the items
 are in [direct-node-ingress.md](doc/design/direct-node-ingress.md).
 
-- [ ] 9. node ingress mode in the chart: DaemonSet on labelled ingress nodes, ports 80 and 443 on
-  the node addresses.
-  - P1.
-  - `hostPort` 80/443 to container ports 17080/17443, `maxSurge: 0`; verify on kind that
-    `portmap` keeps the client address.
-  - The plain HTTP redirect uses `listen.redirectHttpsPort` (the chart sets 443), not the
-    container port 17443; the chart has no `httpPort` yet, item 9 adds it with `hostPort` 80.
 - [ ] 12. certificates on Kubernetes, today an ACME client on the host writes the Let's Encrypt
   directory `listen.letsEncrypt` reads.
   - P1.

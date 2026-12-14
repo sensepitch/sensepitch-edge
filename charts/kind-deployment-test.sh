@@ -11,7 +11,8 @@
 #    - a rotated TLS Secret reaches the running pods: each logs the certificate reload and the
 #      Service serves the new certificate, without a pod restart,
 #    - a deleted pod completes its graceful shutdown (log line "Shutdown complete") before the
-#      kubelet's SIGKILL at the end of terminationGracePeriodSeconds.
+#      kubelet's SIGKILL at the end of terminationGracePeriodSeconds,
+#    - HTTP redirect, HTTPS body and client address through the DaemonSet's node ports.
 #
 # Packages the JAR the build verified, it never builds one: run `./mvnw verify` (or
 # `./mvnw package` while iterating) first, see doc/design/oci-image.md.
@@ -27,15 +28,15 @@
 #          it and review the diff. A kind the chart starts to render is added to the lists.
 set -euo pipefail
 
-readonly KIND_VERSION=v0.30.0
-# The default node image of kind v0.30.0, from its release notes
-readonly NODE_IMAGE=kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
-readonly KUBERNETES_VERSION=1.34.0
+readonly KIND_VERSION=v0.33.0
+# The default node image of kind v0.33.0, from its release notes
+readonly NODE_IMAGE=kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+readonly KUBERNETES_VERSION=1.37.0
 # Kubernetes schemas, Apache 2.0; the standalone-strict variant is the one kubeconform -strict uses
-readonly KUBERNETES_SCHEMA_SOURCE=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1
+readonly KUBERNETES_SCHEMA_SOURCE=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/8f3a9bddccbbf525cf0ec3580f752659011e1fa8
 readonly KUBERNETES_SCHEMA_SUBDIR=v$KUBERNETES_VERSION-standalone-strict
 readonly KUBERNETES_SCHEMAS=(
-  configmap-v1 deployment-apps-v1 poddisruptionbudget-policy-v1 service-v1)
+  configmap-v1 daemonset-apps-v1 deployment-apps-v1 poddisruptionbudget-policy-v1 service-v1)
 # Schemas of custom resources, MIT
 readonly CRD_SCHEMA_SOURCE=https://raw.githubusercontent.com/datreeio/CRDs-catalog/b50f3fbc45169a14b6d2d3f767b32fd96ef4a3fa
 readonly CRD_SCHEMAS=(monitoring.coreos.com/servicemonitor_v1)
@@ -137,7 +138,8 @@ shopt -u nullglob
 
 log "helm lint and kubeconform"
 helm lint "$chart_dir" --strict
-for variant in "" "--set serviceMonitor.enabled=true"; do
+node_ingress_args=(--set nodeIngress.enabled=true --set-string nodeSelector.ingress=true)
+for variant in "" "--set serviceMonitor.enabled=true" "${node_ingress_args[*]}"; do
   # shellcheck disable=SC2086 # the variant is a list of arguments
   helm template "$RELEASE" "$chart_dir" --namespace "$NAMESPACE" $variant \
     >"$work_dir/rendered.yaml"
@@ -159,6 +161,12 @@ if helm template "$RELEASE" "$chart_dir" --set terminationGracePeriodSeconds=10 
   die "the render accepted a grace period shorter than the shutdown timeout"
 fi
 grep -F "must exceed config.process.shutdown.timeoutMillis" "$work_dir/refused.txt"
+
+if helm template "$RELEASE" "$chart_dir" --set nodeIngress.enabled=true \
+    >/dev/null 2>"$work_dir/refused.txt"; then
+  die "the render accepted node ingress without a node selector"
+fi
+grep -F "requires a nonempty nodeSelector" "$work_dir/refused.txt"
 
 # --- images and cluster
 
@@ -295,5 +303,34 @@ grep -F "Shutdown started" "$work_dir/terminated.log"
 grep -F "Shutdown complete" "$work_dir/terminated.log" \
   || die "no completed shutdown in the log of ${pods[0]}"
 printf 'pod deleted after %d s, terminationGracePeriodSeconds %d\n' "$((end - start))" "$grace"
+
+# --- direct node ingress from outside the cluster
+
+log "direct HTTP and HTTPS on a labelled node"
+node=$CLUSTER-control-plane
+kubectl label node "$node" ingress=true
+helm upgrade "$RELEASE" "$chart_dir" --namespace "$NAMESPACE" --reuse-values \
+  "${node_ingress_args[@]}" --wait --timeout "$ROLLOUT_TIMEOUT"
+workload=$RELEASE-sensepitch-edge
+kubectl --namespace "$NAMESPACE" rollout status "daemonset/$workload" --timeout "$ROLLOUT_TIMEOUT"
+node_ip=$(kubectl get node "$node" --output jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
+# A separate container on kind's bridge connects directly to the node's host ports.
+# curl reports its own socket address independently of the edge's request log.
+direct_curl=(docker run --rm -i --network kind --entrypoint curl "$CLIENT_IMAGE" --silent --show-error --noproxy '*'
+  --max-time "$REQUEST_TIMEOUT_SECONDS")
+path=/node-ingress-test
+redirect=$("${direct_curl[@]}" --resolve "localhost:80:$node_ip" --output /dev/null \
+  --write-out '%{http_code} %header{location}' "http://localhost$path?probe=1")
+[ "$redirect" = "308 https://localhost$path?probe=1" ] || die "unexpected redirect: $redirect"
+response=$("${direct_curl[@]}" --resolve "localhost:443:$node_ip" --cacert /dev/stdin \
+  --write-out '\n%{http_code} %{local_ip}' "https://localhost$path?probe=1" <"$work_dir/edge-rotated.crt")
+[ "${response%$'\n'*}" = "$DEFAULT_SITE_TEXT" ] || die "unexpected HTTPS body: $response"
+read -r status client_ip <<<"${response##*$'\n'}"
+[ "$status" = 200 ] && [ -n "$client_ip" ] || die "unexpected HTTPS result: $response"
+pod=$(kubectl --namespace "$NAMESPACE" get pods --selector "$POD_SELECTOR" \
+  --output jsonpath='{.items[?(@.metadata.ownerReferences[0].kind=="DaemonSet")].metadata.name}')
+record=$(await_log_line "$pod" "\"url.path\":\"$path\"" "$REQUEST_TIMEOUT_SECONDS") \
+  || die "no request log for $path"
+grep -F "\"client.address\":\"$client_ip\"" <<<"$record" || die "unexpected peer: $record"
 
 log "PASSED"

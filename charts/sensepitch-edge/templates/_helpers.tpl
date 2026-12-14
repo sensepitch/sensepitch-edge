@@ -46,3 +46,12 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/name: {{ include "sensepitch-edge.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
+
+{{/* The HTTP listener and its host-port mapping must use the same pod port. */}}
+{{- define "sensepitch-edge.nodeHttpPort" -}}
+{{- $port := int (dig "listen" "httpPort" 17080 .Values.config) -}}
+{{- if le $port 0 -}}
+{{- fail "nodeIngress.enabled requires a positive config.listen.httpPort" -}}
+{{- end -}}
+{{- $port -}}
+{{- end -}}

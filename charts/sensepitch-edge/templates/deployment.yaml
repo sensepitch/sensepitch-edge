@@ -1,6 +1,7 @@
+{{- $nodeIngress := (default dict .Values.nodeIngress).enabled | default false -}}
 {{- $config := .Values.config -}}
 {{- if not (hasKey $config "admin") -}}
-{{- fail "config.admin is required: the Deployment probes /healthz and /readyz on the admin port" -}}
+{{- fail "config.admin is required: the edge probes /healthz and /readyz on the admin port" -}}
 {{- end -}}
 {{- $shutdownTimeout := int (dig "process" "shutdown" "timeoutMillis" 5000 $config) -}}
 {{- $shutdownSeconds := int (ceil (divf (float64 $shutdownTimeout) 1000.0)) -}}
@@ -13,13 +14,24 @@
 {{- $metricsPort := int (dig "metrics" "prometheus" "port" 9400 $config) -}}
 {{- $metricsEnabled := not (dig "metrics" "disabled" false $config) -}}
 apiVersion: apps/v1
-kind: Deployment
+kind: {{ ternary "DaemonSet" "Deployment" $nodeIngress }}
 metadata:
   name: {{ include "sensepitch-edge.fullname" . }}
   labels:
     {{- include "sensepitch-edge.labels" . | nindent 4 }}
 spec:
+  {{- if $nodeIngress }}
+  {{- if not .Values.nodeSelector }}
+  {{- fail "nodeIngress.enabled requires a nonempty nodeSelector for the ingress nodes" }}
+  {{- end }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  {{- else }}
   replicas: {{ .Values.replicaCount }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "sensepitch-edge.selectorLabels" . | nindent 6 }}
@@ -60,6 +72,13 @@ spec:
           ports:
             - name: https
               containerPort: {{ $httpsPort }}
+              {{- if $nodeIngress }}
+              hostPort: 443
+              protocol: TCP
+            - name: http
+              containerPort: {{ include "sensepitch-edge.nodeHttpPort" . }}
+              hostPort: 80
+              {{- end }}
               protocol: TCP
             - name: admin
               containerPort: {{ $adminPort }}

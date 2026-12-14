@@ -1,4 +1,8 @@
 {{- $config := deepCopy .Values.config -}}
+{{- if (default dict .Values.nodeIngress).enabled -}}
+{{- $_ := set $config.listen "httpPort" (include "sensepitch-edge.nodeHttpPort" . | int) -}}
+{{- $_ := set $config.listen "redirectHttpsPort" 443 -}}
+{{- end -}}
 {{- if not (get $config "protection") -}}
 {{- $_ := set $config "protection" (dict "disable" true) -}}
 {{- end -}}
