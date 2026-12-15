@@ -185,8 +185,10 @@ public class EnvInjector {
     return sb.toString();
   }
 
-  /// A number that cannot be parsed fails with an [IllegalArgumentException] naming the variable,
-  /// without cause: the exception of the parser repeats the value, which may be a secret
+  /// A flag takes the words of the YAML, see [RecordConstructor#parseFlag(String)].
+  ///
+  /// A number or a flag that cannot be parsed fails with an [IllegalArgumentException] naming the
+  /// variable, without cause: the exception of the parser repeats the value, which may be a secret
   ///
   /// @param envName the name of the variable, for the message
   private static Object parseValue(String envName, String str, Class<?> type) {
@@ -205,7 +207,12 @@ public class EnvInjector {
             "Env var " + envName + " " + RecordConstructor.LONG_EXPECTED);
       }
     } else if (type == boolean.class || type == Boolean.class) {
-      return Boolean.parseBoolean(str);
+      Boolean flag = RecordConstructor.parseFlag(str);
+      if (flag == null) {
+        throw new IllegalArgumentException(
+            "Env var " + envName + " " + RecordConstructor.BOOLEAN_EXPECTED);
+      }
+      return flag;
     } else if (type == String.class) {
       return str;
     }

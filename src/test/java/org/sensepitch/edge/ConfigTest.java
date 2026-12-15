@@ -286,6 +286,40 @@ public class ConfigTest {
         .hasNoCause();
   }
 
+  /// A flag in an environment variable takes the words of the YAML, in any case
+  @Test
+  public void flagWordsInEnvironment() throws Exception {
+    for (String word : List.of("yes", "on", "TRUE", "True")) {
+      assertThat(flagFromEnv(word)).as(word).isTrue();
+    }
+    for (String word : List.of("no", "off", "FALSE", "Off")) {
+      assertThat(flagFromEnv(word)).as(word).isFalse();
+    }
+  }
+
+  /// Any other word for a flag is refused, naming the variable, not the value; before 2026-12-14
+  /// it was silently `false`
+  @Test
+  public void unreadableFlagInEnvironment() {
+    for (String word : List.of("1", "enabled", "")) {
+      assertThatThrownBy(() -> flagFromEnv(word))
+          .as(word)
+          .isExactlyInstanceOf(IllegalArgumentException.class)
+          .hasMessage("Env var XX_FLAG must be one of yes, no, true, false, on, off")
+          .hasNoCause();
+    }
+    assertThatThrownBy(() -> flagFromEnv("s3cr3t"))
+        .isExactlyInstanceOf(IllegalArgumentException.class)
+        .hasMessageNotContaining("s3cr3t");
+  }
+
+  private static boolean flagFromEnv(String word) throws Exception {
+    return ((AllFieldTypesConfig)
+            EnvInjector.injectFromEnv(
+                "XX_", Map.of("XX_FLAG", word), AllFieldTypesConfig.builder()))
+        .flag();
+  }
+
   /// A record refusing a value set by an environment variable names the record and the prefix of
   /// its variables, at startup without a configuration file
   @Test

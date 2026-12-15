@@ -56,6 +56,22 @@ public class DiagnosticLogSinkTest {
     assertThat(logs.messages(DiagnosticLogSinkTest.class)).containsExactly("still logged");
   }
 
+  /// The kill switch takes the words of a configuration flag, in any case; any other word leaves
+  /// tracing available and is logged as a warning, naming the variable
+  @Test
+  public void traceKillSwitchWords() {
+    assertThat(ProxyLogger.traceDisabled(null)).isFalse();
+    assertThat(ProxyLogger.traceDisabled("Yes")).isTrue();
+    assertThat(ProxyLogger.traceDisabled("on")).isTrue();
+    assertThat(ProxyLogger.traceDisabled("OFF")).isFalse();
+    assertThat(logs.messages()).isEmpty();
+    assertThat(ProxyLogger.traceDisabled("1")).isFalse();
+    assertThat(logs.messages(ProxyLogger.class))
+        .containsExactly(
+            "Env var SENSEPITCH_EDGE_DISABLE_TRACE must be one of yes, no, true, false, on, off,"
+                + " tracing stays available");
+  }
+
   @Test
   public void errorsWarningsAndInfo() {
     ProxyLogger log = ProxyLogger.get(DiagnosticLogSinkTest.class);

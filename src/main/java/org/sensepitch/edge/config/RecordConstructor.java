@@ -6,9 +6,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.sensepitch.edge.ProxyEnvironment;
 import org.yaml.snakeyaml.nodes.MappingNode;
@@ -35,7 +35,14 @@ public class RecordConstructor {
 
   private RecordConstructor() {}
 
-  private static final Map<String, Boolean> BOOL_VALUES = new HashMap<>();
+  private static final Map<String, Boolean> BOOL_VALUES =
+      Map.of(
+          "yes", Boolean.TRUE,
+          "no", Boolean.FALSE,
+          "true", Boolean.TRUE,
+          "false", Boolean.FALSE,
+          "on", Boolean.TRUE,
+          "off", Boolean.FALSE);
 
   /// What an `int` setting must be, also for [org.sensepitch.edge.EnvInjector]
   public static final String INT_EXPECTED =
@@ -45,15 +52,15 @@ public class RecordConstructor {
   public static final String LONG_EXPECTED =
       "must be a whole number from " + Long.MIN_VALUE + " to " + Long.MAX_VALUE;
 
-  static final String BOOLEAN_EXPECTED = "must be one of yes, no, true, false, on, off";
+  /// What a `boolean` setting must be, also for [org.sensepitch.edge.EnvInjector]
+  public static final String BOOLEAN_EXPECTED = "must be one of yes, no, true, false, on, off";
 
-  static {
-    BOOL_VALUES.put("yes", Boolean.TRUE);
-    BOOL_VALUES.put("no", Boolean.FALSE);
-    BOOL_VALUES.put("true", Boolean.TRUE);
-    BOOL_VALUES.put("false", Boolean.FALSE);
-    BOOL_VALUES.put("on", Boolean.TRUE);
-    BOOL_VALUES.put("off", Boolean.FALSE);
+  /// Reads a flag, so YAML and environment variables accept the same words
+  ///
+  /// @param word one of the words of [#BOOLEAN_EXPECTED], in any case
+  /// @return the flag, or `null` for any other word
+  public static Boolean parseFlag(String word) {
+    return BOOL_VALUES.get(word.toLowerCase(Locale.ROOT));
   }
 
   /// Builds the record with the defaults of the environment of this JVM
@@ -175,7 +182,7 @@ public class RecordConstructor {
         throw new ValueRefused(node, LONG_EXPECTED);
       }
     } else if (type.equals((boolean.class))) {
-      Boolean flag = BOOL_VALUES.get((scalarValue(node).toLowerCase()));
+      Boolean flag = parseFlag(scalarValue(node));
       if (flag == null) {
         throw new ValueRefused(node, BOOLEAN_EXPECTED);
       }

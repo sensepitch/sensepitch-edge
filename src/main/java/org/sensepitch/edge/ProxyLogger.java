@@ -9,6 +9,7 @@ import io.prometheus.metrics.model.snapshots.Label;
 import java.lang.System.Logger.Level;
 import java.util.Arrays;
 import java.util.List;
+import org.sensepitch.edge.config.RecordConstructor;
 
 /// Logging facade of the proxy, with methods that render channel ids consistently.
 ///
@@ -79,8 +80,35 @@ import java.util.List;
 /// @author Jens Wilke
 public interface ProxyLogger {
 
+  /// The environment variable of the kill switch, see [#TRACE_DISABLED]
+  String DISABLE_TRACE_ENV = "SENSEPITCH_EDGE_DISABLE_TRACE";
+
   /// Kill switch for tracing, read once, so the logger implementation is fixed for the JVM lifetime
-  boolean TRACE_DISABLED = "true".equalsIgnoreCase(System.getenv("SENSEPITCH_EDGE_DISABLE_TRACE"));
+  boolean TRACE_DISABLED = traceDisabled(System.getenv(DISABLE_TRACE_ENV));
+
+  /// Reads the kill switch with the words of a configuration flag, see
+  /// [RecordConstructor#parseFlag(String)]. An unknown word leaves tracing available and is logged
+  /// as a warning instead of refused: the switch is read when the first logger is created, an
+  /// exception there would fail the initialization of every class with a logger.
+  ///
+  /// @param value the value of [#DISABLE_TRACE_ENV], `null` if it is not set
+  static boolean traceDisabled(String value) {
+    if (value == null) {
+      return false;
+    }
+    Boolean flag = RecordConstructor.parseFlag(value);
+    if (flag == null) {
+      create(ProxyLogger.class.getName(), false)
+          .warn(
+              "Env var "
+                  + DISABLE_TRACE_ENV
+                  + " "
+                  + RecordConstructor.BOOLEAN_EXPECTED
+                  + ", tracing stays available");
+      return false;
+    }
+    return flag;
+  }
 
   static ProxyLogger get(String source) {
     return create(source, TRACE_DISABLED);

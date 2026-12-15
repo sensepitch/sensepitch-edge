@@ -52,11 +52,6 @@ New ideas can be added here. An idea should be brief, for which audience its rel
   code and the Gateway API path match, not tested). The same `"/".equals(request.uri())` check
   decides the bare-host redirect, see `doc/design/www-redirect-draft.md`. Operators, low
   importance. From the `www-redirect-path-research` turn, 2026-11-29.
-- Read a flag from an environment variable with the words of the YAML (`yes`, `no`, `true`,
-  `false`, `on`, `off`) and refuse any other: `EnvInjector` uses `Boolean.parseBoolean`, so
-  `..._ENABLE=yes` or `=on` is silently `false`, while `enable: yes` in YAML is `true`, and a typo
-  passes unnoticed. A behaviour change for a setup that relies on it. Operators, low importance.
-  From the `name-record-for-unparsable-config-values` turn, 2026-11-30.
 - Let a site opt out of the refusal of a body in `GET`, `HEAD` and `DELETE`, e.g. for an upstream
   API that takes a search query in a `GET` body (Elasticsearch's `_search` is a known example,
   not checked against the production upstreams); today the 400 applies to every site, before

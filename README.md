@@ -1277,6 +1277,13 @@ reloaded, so adding the marker enables live reload. Starting the proxy does not 
   the setting nor the line. An unparsable number in an environment variable names the variable,
   `Env var SENSEPITCH_EDGE_..._MAX_HEADER_SIZE must be a whole number ...`. An unknown key names
   its line, `Unknown parameter in ConnectionPoolConfig in line 5: maxSize`. No migration step.
+  Fixed on 2026-12-14: a flag in an environment variable takes the words of the YAML, `yes`,
+  `no`, `true`, `false`, `on` or `off` in any case, and any other word is refused, `Env var
+  SENSEPITCH_EDGE_..._DISABLED must be one of yes, no, true, false, on, off`. Before, only `true`
+  switched a flag on, and `yes`, `on`, `1` or a typo was silently `false`. A setup that passes
+  another word, e.g. `1` or `0`, no longer starts: write `true` or `false` instead. The kill
+  switch `SENSEPITCH_EDGE_DISABLE_TRACE` takes the same words; it does not stop the start for
+  another word but logs a warning and leaves tracing available, as before.
 - **Known host without a certificate:** changed on 2026-11-30, with `listen.letsEncrypt` a known
   host (a site host or an entry of `listen.hosts`) whose `privkey.pem` or `fullchain.pem` does not
   exist can be loaded as long as a fallback TLS context is available. Without a matching SNI
@@ -1709,8 +1716,8 @@ the bundled ones: otherwise Log4j2 stops in parallel to the graceful shutdown on
 shutdown messages are lost. The proxy stops Log4j2 itself when the shutdown is complete.
 
 Tracing costs a level check per trace call. For maximum performance,
-`SENSEPITCH_EDGE_DISABLE_TRACE=true` removes the trace code completely, a configured trace level
-then has no effect. The former variable `SENSEPITCH_EDGE_LOG_LEVEL` is no longer supported.
+`SENSEPITCH_EDGE_DISABLE_TRACE=true` (or `yes`, `on`, like a configuration flag) removes the
+trace code completely, a configured trace level then has no effect. The former variable `SENSEPITCH_EDGE_LOG_LEVEL` is no longer supported.
 
 ## Network transport
 
